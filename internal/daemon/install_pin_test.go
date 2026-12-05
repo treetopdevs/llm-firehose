@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"encoding/json"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -16,7 +17,7 @@ func TestInstallEndpointBodiesArePinned(t *testing.T) {
 	cfg := testConfig(t)
 	home := t.TempDir()
 	ts := httptestNewServerWithHome(t, cfg, home)
-	opencodePath := filepath.Join(home, ".config", "opencode", "plugin", "agent-firehose.js")
+	opencodePath := jsonText(t, filepath.Join(home, ".config", "opencode", "plugin", "agent-firehose.js"))
 
 	cases := []struct {
 		adapter, body string
@@ -65,7 +66,7 @@ func TestInstallEndpointForwardBodyIsPinned(t *testing.T) {
 	}
 	got, _ := io.ReadAll(resp.Body)
 	resp.Body.Close()
-	prefix := `{"detail":"supplemental Claude OTLP/HTTP JSON enabled for the local daemon; restart running Claude Code sessions; your existing collector keeps receiving telemetry through Firehose (backup: ` + filepath.Join(home, ".claude")
+	prefix := `{"detail":"supplemental Claude OTLP/HTTP JSON enabled for the local daemon; restart running Claude Code sessions; your existing collector keeps receiving telemetry through Firehose (backup: ` + jsonText(t, filepath.Join(home, ".claude"))
 	if resp.StatusCode != 200 || !strings.HasPrefix(string(got), prefix) || !strings.HasSuffix(strings.TrimSpace(string(got)), `)","ok":true}`) {
 		t.Fatalf("forward install = %d %s", resp.StatusCode, got)
 	}
@@ -87,4 +88,15 @@ func TestInstallEndpointConflictBodyIsPinned(t *testing.T) {
 	if resp.StatusCode != http.StatusConflict || string(got) != "process environment already configures OTEL_EXPORTER_OTLP_ENDPOINT; refusing to override (unset it, or install from a shell without it): existing telemetry configuration conflict\n" {
 		t.Fatalf("conflict install = %d %q", resp.StatusCode, got)
 	}
+}
+
+// jsonText is s as it appears inside a JSON string, so Windows path
+// separators are escaped in expectations exactly as writeJSON escapes them.
+func jsonText(t *testing.T, s string) string {
+	t.Helper()
+	b, err := json.Marshal(s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(b[1 : len(b)-1])
 }
