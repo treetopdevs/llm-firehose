@@ -12,7 +12,6 @@ import (
 	"strings"
 
 	"agentfirehose/internal/capture"
-	"agentfirehose/internal/config"
 	"agentfirehose/internal/install"
 )
 
@@ -100,22 +99,11 @@ func (s *Server) handleInstall(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		bin = "firehosed"
 	}
-	switch adapter {
-	case "claude-code":
-		if err := install.InstallClaudeCode(s.home, bin); err != nil {
-			http.Error(w, err.Error(), http.StatusInternalServerError)
-			return
-		}
-		detail = "hooks merged into ~/.claude/settings.json (backup: settings.json.bak); restart running Claude Code sessions"
-	case "claude-otel":
-		addr := s.config().DaemonAddr
-		if addr == "" {
-			addr = config.DefaultDaemonAddr
-		}
-		var opts struct {
-			Replace bool `json:"replace"`
-			Forward bool `json:"forward"`
-		}
+	var opts struct {
+		Replace bool `json:"replace"`
+		Forward bool `json:"forward"`
+	}
+	if adapter == "claude-otel" {
 		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4<<10)).Decode(&opts); err != nil && !errors.Is(err, io.EOF) {
 			http.Error(w, "invalid install options: "+err.Error(), http.StatusBadRequest)
 			return
@@ -124,44 +112,47 @@ func (s *Server) handleInstall(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "replace and forward are mutually exclusive", http.StatusBadRequest)
 			return
 		}
-		backup, err := install.InstallClaudeOTelWith(s.home, addr, s.Environ, install.ClaudeOTelOptions{Replace: opts.Replace, Forward: opts.Forward})
-		if err != nil {
-			status := http.StatusInternalServerError
-			if errors.Is(err, install.ErrClaudeOTelConflict) {
-				status = http.StatusConflict
-			}
-			http.Error(w, err.Error(), status)
-			return
+	}
+	// Only claude-otel needs the daemon address; the other installers must not
+	// wait on the config lock.
+	var daemonAddr string
+	if adapter == "claude-otel" {
+		daemonAddr = s.config().DaemonAddr
+	}
+	out, err := install.Run(s.home, adapter, install.Options{
+		Bin: bin, DaemonAddr: daemonAddr, Environ: s.Environ,
+		Replace: opts.Replace, Forward: opts.Forward,
+	})
+	if err != nil {
+		status := http.StatusInternalServerError
+		msg := err.Error()
+		switch {
+		case errors.Is(err, install.ErrUnknownAdapter):
+			status = http.StatusNotFound
+			msg = fmt.Sprintf("unknown adapter %q (want antigravity, claude-code, claude-otel, codex, or opencode)", adapter)
+		case errors.Is(err, install.ErrClaudeOTelConflict):
+			status = http.StatusConflict
 		}
+		http.Error(w, msg, status)
+		return
+	}
+	switch adapter {
+	case "claude-code":
+		detail = "hooks merged into ~/.claude/settings.json (backup: settings.json.bak); restart running Claude Code sessions"
+	case "claude-otel":
 		detail = "supplemental Claude OTLP/HTTP JSON enabled for the local daemon; restart running Claude Code sessions"
-		if kept, err := install.LoadOTelForward(s.home); opts.Forward && err == nil && (kept.Logs != "" || kept.Metrics != "") {
+		if out.ForwardKept {
 			detail += "; your existing collector keeps receiving telemetry through Firehose"
 		}
-		if backup != "" {
-			detail += " (backup: " + backup + ")"
+		if out.Backup != "" {
+			detail += " (backup: " + out.Backup + ")"
 		}
 	case "opencode":
-		path, err := install.InstallOpenCode(s.home, bin)
-		if err != nil {
-			http.Error(w, err.Error(), http.StatusInternalServerError)
-			return
-		}
-		detail = "plugin written to " + path + "; restart OpenCode to load it"
+		detail = "plugin written to " + out.Path + "; restart OpenCode to load it"
 	case "codex":
-		if err := install.InstallCodex(s.home, bin); err != nil {
-			http.Error(w, err.Error(), http.StatusInternalServerError)
-			return
-		}
 		detail = "Codex hooks configured in ~/.codex/hooks.json (backup: hooks.json.bak); review and trust them in Codex /hooks, then start a fresh task"
 	case "antigravity":
-		if err := install.InstallAntigravity(s.home, bin); err != nil {
-			http.Error(w, err.Error(), http.StatusInternalServerError)
-			return
-		}
 		detail = "Antigravity hooks merged into ~/.gemini/config/hooks.json (backup: hooks.json.bak); start a fresh agy conversation to pick them up"
-	default:
-		http.Error(w, fmt.Sprintf("unknown adapter %q (want antigravity, claude-code, claude-otel, codex, or opencode)", adapter), http.StatusNotFound)
-		return
 	}
 	writeJSON(w, map[string]any{"ok": true, "detail": detail})
 }

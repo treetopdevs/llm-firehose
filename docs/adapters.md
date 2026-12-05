@@ -267,8 +267,8 @@ running when the viewer starts are baselined silently.
 Two options, no Go required:
 
 ```sh
-# stream NDJSON (a full envelope per line passes through; anything else is
-# wrapped as a meta event)
+# stream NDJSON (a full envelope per line passes through; any other JSON
+# object is wrapped as a meta event; a line that is not JSON is skipped)
 my-agent --log-json | firehose ingest
 
 # or emit a single event

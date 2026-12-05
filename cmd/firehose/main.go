@@ -106,53 +106,11 @@ func main() {
 		fatalIf(err)
 		fmt.Fprintf(os.Stderr, "exported %d events\n", n)
 	case "install":
-		var replace, forward bool
-		if len(args) == 2 && args[0] == "claude-otel" {
-			replace, forward = args[1] == "--replace", args[1] == "--forward"
-		}
-		if len(args) != 1 && !replace && !forward {
-			fatal(fmt.Errorf("usage: firehose install <claude-code|claude-otel [--forward|--replace]|codex|opencode|antigravity>"))
-		}
 		bin, err := os.Executable()
 		if err != nil {
 			bin = "firehose"
 		}
-		switch args[0] {
-		case "claude-code":
-			fatalIf(install.InstallClaudeCode(home, bin))
-			fmt.Println("✓ hooks merged into ~/.claude/settings.json (backup: settings.json.bak)")
-			fmt.Println("  restart running Claude Code sessions to pick them up")
-		case "claude-otel":
-			addr := cfg.DaemonAddr
-			if addr == "" {
-				addr = config.DefaultDaemonAddr
-			}
-			backup, err := install.InstallClaudeOTelWith(home, addr, os.Environ(), install.ClaudeOTelOptions{Replace: replace, Forward: forward})
-			fatalIf(err)
-			fmt.Println("✓ supplemental Claude OTLP/HTTP JSON enabled for the local daemon")
-			if kept, err := install.LoadOTelForward(home); forward && err == nil && (kept.Logs != "" || kept.Metrics != "") {
-				fmt.Println("  your existing collector keeps receiving telemetry through Firehose (undo: firehose uninstall claude-otel)")
-			}
-			if backup != "" {
-				fmt.Printf("  previous settings backed up to %s\n", backup)
-			}
-			fmt.Println("  restart running Claude Code sessions to pick it up")
-		case "opencode":
-			path, err := install.InstallOpenCode(home, bin)
-			fatalIf(err)
-			fmt.Printf("✓ plugin written to %s\n", path)
-			fmt.Println("  restart OpenCode to load it")
-		case "codex":
-			fatalIf(install.InstallCodex(home, bin))
-			fmt.Println("✓ Codex hooks configured in ~/.codex/hooks.json (backup: hooks.json.bak)")
-			fmt.Println("  open /hooks in Codex to review and trust them, then start a fresh task")
-		case "antigravity":
-			fatalIf(install.InstallAntigravity(home, bin))
-			fmt.Println("✓ Antigravity hooks merged into ~/.gemini/config/hooks.json (backup: hooks.json.bak)")
-			fmt.Println("  post-only events (PostToolUse, PostInvocation, Stop); start a fresh agy conversation")
-		default:
-			fatal(fmt.Errorf("unknown adapter %q (want claude-code, claude-otel, codex, opencode, or antigravity)", args[0]))
-		}
+		fatalIf(cli.Install(cfg, home, bin, os.Environ(), args, os.Stdout))
 	case "uninstall":
 		if len(args) != 1 || args[0] != "claude-otel" {
 			fatal(fmt.Errorf("usage: firehose uninstall claude-otel"))

@@ -9,6 +9,7 @@ import (
 
 	"agentfirehose/internal/event"
 	"agentfirehose/internal/store"
+	"agentfirehose/internal/transition"
 )
 
 const (
@@ -218,7 +219,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m.applyWorktrees(msg), nil
 	case EventMsg:
 		m.noteAttention(msg.Event)
-		if isReconciledTransition(msg.Event) {
+		if transition.IsReconciled(msg.Event) {
 			return m, m.wait()
 		}
 		m.noteWorktreeScope(msg.Event)
@@ -248,14 +249,6 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, tick()
 	}
 	return m, nil
-}
-
-func isReconciledTransition(ev event.Event) bool {
-	if ev.Source != "firehose" || ev.Name != "state.transition" {
-		return false
-	}
-	reconciled, _ := ev.Payload["reconciled"].(bool)
-	return reconciled
 }
 
 func hasSource(list []string, s string) bool {

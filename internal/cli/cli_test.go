@@ -57,7 +57,7 @@ func TestClaudeFixtureContentIsOnlyRetainedInFullMode(t *testing.T) {
 		t.Run(string(mode), func(t *testing.T) {
 			cfg := testConfig(t)
 			cfg.PrivacyMode = string(mode)
-			if err := EmitLocal(cfg, "claude-code", raw); err != nil {
+			if err := EmitLocalNamed(cfg, "claude-code", "", raw); err != nil {
 				t.Fatal(err)
 			}
 			evs, err := capturehistory.Recent(cfg.SpoolDir, 1)
@@ -97,7 +97,7 @@ func TestOpenCodeToolContentIsOnlyRetainedInFullMode(t *testing.T) {
 		t.Run(string(mode), func(t *testing.T) {
 			cfg := testConfig(t)
 			cfg.PrivacyMode = string(mode)
-			if err := EmitLocal(cfg, "opencode", raw); err != nil {
+			if err := EmitLocalNamed(cfg, "opencode", "", raw); err != nil {
 				t.Fatal(err)
 			}
 			evs, err := capturehistory.Recent(cfg.SpoolDir, 1)
@@ -165,6 +165,27 @@ func TestIngestStreamsLines(t *testing.T) {
 	evs, _ := capturehistory.Recent(cfg.SpoolDir, 10)
 	if len(evs) != 2 {
 		t.Fatalf("spool has %d events", len(evs))
+	}
+}
+
+// Records current behavior, which is a known gap: Ingest (like the daemon's
+// /ingest) drops a line that is not JSON without counting it or writing a
+// parse-error event, so the loss never reaches the timeline. If that gap is
+// closed, this test changes with it.
+func TestIngestCurrentlyDropsNonJSONLines(t *testing.T) {
+	cfg := testConfig(t)
+	in := strings.NewReader("not json\n" +
+		`{"time":"2026-07-02T10:00:00Z","source":"my-tool","category":"shell","summary":"ran make"}` + "\n")
+	n, err := Ingest(cfg, in)
+	if err != nil {
+		t.Fatalf("Ingest: %v", err)
+	}
+	if n != 1 {
+		t.Errorf("ingested %d, want 1", n)
+	}
+	evs, _ := capturehistory.Recent(cfg.SpoolDir, 10)
+	if len(evs) != 1 || evs[0].Summary != "ran make" {
+		t.Fatalf("spool = %+v", evs)
 	}
 }
 

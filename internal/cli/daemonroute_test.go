@@ -174,14 +174,14 @@ func TestStatusReportsDownDaemon(t *testing.T) {
 	}
 }
 
-func TestEmitLocalWritesDirectly(t *testing.T) {
+func TestEmitLocalNamedWritesDirectly(t *testing.T) {
 	cfg := config.Config{
 		SpoolDir:    filepath.Join(t.TempDir(), "spool"),
 		PrivacyMode: "balanced",
 	}
 	line := `{"time":"2026-07-02T10:00:00Z","source":"my-tool","category":"shell","summary":"direct"}`
-	if err := cli.EmitLocal(cfg, "generic", []byte(line)); err != nil {
-		t.Fatalf("EmitLocal: %v", err)
+	if err := cli.EmitLocalNamed(cfg, "generic", "", []byte(line)); err != nil {
+		t.Fatalf("EmitLocalNamed: %v", err)
 	}
 	evs, _ := capturehistory.Recent(cfg.SpoolDir, 10)
 	if len(evs) != 1 || evs[0].Category != event.CategoryShell {
