@@ -1,6 +1,6 @@
 // Package generic accepts NDJSON from any tool. A line that already looks
-// like a valid envelope passes through (with defaults filled in); anything
-// else is wrapped as a meta event so nothing is silently dropped.
+// like a valid envelope passes through (with defaults filled in); any other
+// JSON object is wrapped as a meta event. A line that is not JSON is an error.
 package generic
 
 import (

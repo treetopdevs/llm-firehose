@@ -72,16 +72,12 @@ func daemonRouteAllowed(addr string) bool {
 	return ip != nil && ip.IsLoopback()
 }
 
-// EmitLocal normalizes one raw payload for source, applies the configured
-// privacy mode, and appends it directly to the spool. A payload the adapter
-// deliberately skips is not an error. The daemon uses this path; everything
-// else should call Emit.
-func EmitLocal(cfg config.Config, source string, raw []byte) error {
-	return EmitLocalNamed(cfg, source, "", raw)
-}
-
-// EmitLocalNamed is EmitLocal with the explicit native event name required by
-// sources whose payloads carry none (see EmitNamed).
+// EmitLocalNamed normalizes one raw payload for source (with the explicit
+// native event name required by sources whose payloads carry none, see
+// EmitNamed), applies the configured privacy mode through One-shot Admission,
+// and appends it to the spool. A payload the adapter deliberately skips is
+// not an error. It is EmitNamed's fallback when no loopback daemon accepts
+// the payload; everything else should call Emit or EmitNamed.
 func EmitLocalNamed(cfg config.Config, source, eventName string, raw []byte) error {
 	ev, err := push.Parse(source, eventName, raw)
 	if err != nil {
@@ -167,7 +163,9 @@ func reportHookCaptureError(cfg config.Config, source string, captureErr error) 
 }
 
 // Ingest streams NDJSON lines from r into the spool, returning how many
-// events were written. Unparseable lines are counted as parse-error events.
+// events were written. A line holding a valid envelope passes through and any
+// other JSON object is wrapped as a generic meta event; a line that is not
+// JSON at all is skipped and not counted.
 func Ingest(cfg config.Config, r io.Reader) (int, error) {
 	sc := bufio.NewScanner(r)
 	sc.Buffer(make([]byte, 0, 64*1024), 4*1024*1024)
