@@ -113,8 +113,14 @@ func (s *Server) handleInstall(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	// Only claude-otel needs the daemon address; the other installers must not
+	// wait on the config lock.
+	var daemonAddr string
+	if adapter == "claude-otel" {
+		daemonAddr = s.config().DaemonAddr
+	}
 	out, err := install.Run(s.home, adapter, install.Options{
-		Bin: bin, DaemonAddr: s.config().DaemonAddr, Environ: s.Environ,
+		Bin: bin, DaemonAddr: daemonAddr, Environ: s.Environ,
 		Replace: opts.Replace, Forward: opts.Forward,
 	})
 	if err != nil {
