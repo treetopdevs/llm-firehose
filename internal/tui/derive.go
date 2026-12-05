@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"agentfirehose/internal/event"
+	"agentfirehose/internal/transition"
 )
 
 // The band and lane views are derived entirely from what the viewer already
@@ -65,9 +66,7 @@ type sessionInfo struct {
 	HasError bool
 }
 
-func isTransition(ev event.Event) bool {
-	return ev.Source == "firehose" && ev.Name == "state.transition"
-}
+func isTransition(ev event.Event) bool { return transition.Is(ev) }
 
 // workspaceKey is the identity the matrix and scope compare on; see
 // workspaceLabel for how it is printed.

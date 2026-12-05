@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"agentfirehose/internal/event"
+	"agentfirehose/internal/transition"
 )
 
 const (
@@ -197,19 +198,12 @@ func sleep(ctx context.Context, d time.Duration) bool {
 func sessionTransitions(sessions []Session) []event.Event {
 	out := make([]event.Event, 0, len(sessions))
 	for _, session := range sessions {
-		out = append(out, event.Event{
-			Time: session.StateSince, Source: "firehose", SessionID: session.ID,
-			// Agent/Repo/CWD carry the session's workspace identity. Source
-			// stays "firehose" because this is a synthetic transition, so the
-			// originating adapter travels in Payload["source"].
+		out = append(out, transition.Reconciled(transition.Snapshot{
+			SessionID: session.ID, Source: session.Source,
 			Agent: session.Agent, Repo: session.Repo, CWD: session.CWD,
-			Category: event.CategoryMeta, Name: "state.transition",
-			Payload: map[string]any{
-				"state": session.State, "reason": session.StateReason, "reconciled": true,
-				"has_error": session.HasError, "last_time": session.LastTime,
-				"source": session.Source,
-			},
-		})
+			State: session.State, Reason: session.StateReason, HasError: session.HasError,
+			Since: session.StateSince, LastTime: session.LastTime,
+		}))
 	}
 	return out
 }

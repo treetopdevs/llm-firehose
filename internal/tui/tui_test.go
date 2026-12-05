@@ -9,6 +9,7 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 
 	"agentfirehose/internal/event"
+	"agentfirehose/internal/transition"
 )
 
 var t0 = time.Date(2026, 7, 2, 10, 0, 0, 0, time.UTC)
@@ -310,16 +311,14 @@ func TestReconciledTransitionRestoresIdentityForWorkspaceCell(t *testing.T) {
 	m.now = func() time.Time { return now }
 
 	recentLast := now.Add(-time.Minute)
-	transition := event.Event{
-		ID: "", Time: now.Add(-48 * time.Hour), Source: "firehose", SessionID: "recovered",
+	// Built by the same constructor the Live Subscription uses, so the
+	// in-process value types (last_time as time.Time) reach the TUI as-is.
+	frame := transition.Reconciled(transition.Snapshot{
+		SessionID: "recovered", Source: "claude-code",
 		Agent: "claude", Repo: "org/repo", CWD: "/home/me/dev/repo",
-		Category: event.CategoryMeta, Name: "state.transition", Summary: "",
-		Payload: map[string]any{
-			"state": stateWorking, "reason": "", "reconciled": true,
-			"has_error": false, "last_time": recentLast, "source": "claude-code",
-		},
-	}
-	m = push(m, transition)
+		State: stateWorking, Since: now.Add(-48 * time.Hour), LastTime: recentLast,
+	})
+	m = push(m, frame)
 
 	sessions := m.liveSessions(now)
 	for _, s := range sessions {

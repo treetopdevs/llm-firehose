@@ -13,6 +13,7 @@ import (
 
 	"agentfirehose/internal/capture/internal/spool"
 	"agentfirehose/internal/event"
+	"agentfirehose/internal/transition"
 )
 
 // Session summarizes one agent session.
@@ -167,10 +168,10 @@ func resetsGap(ev event.Event) bool {
 var buildNow = time.Now
 
 // SourceFirehose is the synthetic source for stream-only derived frames.
-const SourceFirehose = "firehose"
+const SourceFirehose = transition.Source
 
 // NameStateTransition is the event name for attention-state SSE frames.
-const NameStateTransition = "state.transition"
+const NameStateTransition = transition.Name
 
 // Apply folds one event into the Projection. Events with an id already applied
 // are ignored, so replays (e.g. the startup tail overlapping the build read)
@@ -417,39 +418,16 @@ func (ix *Projection) AdvanceIdle(now time.Time) []*event.Event {
 }
 
 func newStateTransition(sessionID string, prev SessionState, next Attention, t time.Time) *event.Event {
-	summary := string(next.State)
-	if next.Reason != "" {
-		summary = string(next.State) + ": " + next.Reason
-	}
-	return &event.Event{
-		SchemaVersion: event.CurrentSchemaVersion,
-		ID:            event.NewID(),
-		Time:          t,
-		Source:        SourceFirehose,
-		SessionID:     sessionID,
-		Category:      event.CategoryMeta,
-		Name:          NameStateTransition,
-		Severity:      event.SeverityInfo,
-		Summary:       summary,
-		Payload: map[string]any{
-			"state":     string(next.State),
-			"prev":      string(prev),
-			"reason":    next.Reason,
-			"has_error": next.HasError,
-			// since is next.Since (the state's own honest start time), kept
-			// separate from the event's own Time (the publication instant)
-			// so a viewer can distinguish "when this transition was
-			// observed" from "when the state actually began" — collapsing
-			// them made an error-only transition (state and Since unchanged,
-			// only has_error flips) look like it reset the dwell clock, and
-			// made a restart's historical idle transitions carry a stale
-			// Time into the live timeline. Formatted as a string (rather
-			// than left as time.Time) so it survives the daemon's SSE JSON
-			// transport unchanged; the daemonless in-process path parses the
-			// same format.
-			"since": next.Since.UTC().Format(time.RFC3339Nano),
-		},
-	}
+	ev := transition.Live(transition.Change{
+		SessionID: sessionID,
+		State:     string(next.State),
+		Prev:      string(prev),
+		Reason:    next.Reason,
+		HasError:  next.HasError,
+		Since:     next.Since,
+		At:        t,
+	})
+	return &ev
 }
 
 // EventFilePaths extracts the file paths a file-category event touched.
