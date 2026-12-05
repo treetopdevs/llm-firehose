@@ -2,7 +2,9 @@ package cli
 
 import (
 	"bytes"
+	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -53,5 +55,28 @@ func TestInstallErrorsKeepTheirWording(t *testing.T) {
 		if out.Len() != 0 {
 			t.Errorf("Install %v printed %q on error", c.args, out.String())
 		}
+	}
+}
+
+func TestInstallClaudeOTelForwardPrintsKeptCollectorAndBackup(t *testing.T) {
+	home := t.TempDir()
+	settings := filepath.Join(home, ".claude", "settings.json")
+	if err := os.MkdirAll(filepath.Dir(settings), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(settings, []byte(`{"env":{"OTEL_EXPORTER_OTLP_ENDPOINT":"http://127.0.0.1:1738","OTEL_EXPORTER_OTLP_PROTOCOL":"http/json","OTEL_LOGS_EXPORTER":"otlp","OTEL_METRICS_EXPORTER":"otlp"}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var out bytes.Buffer
+	if err := Install(testConfig(t), home, "firehose", []string{"PATH=/usr/bin"}, []string{"claude-otel", "--forward"}, &out); err != nil {
+		t.Fatalf("Install --forward: %v", err)
+	}
+	lines := strings.Split(strings.TrimSuffix(out.String(), "\n"), "\n")
+	if len(lines) != 4 ||
+		lines[0] != "✓ supplemental Claude OTLP/HTTP JSON enabled for the local daemon" ||
+		lines[1] != "  your existing collector keeps receiving telemetry through Firehose (undo: firehose uninstall claude-otel)" ||
+		!strings.HasPrefix(lines[2], "  previous settings backed up to "+filepath.Join(home, ".claude")) ||
+		lines[3] != "  restart running Claude Code sessions to pick it up" {
+		t.Fatalf("Install --forward printed %q", out.String())
 	}
 }

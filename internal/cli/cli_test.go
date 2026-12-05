@@ -168,9 +168,11 @@ func TestIngestStreamsLines(t *testing.T) {
 	}
 }
 
-// Ingest skips a line that is not JSON at all and does not count it; it
-// writes no parse-error event for it.
-func TestIngestSkipsNonJSONLinesUncounted(t *testing.T) {
+// Records current behavior, which is a known gap: Ingest (like the daemon's
+// /ingest) drops a line that is not JSON without counting it or writing a
+// parse-error event, so the loss never reaches the timeline. If that gap is
+// closed, this test changes with it.
+func TestIngestCurrentlyDropsNonJSONLines(t *testing.T) {
 	cfg := testConfig(t)
 	in := strings.NewReader("not json\n" +
 		`{"time":"2026-07-02T10:00:00Z","source":"my-tool","category":"shell","summary":"ran make"}` + "\n")

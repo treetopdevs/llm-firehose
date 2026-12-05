@@ -74,8 +74,8 @@ func daemonRouteAllowed(addr string) bool {
 
 // EmitLocalNamed normalizes one raw payload for source (with the explicit
 // native event name required by sources whose payloads carry none, see
-// EmitNamed), applies the configured privacy mode through One-shot Admission,
-// and appends it to the spool. A payload the adapter deliberately skips is
+// EmitNamed) and records it through One-shot Admission under the configured
+// privacy mode. A payload the adapter deliberately skips is
 // not an error. It is EmitNamed's fallback when no loopback daemon accepts
 // the payload; everything else should call Emit or EmitNamed.
 func EmitLocalNamed(cfg config.Config, source, eventName string, raw []byte) error {
@@ -162,8 +162,8 @@ func reportHookCaptureError(cfg config.Config, source string, captureErr error) 
 	}, ev)
 }
 
-// Ingest streams NDJSON lines from r into the spool, returning how many
-// events were written. A line holding a valid envelope passes through and any
+// Ingest records NDJSON lines from r through One-shot Admission, returning
+// how many events were recorded. A line holding a valid envelope passes through and any
 // other JSON object is wrapped as a generic meta event; a line that is not
 // JSON at all is skipped and not counted.
 func Ingest(cfg config.Config, r io.Reader) (int, error) {

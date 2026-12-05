@@ -38,14 +38,3 @@ func TestRunClaudeOTelDefaultsTheDaemonAddress(t *testing.T) {
 		t.Fatal("empty DaemonAddr must fall back to the default daemon address")
 	}
 }
-
-func TestAdaptersListsEveryRunnableAdapter(t *testing.T) {
-	for _, a := range Adapters {
-		if _, err := Run(t.TempDir(), a, Options{Bin: "firehose", Environ: []string{}}); errors.Is(err, ErrUnknownAdapter) {
-			t.Errorf("Adapters lists %q but Run does not know it", a)
-		}
-	}
-	if len(Adapters) != 5 {
-		t.Errorf("Adapters = %v", Adapters)
-	}
-}

@@ -7,9 +7,6 @@ import (
 	"agentfirehose/internal/config"
 )
 
-// Adapters lists every adapter Run can install, in `firehose install` order.
-var Adapters = []string{"claude-code", "claude-otel", "codex", "opencode", "antigravity"}
-
 // ErrUnknownAdapter reports an adapter name Run does not know.
 var ErrUnknownAdapter = errors.New("unknown adapter")
 
