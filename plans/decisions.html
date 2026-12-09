@@ -1,0 +1,105 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Architecture Backlog Decisions</title>
+<style>
+:root { --bg:#fbfaf7; --fg:#1d1c1a; --muted:#6b675f; --line:#e3dfd6; --accent:#2f5d8a; --ok:#2e7d4f; --warn:#a86b00; --card:#fff; }
+@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) { --bg:#161513; --fg:#ebe8e2; --muted:#a09b91; --line:#2e2c28; --accent:#8cb4dc; --ok:#7cc79a; --warn:#e0b35a; --card:#1e1d1a; } }
+:root[data-theme="dark"] { --bg:#161513; --fg:#ebe8e2; --muted:#a09b91; --line:#2e2c28; --accent:#8cb4dc; --ok:#7cc79a; --warn:#e0b35a; --card:#1e1d1a; }
+* { box-sizing: border-box; }
+body { margin:0; background:var(--bg); color:var(--fg); font:16px/1.55 ui-sans-serif, system-ui, -apple-system, sans-serif; }
+main { max-width: 860px; margin: 0 auto; padding: 32px 16px 80px; }
+h1 { font-size: 1.6rem; margin: 0 0 4px; }
+h2 { font-size: 1.1rem; margin: 0 0 6px; }
+p.lede { color: var(--muted); margin: 0 0 24px; }
+table { width:100%; border-collapse: collapse; margin: 8px 0 28px; font-size: .92rem; }
+th, td { text-align:left; padding: 6px 8px; border-bottom: 1px solid var(--line); vertical-align: top; }
+th { color: var(--muted); font-weight: 600; }
+section.d { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 14px 16px; margin: 0 0 14px; }
+.meta { color: var(--muted); font-size: .85rem; margin-bottom: 6px; }
+code { font: .88em ui-monospace, SFMono-Regular, Menlo, monospace; background: color-mix(in srgb, var(--line) 50%, transparent); padding: 1px 4px; border-radius: 4px; overflow-wrap: anywhere; }
+a { color: var(--accent); }
+.tag { display:inline-block; font-size:.75rem; padding: 1px 7px; border-radius: 999px; border: 1px solid var(--line); color: var(--muted); }
+.tag.ok { color: var(--ok); border-color: var(--ok); } .tag.warn { color: var(--warn); border-color: var(--warn); }
+</style>
+</head>
+<body>
+<main>
+<h1>Architecture backlog decisions</h1>
+<p class="lede">Running log for the meta-loop that works through <code>plans/001–007</code> (architecture and DDD-lite audit of 2026-11-26, planned at <code>bee090a</code>). Newest decisions at the bottom. Slice status in the table is kept current.</p>
+
+<h2>Slices</h2>
+<table>
+<thead><tr><th>Slice</th><th>Plans</th><th>Worktree / branch</th><th>Status</th></tr></thead>
+<tbody>
+<tr><td>S1 capture-policy seam</td><td>001, 002, 003</td><td><code>~/develop/llm-firehose-arch-seam</code> · <code>refactor/capture-policy-seam</code></td><td><span class="tag ok"><a href="https://github.com/treetopdevs/llm-firehose/pull/98">#98</a> merged (36fb217)</span></td></tr>
+<tr><td>S2 client rules</td><td>006, 007</td><td><code>~/develop/llm-firehose-arch-clients</code> · <code>refactor/client-identity-liveness</code></td><td><span class="tag ok"><a href="https://github.com/treetopdevs/llm-firehose/pull/99">#99</a> merged (852bc85)</span></td></tr>
+<tr><td>S3 cli split</td><td>004, 005</td><td><code>~/develop/llm-firehose-arch-cli</code> · <code>refactor/cli-split</code> (on #98)</td><td><span class="tag ok"><a href="https://github.com/treetopdevs/llm-firehose/pull/100">#100</a> merged (b064a9a)</span></td></tr>
+<tr><td>S4 scope &amp; attention</td><td>008, 009</td><td><code>~/develop/llm-firehose-arch-scope</code> · <code>refactor/scope-window-attention</code></td><td><span class="tag ok">PR <a href="https://github.com/treetopdevs/llm-firehose/pull/101">#101</a> green, awaiting merge</span></td></tr>
+</tbody>
+</table>
+
+<section class="d"><h2>A1 — The decision log lives in <code>plans/</code>, untracked</h2>
+<div class="meta">2026-11-26</div>
+<p>Slices run as parallel PRs from <code>main</code>. A journal committed inside each PR would conflict between them, and an earlier loop learned not to stack PRs. So this file sits next to the plans it governs in the main checkout, uncommitted, and each PR body cites the decision IDs it implements.</p></section>
+
+<section class="d"><h2>A2 — Three slices, one PR each, no stacking</h2>
+<div class="meta">2026-11-26</div>
+<p><strong>S1</strong> = plans 001+002+003. All three are small Go changes at the capture policy boundary; 001 (wire-shape pins) lands first inside the slice as the safety net for 002 and 003. <strong>S2</strong> = plans 006+007. These are TUI and desktop tests plus one helper, file-disjoint from S1, so S2 runs in parallel. <strong>S3</strong> = plans 004+005 in one PR: 005 needs 004, and one PR avoids a stack. S3 touches <code>internal/cli/cli.go</code> and <code>internal/daemon/daemon.go</code>, as S1 does, so it starts after S1's PR is open and is cut from <code>main</code> once S1 has merged. If S1 is still unmerged at that point, S3 is cut from S1's branch and retargeted after S1 merges. That is a single, declared one-level exception to "no stacking", recorded here if it happens.</p></section>
+
+<section class="d"><h2>A3 — Reviews: Codex then Antigravity on every slice diff, before the PR</h2>
+<div class="meta">2026-11-26</div>
+<p>The plans were already vetted against the code and reviewed by the advisor, so the pertinent adversarial review point is the finished slice diff. Each slice runs two independent reviews in parallel: Codex <code>gpt-6.1-sol</code> with <code>model_reasoning_effort=high</code> in a <code>read-only</code> sandbox, and Antigravity <code>gemini-4-neon-medium</code> in <code>--sandbox</code> told not to modify files. Each finding is checked against the code; confirmed ones are fixed with a regression test, refuted ones get a one-line reason in the PR body. After the PR opens, CodeRabbit and CI comments are autofixed the same way.</p></section>
+
+<section class="d"><h2>A4 — No merges by the loop</h2>
+<div class="meta">2026-11-26</div>
+<p><code>CLAUDE.md</code> says merges to <code>main</code> are human-approved. The earlier merge-monitor authorization (D131) was scoped to the change-flow loop, and this request did not ask for a monitor. PRs are opened ready for review and left for the maintainer.</p></section>
+
+<section class="d"><h2>A5 — Liveness: the Go rule wins; S2 changes the desktop to match</h2>
+<div class="meta">2026-11-26</div>
+<p>Plan 006 found one divergence. For an idle or done session with no last-activity time but a recent <code>since</code>, Go says it is not live and TypeScript says it is. The TypeScript comment on <code>lastReported</code> already states the intent ("Idle and done are absences, not reports: a daemon restart stamps every historical session idle, and that must not make hundreds of them live"), and Go implements it. So S2 changes <code>lastReported</code> to return <code>NaN</code> in that case, updates <code>spark.test.ts:97</code>, and the shared table carries no declared divergence. This is a small, visible behavior change, noted in the PR.</p></section>
+
+<section class="d"><h2>A6 — Scope-window rule (audit finding 8): decided when S4 is planned</h2>
+<div class="meta">2026-11-26</div>
+<p>This was left open in <code>plans/README.md</code>. It gets decided, with evidence from the views' tests, when the loop reaches it after S1–S3. It is not blocking.</p></section>
+
+<section class="d"><h2>A7 — Session keys where <code>session_id</code> is optional: guard explicitly</h2>
+<div class="meta">2026-11-26 · S2</div>
+<p>Plan 007 stopped at its own STOP condition on three sites where timeline events may lack <code>session_id</code>, so <code>sessionRefKey(source, id: string)</code> does not type-check. The helper keeps its strict signature, and each site guards explicitly. <code>graph/index.ts:202</code> already filters out events without an id, so it passes <code>e.session_id ?? ""</code> (identical output). <code>graph/index.ts:304</code> skips events without an id before building the key (it never stored them anyway). <code>graph/model.ts:208</code> becomes <code>!!e.session_id &amp;&amp; sessionRefKey(…) === f.session</code>. The old code compared <code>"src\0undefined"</code>, which no real filter value can equal, so the result is unchanged. The coordinator applied these three edits directly, being smaller than a re-dispatch, and then ran the slice's gate and reviews.</p></section>
+
+<section class="d"><h2>A8 — One graph timing test is treated as environmental</h2>
+<div class="meta">2026-11-26 · S2</div>
+<p><code>src/ui/graph/index.requests.test.ts</code> "live-event bursts merge into the timeline…" times out at 5 s with load average ≈ 227 (two slice workflows running). It fails the same way on an unmodified <code>bee090a</code> export. Per the standing rule it is not edited or skipped. It is re-run alone at lower load before S2's PR opens, and the result goes in the PR body.</p></section>
+
+<section class="d"><h2>A9 — S3 is stacked one level on #98</h2>
+<div class="meta">2026-11-26 · S3</div>
+<p>When S1 opened as PR #98 it was not merged (A4: merges are the maintainer's), and S3 edits the same <code>cli.go</code> and <code>daemon.go</code> lines (<code>Config.mode()</code>, <code>daemon.New</code>). A2's fallback therefore applies: S3 is cut from <code>refactor/capture-policy-seam</code> at <code>5b2f413</code>, and its PR targets that branch. After #98 merges, the S3 PR is retargeted to <code>main</code> and brought up to date. The stack never goes deeper than this one level.</p></section>
+<section class="d"><h2>A10 — S1 review outcome</h2>
+<div class="meta">2026-11-26 · S1</div>
+<p>Codex and Antigravity independently found the same gap: optional JSON keys were never populated by the fixtures, so renaming one could not fail. The fixtures now populate every optional key, a <code>requireAll</code> check fails if a listed optional key never appears, and 10 tag renames were mutation-checked to fail. There were no other findings. Full Go gate green. Opened as #98.</p></section>
+<section class="d"><h2>A11 — S2 review outcome: the fleet's SEP-based keys join the helper</h2>
+<div class="meta">2026-11-26 · S2</div>
+<p>Codex had no findings. Antigravity found three session-key builders in <code>ui/fleet/encodings.ts</code> and <code>ui/fleet/index.ts</code> written as <code>`${source}${SEP}${id}`</code> with <code>SEP = "\u0000"</code>; plan 007's inventory regex only matched a literal <code>\0</code>. They now use <code>sessionRefKey</code>, so output is byte-identical, and a source-scan guard test stops the pattern returning; the coordinator confirmed the guard matches the original text. The graph <code>index.requests</code> timing tests failed only under load average ≈375 and pass 17/17 alone with a longer timeout, which confirms A8. During the fix, one agent ran a forbidden <code>git stash</code> and popped it at once; the stash list and tree were checked and are intact. Opened as #99.</p></section>
+<section class="d"><h2>A12 — S3 review outcome; no tests that pin documentation prose</h2>
+<div class="meta">2026-11-26 · S3</div>
+<p>Antigravity found that <code>docs/contracts.md</code> still cited <code>cli.ExportVersion</code> (Codex rated it a nit). The doc now names <code>capture.ExportVersion</code>. The fix agent also added a Go test asserting that exact sentence in <code>contracts.md</code>; the coordinator removed it, because a test that pins documentation wording breaks on harmless rewording and checks no behavior. Plan 005 suggested keeping a <code>cli</code> reference to the constant; with no remaining caller, that would be a shim, which A2 forbids, so none is kept. The move preserved the test count (95 <code>--- PASS</code> before and after), and git detects the three moved files as renames. Opened as #100, based on #98.</p></section>
+<section class="d"><h2>A13 — The planned backlog is complete; next is S4</h2>
+<div class="meta">2026-11-26</div>
+<p>All seven plans are implemented and in review: #98 (001–003), #99 (006–007), #100 (004–005). Next by leverage from <code>plans/README.md</code>: S4 is the Scope-window rule (A6, audit finding 8) together with backlog B2, the desktop views routed through the shared <code>/attention</code> snapshot, because both decide which sessions a view shows. It needs a plan first: the loop writes it with <code>/improve plan</code>, then runs it like the others. It is not started until the three open PRs have the maintainer's attention, so <code>main</code> does not drift from them.</p></section>
+<section class="d"><h2>A14 — #98 merged; #100 retargeted; no paid CodeRabbit run</h2>
+<div class="meta">2026-11-26</div>
+<p>The maintainer merged #98 as <code>36fb217</code>, a merge commit, so <code>refactor/cli-split</code> already contains S1. <code>main</code> is ahead of it only by that merge commit, so #100 was retargeted to <code>main</code> without rebasing or updating the branch, and its diff is S3 alone. On the stacked PR, CodeRabbit first skipped (non-default base), then hit its rate limit and offered an on-demand review at up to $8.75. That was declined: Codex and Antigravity had already reviewed S3, and the user is cost-conscious about CI and review spend. Plans 001–003 are marked DONE.</p></section>
+</main>
+<section class="d"><h2>A15 — The Scope-window rule (finding 8)</h2>
+<div class="meta">2026-11-26 · S4 · plan 008</div>
+<p>#99 and #100 merged (<code>852bc85</code>, <code>b064a9a</code>), so S4 starts from <code>b064a9a</code>. One helper pair in <code>scope.ts</code> (<code>scopeRange</code>, <code>touchesRange</code>) replaces the Sessions list's <code>overlapsRange</code> and the Graph's <code>windowRange</code>/<code>inWindow</code> logic. Three rulings. (1) Under plain Live the span stays per altitude, as the <code>scope.ts</code> header note already documents: the Graph (Project altitude) applies the 7-day default; the Sessions list, like Fleet Lanes, applies a span only when one was chosen. That becomes a parameter, not a second rule, so no view changes here. (2) Live ranges are open-ended so a fresh arrival or a slightly fast clock still counts; the Sessions list used <code>to: now</code>, a small change. (3) Unreadable times are kept everywhere, because unknown is not out of range (MS-10 draws unknown as unknown); the Graph dropped them, a small change. Evidence: <code>AttentionSession.last</code> is a required field, so the Graph change only affects malformed times and cannot inflate its halo or counts after a restart, and MS-10 rules &ldquo;unknown stays unknown&rdquo;. Both changes get pinning tests.</p></section>
+<section class="d"><h2>A16 — Views read the shared Needs-you snapshot by injection (B2)</h2>
+<div class="meta">2026-11-26 · S4 · plan 009</div>
+<p>Six sites in Sessions, Graph (three), Ecosystem, Replay and Loom fetch <code>/attention</code> themselves; only Fleet uses <code>attentionPanel.read</code>. Each view gets an optional <code>attention</code> reader that defaults to <code>api.attention</code>, and <code>main.ts</code> passes the shared reader, as it already does for Fleet. Views never import the panel, standalone use and existing tests keep working, and the Sessions list keeps its own <code>/sessions</code> poll. The reader is named <code>readAttention</code>. Review before launch found that <code>read(signal)</code> ignores the signal while the stream is connected, which would let a hung shared refresh outlive the Sessions poll&rsquo;s 15s deadline; plan 009 makes <code>read</code> reject on abort, test first. Plans 008 and 009 are one slice because both decide which sessions a view shows and both edit <code>sessions.ts</code> and <code>graph/index.ts</code>.</p></section>
+<section class="d"><h2>A17 — S4 review outcome</h2>
+<div class="meta">2026-11-26 · S4</div>
+<p>Antigravity had no findings. Codex found one major issue: while the stream was down, each <code>read()</code> started its own request, so a view could get a different snapshot from the strip, or a stale one after reconnecting. The fallback predates the slice, but the new wiring routes every view through it, so it was fixed. Concurrent offline reads now share one request and resolve to the snapshot the strip accepted, and three regression tests cover it. A side effect: one caller's abort no longer cancels the shared fetch; it only ends that caller's wait. The graph <code>index.requests</code> timing tests failed again at load ≈280 and pass 17/17 alone with a longer timeout, as in A8. Opened as #101.</p></section>
+</body>
+</html>
