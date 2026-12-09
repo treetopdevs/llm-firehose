@@ -34,7 +34,7 @@ export function icon(name: keyof typeof ICONS | string, size = 16): SVGSVGElemen
   s.setAttribute("aria-hidden", "true");
   s.setAttribute("fill", "none");
   s.setAttribute("stroke", "currentColor");
-  s.setAttribute("stroke-width", "1.6");
+  s.setAttribute("stroke-width", "1.5");
   s.setAttribute("stroke-linecap", "round");
   s.setAttribute("stroke-linejoin", "round");
   const p = document.createElementNS(svgNS, "path");
