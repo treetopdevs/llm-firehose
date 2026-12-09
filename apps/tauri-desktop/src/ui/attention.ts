@@ -423,7 +423,7 @@ export function createAttention(options: AttentionOptions) {
       if (disposed || version !== epoch) return;
       fresh = false;
       status.textContent =
-        "Needs you is unavailable — waiting for the local engine.";
+        "Needs you is unavailable: waiting for the local engine.";
       render();
     } finally {
       clearTimeout(timeout);

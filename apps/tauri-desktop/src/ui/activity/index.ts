@@ -241,7 +241,7 @@ export function createActivityMap(host?: ActivityHost): ActivityMap {
         loading = false;
         fetchedAt = clock();
         failed = true;
-        error = "Activity unavailable — the next refresh retries.";
+        error = "Activity unavailable: the next refresh retries.";
         render();
       },
     );
@@ -624,7 +624,7 @@ export function createActivityMap(host?: ActivityHost): ActivityMap {
       list.append(
         el(
           "li",
-          { title: `${stripControl(h.path)} — window total ${h.total.toLocaleString()}` },
+          { title: `${stripControl(h.path)}: window total ${h.total.toLocaleString()}` },
           el("span", { class: "map-hot-path" }, stripControl(h.path)),
           el("span", { class: "map-hot-count" }, h.heat.toLocaleString()),
           where ? el("span", { class: "map-hot-where dim" }, where) : null,

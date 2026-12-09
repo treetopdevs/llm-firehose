@@ -526,14 +526,9 @@
     ],
     "motion": [
       {
-        "name": "transport-slide",
-        "value": "left 0.12s ease, width 0.12s ease",
-        "purpose": "Transport thumb follows the window; off under prefers-reduced-motion."
-      },
-      {
         "name": "fleet-change",
         "value": "fleet-change 1.6s ease-out 1",
-        "purpose": "Row flash from --bg-hover plus a 2px --text-dim ring to transparent on a state change; off under prefers-reduced-motion."
+        "purpose": "Row flash from --bg-hover plus a 2px --text-dim ring to the row's own fill on a state change; off under prefers-reduced-motion."
       },
       {
         "name": "detail-open",
@@ -627,7 +622,7 @@
       "refersTo": "transport-control",
       "description": "The one time control, a pop-up in the toolbar: the trigger reads the range, the pop-up holds presets, Live, Hold and a 24px slider track with a --text-dim thumb. A pressed preset is a neutral fill, not an accent.",
       "html": "<div class=\"ds-transport\"><button class=\"ds-trigger\" aria-haspopup=\"true\" aria-expanded=\"true\">Live · last 8h</button><div class=\"ds-pop\" role=\"group\" aria-label=\"Range options\"><div class=\"ds-presets\"><button aria-pressed=\"false\">2h</button><button aria-pressed=\"true\">8h</button><button aria-pressed=\"false\">24h</button><button aria-pressed=\"false\">7d</button></div><button aria-pressed=\"true\">Live</button><button>Hold</button><div class=\"ds-track\" role=\"slider\" tabindex=\"0\" aria-valuenow=\"100\" aria-label=\"Window position\"><div class=\"ds-thumb\"></div></div></div></div>",
-      "css": ".ds-transport{position:relative;font:12px -apple-system,BlinkMacSystemFont,'SF Pro Text',system-ui,'Segoe UI',Roboto,sans-serif;color:var(--text,#ebe7e4)}.ds-trigger{min-height:28px;padding:0 .7rem;background:var(--bg-panel,#1a1614);color:inherit;border:1px solid var(--border,#6d6863);border-radius:6px;font:inherit;font-family:ui-monospace,'SF Mono',SFMono-Regular,Menlo,Consolas,monospace;font-variant-numeric:tabular-nums}.ds-pop{display:flex;flex-wrap:wrap;gap:6px;width:340px;margin-top:4px;padding:.6rem;background:var(--bg-panel,#1a1614);border:1px solid var(--border,#6d6863);border-radius:10px;box-shadow:0 8px 24px var(--shadow,#080605c0)}.ds-presets{display:flex;gap:4px}.ds-pop button{min-height:28px;padding:0 8px;background:var(--bg-panel,#1a1614);color:inherit;border:1px solid var(--border,#6d6863);border-radius:4px;font:inherit}.ds-pop button[aria-pressed=true]{background:var(--bg-hover,#25211e);font-weight:600}.ds-trigger:focus-visible,.ds-pop button:focus-visible,.ds-track:focus-visible{outline:2px solid var(--focus,#5abdf2);outline-offset:1px}.ds-track{position:relative;flex:1 1 100%;height:24px;background:var(--bg-panel,#1a1614);border:1px solid var(--border,#6d6863);border-radius:6px;cursor:ew-resize}.ds-thumb{position:absolute;top:1px;bottom:1px;left:70%;width:30%;background:var(--text-dim,#a9a39e);opacity:.7;border-radius:6px;transition:left .12s ease,width .12s ease}"
+      "css": ".ds-transport{position:relative;font:12px -apple-system,BlinkMacSystemFont,'SF Pro Text',system-ui,'Segoe UI',Roboto,sans-serif;color:var(--text,#ebe7e4)}.ds-trigger{min-height:28px;padding:0 .7rem;background:var(--bg-panel,#1a1614);color:inherit;border:1px solid var(--border,#6d6863);border-radius:6px;font:inherit;font-family:ui-monospace,'SF Mono',SFMono-Regular,Menlo,Consolas,monospace;font-variant-numeric:tabular-nums}.ds-pop{display:flex;flex-wrap:wrap;gap:6px;width:340px;margin-top:4px;padding:.6rem;background:var(--bg-panel,#1a1614);border:1px solid var(--border,#6d6863);border-radius:10px;box-shadow:0 8px 24px var(--shadow,#080605c0)}.ds-presets{display:flex;gap:4px}.ds-pop button{min-height:28px;padding:0 8px;background:var(--bg-panel,#1a1614);color:inherit;border:1px solid var(--border,#6d6863);border-radius:4px;font:inherit}.ds-pop button[aria-pressed=true]{background:var(--bg-hover,#25211e);font-weight:600}.ds-trigger:focus-visible,.ds-pop button:focus-visible,.ds-track:focus-visible{outline:2px solid var(--focus,#5abdf2);outline-offset:1px}.ds-track{position:relative;flex:1 1 100%;height:24px;background:var(--bg-panel,#1a1614);border:1px solid var(--border,#6d6863);border-radius:6px;cursor:ew-resize}.ds-thumb{position:absolute;top:1px;bottom:1px;left:70%;width:30%;background:var(--text-dim,#a9a39e);opacity:.7;border-radius:6px}"
     },
     {
       "name": "More Menu",
