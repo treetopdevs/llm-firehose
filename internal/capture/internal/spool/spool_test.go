@@ -847,3 +847,64 @@ func TestWriterCachedFDRotatesAndRecoversFromRemovedFile(t *testing.T) {
 		t.Fatalf("got %+v, want [ev-1, ev-3]", evs)
 	}
 }
+
+func TestTailerHotColdSplitDeliversHotAndCatchesLateColdAppend(t *testing.T) {
+	dir := t.TempDir()
+	w := NewWriter(dir)
+	defer w.Close()
+
+	// Seed 4 historical day files (day 1..4) so day 1 is cold and days 3..4 are hot.
+	base := time.Date(2026, 7, 1, 12, 0, 0, 0, time.UTC)
+	for i := 0; i < 4; i++ {
+		if _, err := w.Append(mkEvent(i+1, base.AddDate(0, 0, i))); err != nil {
+			t.Fatal(err)
+		}
+	}
+	now := time.Date(2026, 7, 5, 12, 0, 0, 0, time.UTC)
+	// Backdate directory mtime before fake now so the coarse-mtime guard doesn't force ReadDir on fast ticks.
+	old := now.Add(-time.Hour)
+	_ = os.Chtimes(dir, old, old)
+
+	tailer := NewTailer(dir, 10*time.Millisecond)
+	tailer.FullScanInterval = 10 * time.Second
+	tailer.now = func() time.Time { return now }
+	tailer.Prime()
+
+	var got []string
+	deliver := func(ev event.Event) error {
+		got = append(got, ev.ID)
+		return nil
+	}
+
+	// Append to hot day 4 and cold day 1 while clock has only advanced 1s (< FullScanInterval).
+	if _, err := w.Append(mkEvent(100, base.AddDate(0, 0, 3).Add(time.Minute))); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := w.Append(mkEvent(101, base.Add(time.Minute))); err != nil {
+		t.Fatal(err)
+	}
+	now = now.Add(time.Second)
+	tailer.pollAck(deliver)
+
+	// Fast tick must deliver hot day 4 immediately and skip cold day 1.
+	if len(got) != 1 || got[0] != "ev-100" {
+		t.Fatalf("fast tick got %v, want [ev-100] only", got)
+	}
+
+	// Advance past FullScanInterval: slow scan must catch late append on cold day 1.
+	now = now.Add(11 * time.Second)
+	tailer.pollAck(deliver)
+	if len(got) != 2 || got[1] != "ev-101" {
+		t.Fatalf("slow scan got %v, want [ev-100, ev-101]", got)
+	}
+
+	// Creating a brand-new day 5 file changes dir mtime and must be picked up on the next fast tick.
+	if _, err := w.Append(mkEvent(102, base.AddDate(0, 0, 4))); err != nil {
+		t.Fatal(err)
+	}
+	now = now.Add(time.Second)
+	tailer.pollAck(deliver)
+	if len(got) != 3 || got[2] != "ev-102" {
+		t.Fatalf("new day file got %v, want [ev-100, ev-101, ev-102]", got)
+	}
+}

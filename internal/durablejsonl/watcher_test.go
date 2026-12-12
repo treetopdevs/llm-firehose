@@ -939,3 +939,151 @@ func TestWatcherWALCompactsIntoCompactSnapshot(t *testing.T) {
 		t.Fatalf("after compaction got %+v, want 'after-compact'", got2)
 	}
 }
+
+func TestWatcherHotColdSplitAvoidsFullWalkAndCatchesColdAppend(t *testing.T) {
+	root := t.TempDir()
+	state := filepath.Join(t.TempDir(), "state.json")
+
+	coldDir := filepath.Join(root, "2025", "01", "01")
+	hotDir := filepath.Join(root, "2026", "12", "12")
+	if err := os.MkdirAll(coldDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(hotDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	coldFile := filepath.Join(coldDir, "cold.jsonl")
+	hotFile := filepath.Join(hotDir, "hot.jsonl")
+	if err := os.WriteFile(coldFile, []byte(`{"session":"cold","text":"init"}`+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(hotFile, []byte(`{"session":"hot","text":"init"}`+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// Backdate cold file & directories beyond the 24h hot window and past the coarse-mtime window.
+	oldTime := time.Now().Add(-72 * time.Hour)
+	quietTime := time.Now().Add(-10 * time.Minute)
+	_ = os.Chtimes(coldFile, oldTime, oldTime)
+	_ = os.Chtimes(coldDir, oldTime, oldTime)
+	_ = os.Chtimes(filepath.Dir(coldDir), oldTime, oldTime)
+	_ = os.Chtimes(filepath.Dir(filepath.Dir(coldDir)), oldTime, oldTime)
+	_ = os.Chtimes(hotDir, quietTime, quietTime)
+	_ = os.Chtimes(filepath.Dir(hotDir), quietTime, quietTime)
+	_ = os.Chtimes(filepath.Dir(filepath.Dir(hotDir)), quietTime, quietTime)
+	_ = os.Chtimes(root, quietTime, quietTime)
+
+	var got []event.Event
+	opts := testOptions(t, root, state, func(ev event.Event) error {
+		got = append(got, ev)
+		return nil
+	})
+	opts.FullScanInterval = 15 * time.Second
+	w := New(opts)
+	defer w.Close()
+
+	now := time.Now()
+	w.now = func() time.Time { return now }
+
+	if err := w.Initialize(); err != nil {
+		t.Fatal(err)
+	}
+	// First poll establishes full scan + hot/cold partition.
+	if err := w.Poll(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	fullBefore := w.fullScans
+	if fullBefore != 1 {
+		t.Fatalf("fullScans after first poll = %d, want 1", fullBefore)
+	}
+
+	// Append to hot file and cold file, then poll 1s later: fast tick must
+	// skip full tree walk, deliver hot immediately, and defer cold until full scan.
+	if err := appendLine(hotFile, `{"text":"hot-update"}`); err != nil {
+		t.Fatal(err)
+	}
+	if err := appendLine(coldFile, `{"text":"cold-late"}`); err != nil {
+		t.Fatal(err)
+	}
+	now = now.Add(time.Second)
+	if err := w.Poll(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if w.fullScans != fullBefore {
+		t.Fatalf("fast tick ran full walk: fullScans=%d, want %d", w.fullScans, fullBefore)
+	}
+	if len(got) != 1 || got[0].Summary != "hot-update" {
+		t.Fatalf("fast tick got %+v, want [hot-update]", got)
+	}
+
+	// Advance past FullScanInterval: slow full walk catches the cold append.
+	now = now.Add(16 * time.Second)
+	if err := w.Poll(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if w.fullScans != fullBefore+1 {
+		t.Fatalf("slow scan did not run full walk: fullScans=%d, want %d", w.fullScans, fullBefore+1)
+	}
+	if len(got) != 2 || got[1].Summary != "cold-late" {
+		t.Fatalf("slow scan got %+v, want [hot-update, cold-late]", got)
+	}
+}
+
+func TestWatcherLegacyEpochlessSnapshotReplaysLegacyWAL(t *testing.T) {
+	root := t.TempDir()
+	state := filepath.Join(t.TempDir(), "state.json")
+	path := filepath.Join(root, "rollout.jsonl")
+	line1 := `{"session":"s1","text":"one"}` + "\n"
+	line2 := `{"text":"two"}` + "\n"
+	if err := os.WriteFile(path, []byte(line1+line2), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t0 := time.Now().UTC().Add(-time.Minute)
+	t1 := t0.Add(10 * time.Second)
+	// Simulate pre-Phase-3 snapshot + WAL (both Epoch == "", WAL newer than snapshot).
+	snap := cursorState{
+		SavedAt: t0,
+		Files: map[string]cursorFile{
+			path: {Offset: 0},
+		},
+	}
+	snapBytes, _ := json.Marshal(snap)
+	if err := os.WriteFile(state, snapBytes, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	parserSnap, _ := json.Marshal(&testParser{Session: "s1", Lines: 1})
+	wal := walEntry{
+		Path:    path,
+		SavedAt: t1,
+		Cursor: cursorFile{
+			Offset:       int64(len(line1)),
+			Parser:       parserSnap,
+			Identity:     hashLine([]byte(`{"session":"s1","text":"one"}`)),
+			LastLineHash: hashLine([]byte(`{"session":"s1","text":"one"}`)),
+		},
+	}
+	walBytes, _ := json.Marshal(wal)
+	if err := os.WriteFile(state+".wal", append(walBytes, '\n'), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	var got []event.Event
+	opts := testOptions(t, root+string(filepath.Separator), state, func(ev event.Event) error {
+		got = append(got, ev)
+		return nil
+	})
+	w := New(opts)
+	defer w.Close()
+	if err := w.Initialize(); err != nil {
+		t.Fatalf("Initialize: %v", err)
+	}
+	if w.state.Epoch == "" {
+		t.Fatal("expected Initialize to assign a fresh epoch to legacy snapshot")
+	}
+	if err := w.Poll(context.Background()); err != nil {
+		t.Fatalf("Poll: %v", err)
+	}
+	// Line 1 was already checkpointed in the legacy WAL, so only line 2 should emit.
+	if len(got) != 1 || got[0].Summary != "two" || got[0].SessionID != "s1" {
+		t.Fatalf("got %+v, want only line 'two' with session s1", got)
+	}
+}

@@ -297,6 +297,9 @@ func (s *Server) handleConfigUpdate(w http.ResponseWriter, r *http.Request) {
 		mode, _ := privacy.ParseMode(patch.PrivacyMode)
 		s.setPolicy(mode)
 		s.graph.service.SetPrivacy(mode)
+		s.graph.mu.Lock()
+		s.graph.lastRefreshSig = nil
+		s.graph.mu.Unlock()
 	}
 	s.mu.Unlock()
 

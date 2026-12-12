@@ -753,14 +753,44 @@ func readFileReport(path string, onGap func()) ([]event.Event, error) {
 
 // Tailer polls the spool directory and delivers newly appended events.
 type Tailer struct {
-	Dir      string
-	Interval time.Duration
-	offsets  map[string]int64
-	primed   bool
+	Dir              string
+	Interval         time.Duration
+	FullScanInterval time.Duration
+	offsets          map[string]int64
+	primed           bool
+	hotFiles         []string
+	lastFullScan     time.Time
+	dirModTime       time.Time
+	now              func() time.Time
 }
 
+const (
+	defaultTailerFullScanInterval = 10 * time.Second
+	tailerHotFileCount            = 2
+	tailerCoarseMtimeGuard        = time.Second
+)
+
 func NewTailer(dir string, interval time.Duration) *Tailer {
-	return &Tailer{Dir: dir, Interval: interval, offsets: map[string]int64{}}
+	return &Tailer{
+		Dir:              dir,
+		Interval:         interval,
+		FullScanInterval: defaultTailerFullScanInterval,
+		offsets:          map[string]int64{},
+	}
+}
+
+func (t *Tailer) clock() time.Time {
+	if t.now != nil {
+		return t.now()
+	}
+	return time.Now()
+}
+
+func recentTailFiles(files []string) []string {
+	if len(files) <= tailerHotFileCount {
+		return append([]string(nil), files...)
+	}
+	return append([]string(nil), files[len(files)-tailerHotFileCount:]...)
 }
 
 // Prime records current file sizes so Run only streams lines appended after
@@ -772,7 +802,15 @@ func (t *Tailer) Prime() {
 		return
 	}
 	t.primed = true
+	if t.offsets == nil {
+		t.offsets = map[string]int64{}
+	}
+	if di, err := os.Stat(t.Dir); err == nil {
+		t.dirModTime = di.ModTime()
+	}
 	if files, err := spoolFiles(t.Dir); err == nil {
+		t.hotFiles = recentTailFiles(files)
+		t.lastFullScan = t.clock()
 		for _, f := range files {
 			if fi, err := os.Stat(f); err == nil {
 				t.offsets[f] = fi.Size()
@@ -819,9 +857,40 @@ const maxRecordBytes = 8 << 20
 var errOversizedRecord = errors.New("spool: oversized record")
 
 func (t *Tailer) pollAck(deliver func(event.Event) error) {
-	files, err := spoolFiles(t.Dir)
-	if err != nil {
-		return
+	if t.offsets == nil {
+		t.offsets = map[string]int64{}
+	}
+	now := t.clock()
+	fullInterval := t.FullScanInterval
+	if fullInterval <= 0 {
+		fullInterval = defaultTailerFullScanInterval
+	}
+	needFull := t.lastFullScan.IsZero() || now.Sub(t.lastFullScan) >= fullInterval || len(t.hotFiles) == 0
+	var nextDirMod time.Time
+	hasDirMod := false
+	if di, err := os.Stat(t.Dir); err != nil {
+		needFull = true
+	} else {
+		nextDirMod = di.ModTime()
+		hasDirMod = true
+		if !nextDirMod.Equal(t.dirModTime) || now.Sub(nextDirMod) <= tailerCoarseMtimeGuard {
+			needFull = true
+		}
+	}
+	var files []string
+	if needFull {
+		var err error
+		files, err = spoolFiles(t.Dir)
+		if err != nil {
+			return
+		}
+		if hasDirMod {
+			t.dirModTime = nextDirMod
+		}
+		t.hotFiles = recentTailFiles(files)
+		t.lastFullScan = now
+	} else {
+		files = t.hotFiles
 	}
 	for _, path := range files {
 		fi, err := os.Stat(path)

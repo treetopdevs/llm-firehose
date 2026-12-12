@@ -27,6 +27,8 @@ const (
 	defaultWALCompactBytes   = 512 << 10
 	defaultWALCompactRecords = 2000
 	defaultWALSyncBatch      = 64
+	defaultFullScanInterval  = 15 * time.Second
+	defaultHotFileWindow     = 24 * time.Hour
 )
 
 // discoveryClockTolerance guards new-file discovery against filesystem mtime
@@ -46,14 +48,15 @@ type Parser interface {
 // Options defines one durable source without coupling the watcher to its
 // native schema.
 type Options struct {
-	Root           string
-	StatePath      string
-	Interval       time.Duration
-	Match          func(path string, entry os.DirEntry) bool
-	NewParser      func(snapshot json.RawMessage) (Parser, error)
-	Sink           func(event.Event) error
-	ParseWarning   func(snapshot json.RawMessage, err error) event.Event
-	CaptureWarning func(err error) event.Event
+	Root             string
+	StatePath        string
+	Interval         time.Duration
+	FullScanInterval time.Duration
+	Match            func(path string, entry os.DirEntry) bool
+	NewParser        func(snapshot json.RawMessage) (Parser, error)
+	Sink             func(event.Event) error
+	ParseWarning     func(snapshot json.RawMessage, err error) event.Event
+	CaptureWarning   func(err error) event.Event
 }
 
 type cursorFile struct {
@@ -66,11 +69,13 @@ type cursorFile struct {
 }
 
 type cursorState struct {
+	Epoch   string                `json:"epoch,omitempty"`
 	SavedAt time.Time             `json:"saved_at"`
 	Files   map[string]cursorFile `json:"files"`
 }
 
 type walEntry struct {
+	Epoch   string     `json:"epoch,omitempty"`
 	Path    string     `json:"path"`
 	Cursor  cursorFile `json:"cursor"`
 	SavedAt time.Time  `json:"saved_at,omitempty"`
@@ -107,6 +112,12 @@ type Watcher struct {
 	walNeedsNewline   bool
 	walCompactBytes   int64
 	walCompactRecords int
+
+	now          func() time.Time
+	lastFullScan time.Time
+	hotPaths     []string
+	watchedDirs  map[string]time.Time
+	fullScans    int
 }
 
 // New constructs a watcher. Initialize performs filesystem work.
@@ -120,7 +131,15 @@ func New(options Options) *Watcher {
 		lastLineFingerprint:  lastLineHashBefore,
 		walCompactBytes:      defaultWALCompactBytes,
 		walCompactRecords:    defaultWALCompactRecords,
+		watchedDirs:          map[string]time.Time{},
 	}
+}
+
+func (w *Watcher) clock() time.Time {
+	if w.now != nil {
+		return w.now()
+	}
+	return time.Now()
 }
 
 // Close releases any open WAL file descriptor.
@@ -177,7 +196,7 @@ func (w *Watcher) Initialize() error {
 		if w.state.Files == nil {
 			w.state.Files = map[string]cursorFile{}
 		}
-		hasPartialTail, walErr := w.replayWAL()
+		needsCleanWAL, walErr := w.replayWAL()
 		if walErr != nil {
 			return walErr
 		}
@@ -208,9 +227,10 @@ func (w *Watcher) Initialize() error {
 				lastLineHash: cursor.LastLineHash,
 			}
 		}
-		if pruned || hasPartialTail || w.shouldCompact() {
-			// Best-effort compaction on load so stale entries shrink and any
-			// truncated WAL tail is cleaned before new O_APPEND writes land.
+		if pruned || needsCleanWAL || w.state.Epoch == "" || w.shouldCompact() {
+			// Best-effort compaction on load so stale entries shrink, legacy
+			// snapshots receive an epoch, and any truncated or superseded WAL
+			// is cleaned before new O_APPEND writes land.
 			_ = w.compact()
 		}
 	case os.IsNotExist(err):
@@ -238,6 +258,8 @@ func (w *Watcher) replayWAL() (bool, error) {
 	var bytesRead int64
 	var records int
 	hasPartialTail := false
+	hasStaleEpoch := false
+	snapshotSavedAt := w.state.SavedAt
 	for {
 		line, readErr := reader.ReadBytes('\n')
 		if errors.Is(readErr, io.EOF) {
@@ -262,6 +284,15 @@ func (w *Watcher) replayWAL() (bool, error) {
 			// Ignore malformed WAL records rather than discarding the snapshot.
 			continue
 		}
+		// Only apply WAL entries matching the loaded snapshot's epoch. For
+		// legacy pre-epoch snapshots (both Epoch == ""), also reject entries
+		// strictly older than the snapshot's SavedAt (e.g., externally replaced
+		// snapshot sitting next to an older WAL).
+		if entry.Epoch != w.state.Epoch ||
+			(w.state.Epoch == "" && !snapshotSavedAt.IsZero() && !entry.SavedAt.IsZero() && entry.SavedAt.Before(snapshotSavedAt)) {
+			hasStaleEpoch = true
+			continue
+		}
 		w.state.Files[entry.Path] = entry.Cursor
 		if entry.SavedAt.After(w.state.SavedAt) {
 			w.state.SavedAt = entry.SavedAt
@@ -276,7 +307,7 @@ func (w *Watcher) replayWAL() (bool, error) {
 	}
 	w.walBytes = bytesRead
 	w.walRecords = records
-	return hasPartialTail, nil
+	return hasPartialTail || hasStaleEpoch, nil
 }
 
 func (w *Watcher) pruneMissingLocked() bool {
@@ -365,7 +396,7 @@ func (w *Watcher) Poll(ctx context.Context) error {
 	if err := w.Initialize(); err != nil {
 		return err
 	}
-	for _, path := range w.scan() {
+	for _, path := range w.scanForPoll() {
 		state, ok := w.files[path]
 		if !ok {
 			info, err := os.Stat(path)
@@ -666,6 +697,11 @@ func (w *Watcher) appendWAL(path string, cursor cursorFile, forceSync bool) erro
 	if walPath == "" {
 		return nil
 	}
+	if w.state.Epoch == "" {
+		if err := w.compact(); err != nil {
+			return err
+		}
+	}
 	if w.walFile == nil {
 		if err := os.MkdirAll(filepath.Dir(walPath), 0o700); err != nil {
 			return err
@@ -678,7 +714,7 @@ func (w *Watcher) appendWAL(path string, cursor cursorFile, forceSync bool) erro
 	}
 	now := time.Now().UTC()
 	w.state.SavedAt = now
-	data, err := json.Marshal(walEntry{Path: path, Cursor: cursor, SavedAt: now})
+	data, err := json.Marshal(walEntry{Epoch: w.state.Epoch, Path: path, Cursor: cursor, SavedAt: now})
 	if err != nil {
 		return err
 	}
@@ -753,11 +789,15 @@ func (w *Watcher) compact() error {
 }
 
 func (w *Watcher) save() error {
-	w.state.SavedAt = time.Now().UTC()
+	next := w.state
+	next.Epoch = event.NewID()
+	next.SavedAt = time.Now().UTC()
 	if w.options.StatePath == "" {
+		w.state.Epoch = next.Epoch
+		w.state.SavedAt = next.SavedAt
 		return nil
 	}
-	data, err := json.Marshal(w.state)
+	data, err := json.Marshal(next)
 	if err != nil {
 		return err
 	}
@@ -793,6 +833,8 @@ func (w *Watcher) save() error {
 		cleanup()
 		return err
 	}
+	w.state.Epoch = next.Epoch
+	w.state.SavedAt = next.SavedAt
 	return nil
 }
 
@@ -856,6 +898,109 @@ func (w *Watcher) scan() []string {
 	})
 	sort.Strings(paths)
 	return paths
+}
+
+// scanForPoll returns hot files on fast ticks without walking hundreds of cold
+// date directories, falling back to a full WalkDir periodically or whenever a
+// watched directory's mtime changes (or is within discoveryClockTolerance of now).
+func (w *Watcher) scanForPoll() []string {
+	now := w.clock()
+	root := filepath.Clean(w.options.Root)
+	fullInterval := w.options.FullScanInterval
+	if fullInterval <= 0 {
+		fullInterval = defaultFullScanInterval
+	}
+	// Cover UTC-12..UTC+14 local-time date subdirectories around now.
+	probeDays := []time.Time{now.UTC().AddDate(0, 0, -1), now.UTC(), now.UTC().AddDate(0, 0, 1)}
+	needFull := w.lastFullScan.IsZero() || now.Sub(w.lastFullScan) >= fullInterval || len(w.watchedDirs) == 0
+	if !needFull {
+		for dir, prevMod := range w.watchedDirs {
+			info, err := os.Stat(dir)
+			if err != nil {
+				needFull = true
+				break
+			}
+			mod := info.ModTime()
+			if !mod.Equal(prevMod) || now.Sub(mod) <= discoveryClockTolerance {
+				needFull = true
+				break
+			}
+		}
+	}
+	if !needFull {
+		for _, day := range probeDays {
+			for _, rel := range []string{
+				day.Format("2006"),
+				filepath.Join(day.Format("2006"), day.Format("01")),
+				filepath.Join(day.Format("2006"), day.Format("01"), day.Format("02")),
+			} {
+				candidate := filepath.Join(root, rel)
+				if _, tracked := w.watchedDirs[candidate]; tracked {
+					continue
+				}
+				if _, err := os.Stat(candidate); err == nil {
+					needFull = true
+					break
+				}
+			}
+			if needFull {
+				break
+			}
+		}
+	}
+	if !needFull {
+		return w.hotPaths
+	}
+
+	var all []string
+	var hot []string
+	dirs := map[string]time.Time{}
+	addDir := func(d string) {
+		if d == "" {
+			return
+		}
+		if _, seen := dirs[d]; seen {
+			return
+		}
+		if info, err := os.Stat(d); err == nil {
+			dirs[d] = info.ModTime()
+		}
+	}
+	addDir(root)
+	hotCutoff := now.Add(-defaultHotFileWindow)
+	_ = filepath.WalkDir(root, func(path string, entry os.DirEntry, err error) error {
+		if err != nil || !w.options.Match(path, entry) {
+			return nil
+		}
+		all = append(all, path)
+		info, infoErr := entry.Info()
+		if infoErr != nil || !info.ModTime().Before(hotCutoff) {
+			hot = append(hot, path)
+			for d := filepath.Dir(path); d != "" && d != filepath.Dir(d); d = filepath.Dir(d) {
+				addDir(d)
+				if d == root {
+					break
+				}
+			}
+		}
+		return nil
+	})
+	for _, day := range probeDays {
+		for _, rel := range []string{
+			day.Format("2006"),
+			filepath.Join(day.Format("2006"), day.Format("01")),
+			filepath.Join(day.Format("2006"), day.Format("01"), day.Format("02")),
+		} {
+			addDir(filepath.Join(root, rel))
+		}
+	}
+	sort.Strings(all)
+	sort.Strings(hot)
+	w.hotPaths = hot
+	w.watchedDirs = dirs
+	w.lastFullScan = now
+	w.fullScans++
+	return all
 }
 
 func firstLineHash(path string) (string, error) {

@@ -32,7 +32,7 @@ func LocalSources(options LocalSourceOptions) []Source {
 			sources = append(sources, newCodexSource(options.CodexDir, options.CodexStatePath, defaultCodexInterval))
 		}
 	}
-	sources = append(sources, newProcessSource(procwatch.PSLister{}, defaultProcInterval))
+	sources = append(sources, newProcessSource(procwatch.DefaultLister(), defaultProcInterval))
 	if options.OwnershipPath != "" {
 		lease := &sourceLease{path: options.OwnershipPath}
 		for i, source := range sources {

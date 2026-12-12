@@ -1,7 +1,7 @@
 # Firehose Daemon Resource Optimization Plan (Phases 1–3)
 
 - **Date:** 2026-12-12
-- **Status:** In progress (Phases 1–2 complete; starting Phase 3)
+- **Status:** In progress (Phases 1–3 implemented & reviewed; running full validation & benchmarks)
 - **Target base:** `main` (`bccac00`, post-PR #102). *Note: current working tree is on `codex/desktop-polish-104` (`4b42289`); branch each phase cleanly from `main` before implementing.*
 - **Decision:** Optimize the existing Go engine (`cmd/firehosed` + shared `internal/capture`, `internal/durablejsonl`, `internal/daemon`, `internal/workspacegraph`) rather than porting to Rust.
 
@@ -197,7 +197,7 @@ Every phase must preserve:
 
 ### Tasks
 
-- [ ] **P3.1 — Hot/cold polling split in `spool.Tailer` and `durablejsonl.Watcher`**
+- [x] **P3.1 — Hot/cold polling split in `spool.Tailer` and `durablejsonl.Watcher`**
   - **Files:** [internal/capture/internal/spool/spool.go](/Users/nicholas/develop/llm-firehose/internal/capture/internal/spool/spool.go), [internal/capture/admission.go](/Users/nicholas/develop/llm-firehose/internal/capture/admission.go), [internal/durablejsonl/watcher.go](/Users/nicholas/develop/llm-firehose/internal/durablejsonl/watcher.go)
   - **Changes:**
     1. In `spool.Tailer.pollAck`: stat only today's and yesterday's `.ndjson` files on the fast 100 ms tick; rescan the full directory (`ReadDir` + all older day files) every 10 s (or when directory `mtime` changes). Cuts `2,800 stat/s` → `~30 stat/s`.
@@ -205,7 +205,7 @@ Every phase must preserve:
   - **TDD / Acceptance:**
     - Tests verifying late appends to an older day file or an older Codex rollout file are still picked up within the slow-scan interval without data loss, while hot files still deliver within 100–250 ms.
 
-- [ ] **P3.2 — Lightweight ahead/behind comparison & skip redundant 2-minute git rescans**
+- [x] **P3.2 — Lightweight ahead/behind comparison & skip redundant 2-minute git rescans**
   - **Files:** [internal/workspacegraph/compare.go](/Users/nicholas/develop/llm-firehose/internal/workspacegraph/compare.go), [internal/workspacegraph/service.go](/Users/nicholas/develop/llm-firehose/internal/workspacegraph/service.go), [internal/daemon/worktree_states.go](/Users/nicholas/develop/llm-firehose/internal/daemon/worktree_states.go), [internal/daemon/workspace_graph.go](/Users/nicholas/develop/llm-firehose/internal/daemon/workspace_graph.go), [internal/daemon/graph_changes.go](/Users/nicholas/develop/llm-firehose/internal/daemon/graph_changes.go)
   - **Changes:**
     1. Add `Service.AheadBehind(ctx, repoID, head, target) (ahead, behind int, err error)` using a single `git rev-list --left-right --count target...head` inside the sanitized shadow session (1 subprocess instead of 7 in `Compare`), and use it in `cachedWorktreeCompare` ([worktree_states.go:419](/Users/nicholas/develop/llm-firehose/internal/daemon/worktree_states.go:419)). Keep full `Compare` for `GET /workspace-graph/compare` and `GET /worktrees/{id}` commit lists.
@@ -215,7 +215,7 @@ Every phase must preserve:
     - `AheadBehind` unit tests matching `Compare`'s `len(SelectedOnly)` / `len(TargetOnly)` on linear, diverged, merged, and disconnected histories (including shadow-config safety).
     - `worktree_states_test.go` and `workspace_graph_test.go` pass; idle git subprocess spawns over 5 minutes drop by >80%.
 
-- [ ] **P3.3 — Native process listing in `procwatch` (eliminate 2 s `/bin/ps` fork/exec)**
+- [x] **P3.3 — Native process listing in `procwatch` (eliminate 2 s `/bin/ps` fork/exec)**
   - **Files:** [internal/adapters/procwatch/procwatch.go](/Users/nicholas/develop/llm-firehose/internal/adapters/procwatch/procwatch.go), new `procwatch_darwin.go` / `procwatch_linux.go` / `procwatch_other.go`
   - **Changes:**
     1. On macOS, list processes via `unix.SysctlKinfoProcSlice("kern.proc.all")` (using `golang.org/x/sys/unix`, already in `go.mod` — still `CGO_ENABLED=0`) to inspect `p_pid` + `p_comm` without spawning `/bin/ps`.
@@ -224,7 +224,7 @@ Every phase must preserve:
   - **TDD / Acceptance:**
     - Platform test verifying native lister returns the current test process PID and matches known agent basenames identically to `PSLister`.
 
-- [ ] **P3.4 — Back off desktop `/attention` polling when live SSE stream is healthy**
+- [x] **P3.4 — Back off desktop `/attention` polling when live SSE stream is healthy**
   - **Files:** [apps/tauri-desktop/src/ui/attention.ts](/Users/nicholas/develop/llm-firehose/apps/tauri-desktop/src/ui/attention.ts), [apps/tauri-desktop/src/main.ts](/Users/nicholas/develop/llm-firehose/apps/tauri-desktop/src/main.ts), tests in `apps/tauri-desktop/src/ui/`
   - **Changes:**
     1. With Phase 1's `ETag`/`304` already in place, also back off `attention.ts`'s fixed 3 s `setInterval` (e.g., 15–30 s reconciliation heartbeat while SSE is open + immediate debounced refresh on incoming SSE events, falling back to 3 s only when SSE is disconnected).
@@ -264,7 +264,7 @@ cargo test --manifest-path apps/tauri-desktop/src-tauri/Cargo.toml
 | Phase 2 | P2.2 Compact `Projection` structs + path/day interning | `done` | `codex/desktop-polish-104` | Pointer-free `compactActivity`, `dayTable`, `[]uint16` day slices, string interning across projection views |
 | Phase 2 | P2.3 Parallel slim rebuild + disposable per-day cache | `done` | `codex/desktop-polish-104` | Bounded ordered parallel slim scanner + disposable `v1` closed-day snapshot + warm roll-forward & corrupt fail-open |
 | Phase 2 | P2.4 Default `GOMEMLIMIT`/`GOGC` + opt-in `--pprof-addr` | `done` | `codex/desktop-polish-104` | `256 MiB`/`GOGC=50` env-overridable defaults + loopback-only Origin-guarded `--pprof-addr` |
-| Phase 3 | P3.1 Hot/cold scan split for `Tailer` & `durablejsonl` | `pending` | — | — |
-| Phase 3 | P3.2 `AheadBehind` (1 git call) + skip unchanged 2 min rescans | `pending` | — | — |
-| Phase 3 | P3.3 Native `procwatch` (no 2 s `/bin/ps` spawn) | `pending` | — | — |
-| Phase 3 | P3.4 SSE-aware `/attention` polling backoff | `pending` | — | — |
+| Phase 3 | P3.1 Hot/cold scan split for `Tailer` & `durablejsonl` | `done` | `codex/desktop-polish-104` | Fast ticks stat only hot files/dirs; full scans periodic + dir mtime + UTC±14 probe; WAL epoch binding |
+| Phase 3 | P3.2 `AheadBehind` (1 git call) + skip unchanged 2 min rescans | `done` | `codex/desktop-polish-104` | Single `git rev-list --left-right --count` in `AheadBehind`; 2-min ticks skip unchanged metadata (10-min sweep) |
+| Phase 3 | P3.3 Native `procwatch` (no 2 s `/bin/ps` spawn) | `done` | `codex/desktop-polish-104` | Native macOS `sysctl` (`kern.proc.all` + `kern.procargs2` + zombie filter) & Linux `/proc`; `CGO_ENABLED=0` across all targets |
+| Phase 3 | P3.4 SSE-aware `/attention` polling backoff | `done` | `codex/desktop-polish-104` | 3 s → 20 s heartbeat while SSE open + debounced `notifyActivity` on `state.transition`/attention events (244/244 Vitest pass) |

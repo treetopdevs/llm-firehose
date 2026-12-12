@@ -470,6 +470,10 @@ export function createAttention(options: AttentionOptions) {
       settleReaders();
       // Release the network slot before OS permission checks, which can be slow.
       inFlight = null;
+      if (activityPending && !disposed && connected) {
+        activityPending = false;
+        void refresh();
+      }
       await deliverNotifications(version);
     } catch (error) {
       if (disposed || version !== epoch) return;
@@ -489,7 +493,13 @@ export function createAttention(options: AttentionOptions) {
     if (disposed || !connected) return Promise.resolve();
     if (inFlight) return inFlight;
     const task = load(epoch).finally(() => {
-      if (inFlight === task) inFlight = null;
+      if (inFlight === task) {
+        inFlight = null;
+        if (activityPending && !disposed && connected) {
+          activityPending = false;
+          void refresh();
+        }
+      }
     });
     inFlight = task;
     return task;
@@ -501,13 +511,54 @@ export function createAttention(options: AttentionOptions) {
     epoch++;
     abort?.abort();
     inFlight = null;
+    activityPending = false;
+    if (activityTimer !== null) {
+      clearTimeout(activityTimer);
+      activityTimer = null;
+    }
+    if (!value) setStreamActive(false);
     status.textContent = value
       ? "Refreshing needs you…"
       : "Offline · displayed observations may be out of date.";
     render();
     if (value) void refresh();
   }
-  const timer = setInterval(() => void refresh(), 3000);
+  const DEFAULT_POLL_MS = 3_000;
+  const STREAM_POLL_MS = 20_000;
+  const ACTIVITY_DEBOUNCE_MS = 250;
+  let streamActive = false;
+  let timer: ReturnType<typeof setInterval> | null = null;
+  let timerGen = 0;
+  let activityTimer: ReturnType<typeof setTimeout> | null = null;
+  let activityPending = false;
+  function schedulePoll(ms: number) {
+    if (timer !== null) clearInterval(timer);
+    const gen = ++timerGen;
+    timer = setInterval(() => {
+      if (gen !== timerGen) return;
+      void refresh();
+    }, ms);
+  }
+  function setStreamActive(active: boolean) {
+    if (disposed || streamActive === active) return;
+    streamActive = active;
+    schedulePoll(active ? STREAM_POLL_MS : DEFAULT_POLL_MS);
+    if (active && connected && !fresh && !inFlight) void refresh();
+  }
+  function notifyActivity() {
+    if (disposed || !connected) return;
+    if (activityTimer !== null) return;
+    activityTimer = setTimeout(() => {
+      activityTimer = null;
+      if (disposed || !connected) return;
+      if (inFlight !== null) {
+        activityPending = true;
+        return;
+      }
+      void refresh();
+    }, ACTIVITY_DEBOUNCE_MS);
+  }
+  schedulePoll(DEFAULT_POLL_MS);
   return {
     root,
     strip,
@@ -572,13 +623,24 @@ export function createAttention(options: AttentionOptions) {
     /** Calls fn whenever the strip is redrawn (so a snooze or refresh reaches other displays at once). */
     onCount(fn: () => void) { countListeners.add(fn); },
     setConnected,
+    setStreamActive,
+    notifyActivity,
     /** Redraws from the last snapshot (names changed; nothing is refetched). */
     redraw() { if (!disposed) render(); },
     dispose() {
       disposed = true;
       epoch++;
+      timerGen++;
+      activityPending = false;
       abort?.abort();
-      clearInterval(timer);
+      if (timer !== null) {
+        clearInterval(timer);
+        timer = null;
+      }
+      if (activityTimer !== null) {
+        clearTimeout(activityTimer);
+        activityTimer = null;
+      }
       settleReaders(new Error("needs-you snapshot unavailable"), true);
     },
   };

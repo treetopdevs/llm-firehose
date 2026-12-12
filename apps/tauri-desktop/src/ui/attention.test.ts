@@ -771,3 +771,63 @@ test("an offline read still honours its own signal without cancelling other read
   release();
   await expect(other).resolves.toMatchObject({ sessions: expect.any(Array) });
 });
+
+test("backs off polling heartbeat while SSE stream is active and refreshes promptly on notifyActivity", async () => {
+  vi.useFakeTimers({ now });
+  const p = mount();
+  fetcher.mockClear();
+
+  // Default (stream inactive): polls every 3s.
+  await vi.advanceTimersByTimeAsync(3_000);
+  expect(fetcher.mock.calls.filter(([u]) => u.endsWith("/attention"))).toHaveLength(1);
+
+  // When SSE stream is active: backs off to 20s heartbeat.
+  p.setStreamActive(true);
+  fetcher.mockClear();
+  await vi.advanceTimersByTimeAsync(9_000);
+  expect(fetcher.mock.calls.filter(([u]) => u.endsWith("/attention"))).toHaveLength(0);
+  await vi.advanceTimersByTimeAsync(11_000);
+  expect(fetcher.mock.calls.filter(([u]) => u.endsWith("/attention"))).toHaveLength(1);
+
+  // notifyActivity coalesces bursts and refreshes promptly (within 300ms).
+  fetcher.mockClear();
+  p.notifyActivity();
+  p.notifyActivity();
+  p.notifyActivity();
+  await vi.advanceTimersByTimeAsync(300);
+  expect(fetcher.mock.calls.filter(([u]) => u.endsWith("/attention"))).toHaveLength(1);
+
+  // Stream drops: falls back to 3s polling interval.
+  p.setStreamActive(false);
+  fetcher.mockClear();
+  await vi.advanceTimersByTimeAsync(3_000);
+  expect(fetcher.mock.calls.filter(([u]) => u.endsWith("/attention"))).toHaveLength(1);
+
+  vi.useRealTimers();
+});
+
+test("notifyActivity queues a follow-up refresh when a previous refresh is in flight", async () => {
+  vi.useFakeTimers({ now });
+  const p = mount();
+  await p.refresh();
+  p.setStreamActive(true);
+  fetcher.mockClear();
+
+  let resolveFirst!: (res: Response) => void;
+  fetcher.mockImplementationOnce(() => new Promise<Response>((r) => { resolveFirst = r; }));
+  const first = p.refresh();
+  expect(fetcher.mock.calls.filter(([u]) => u.endsWith("/attention"))).toHaveLength(1);
+
+  // Activity arrives and its debounce timer fires while the first fetch is still in flight.
+  p.notifyActivity();
+  await vi.advanceTimersByTimeAsync(300);
+  expect(fetcher.mock.calls.filter(([u]) => u.endsWith("/attention"))).toHaveLength(1);
+
+  // When the first fetch completes, the queued follow-up refresh runs immediately.
+  resolveFirst(new Response(JSON.stringify(snapshot), { status: 200, headers: { "Content-Type": "application/json" } }));
+  await first;
+  await vi.advanceTimersByTimeAsync(0);
+  expect(fetcher.mock.calls.filter(([u]) => u.endsWith("/attention"))).toHaveLength(2);
+
+  vi.useRealTimers();
+});
