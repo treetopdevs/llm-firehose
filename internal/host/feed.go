@@ -26,7 +26,12 @@ func OpenLocalFeed(ctx context.Context, cfg config.Config, home string) (Feed, e
 	if err != nil {
 		return Feed{}, err
 	}
-	return OpenFeedForEngine(ctx, engine)
+	feed, err := openEngineFeedWithOwnership(ctx, engine, 500, 10000, true)
+	if err != nil {
+		_ = engine.Close()
+		return Feed{}, err
+	}
+	return feed, nil
 }
 
 // OpenFeedForEngine opens the daemonless Feed over an already-built engine.
@@ -35,6 +40,10 @@ func OpenFeedForEngine(ctx context.Context, engine *capture.Engine) (Feed, error
 }
 
 func openEngineFeed(ctx context.Context, engine *capture.Engine, initialLimit, reconcileLimit int) (Feed, error) {
+	return openEngineFeedWithOwnership(ctx, engine, initialLimit, reconcileLimit, false)
+}
+
+func openEngineFeedWithOwnership(ctx context.Context, engine *capture.Engine, initialLimit, reconcileLimit int, closeEngine bool) (Feed, error) {
 	feedCtx, stopFeed := context.WithCancel(ctx)
 	sub, err := livesubscription.Open(feedCtx, engineSource{engine}, initialLimit, reconcileLimit)
 	if err != nil {
@@ -44,6 +53,9 @@ func openEngineFeed(ctx context.Context, engine *capture.Engine, initialLimit, r
 	go func() {
 		_ = engine.Run(ctx)
 		stopFeed()
+		if closeEngine {
+			_ = engine.Close()
+		}
 	}()
 	return Feed{Events: sub.Events, History: sub.History, Sessions: sub.Sessions,
 		Worktrees: EngineWorktrees(engine)}, nil

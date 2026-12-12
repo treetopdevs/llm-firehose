@@ -104,7 +104,7 @@ func (ix *Projection) foldWorktree(ev event.Event) {
 	if ev.WorktreeID == "" {
 		return
 	}
-	key := worktreeKey{ev.RepoID, ev.WorktreeID}
+	key := worktreeKey{ix.intern(ev.RepoID), ix.intern(ev.WorktreeID)}
 	w := ix.worktrees[key]
 	if w == nil {
 		w = &worktreeEntry{sessions: map[worktreeSessionKey]*WorktreeSession{}, paths: map[string]struct{}{}}
@@ -125,10 +125,11 @@ func (ix *Projection) foldWorktree(ev event.Event) {
 		w.last = ev.Time
 	}
 	if ev.SessionID != "" {
-		sk := worktreeSessionKey{ev.Source, ev.SessionID}
+		src := ix.intern(ev.Source)
+		sk := worktreeSessionKey{src, ev.SessionID}
 		s := w.sessions[sk]
 		if s == nil {
-			s = &WorktreeSession{Source: ev.Source, SessionID: ev.SessionID, FirstTime: ev.Time, LastTime: ev.Time}
+			s = &WorktreeSession{Source: src, SessionID: ev.SessionID, FirstTime: ev.Time, LastTime: ev.Time}
 			w.sessions[sk] = s
 		}
 		s.Events++
@@ -140,7 +141,7 @@ func (ix *Projection) foldWorktree(ev event.Event) {
 		}
 	}
 	for _, p := range EventActivityPaths(ev) {
-		w.addPath(p)
+		w.addPath(ix.intern(p))
 	}
 	// An interrupted command did not run to its end, so neither its raw text nor
 	// its summary proves anything.

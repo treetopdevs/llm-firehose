@@ -1,0 +1,742 @@
+package projection
+
+import (
+	"bytes"
+	"container/heap"
+	"crypto/sha256"
+	"encoding/gob"
+	"os"
+	"path/filepath"
+	"runtime"
+	"sync"
+	"time"
+
+	"agentfirehose/internal/capture/internal/spool"
+	"agentfirehose/internal/event"
+)
+
+const (
+	snapshotVersion      = 1
+	snapshotMagic        = "AFPROJ01"
+	snapshotFileName     = "projection-snapshot.v1.bin"
+	coldSeenFileName     = "seen-cold.v1.bin"
+	hotClosedDayWindow   = 2
+	parallelChunkEvents  = 256
+	maxParallelScanConcr = 8
+)
+
+type cachedFileMeta struct {
+	Name        string
+	Size        int64
+	ModTimeNano int64
+}
+
+type snapTitleState struct {
+	Title         string
+	Authoritative bool
+	At            time.Time
+	ID            string
+}
+
+type snapSession struct {
+	Session      Session
+	Title        snapTitleState
+	Days         []uint16
+	LastActivity time.Time
+	OpenTools    int
+}
+
+type snapTrace struct {
+	Trace Trace
+	Days  []uint16
+}
+
+type snapWorktree struct {
+	Repo       string
+	Worktree   string
+	First      time.Time
+	Last       time.Time
+	Signal     int
+	Meta       int
+	Sessions   []WorktreeSession
+	Paths      []string
+	Saturated  bool
+	LastCommit time.Time
+	LastMerge  time.Time
+	Marks      []WorktreeMark
+	MarksTotal int
+}
+
+type snapMemberObs struct {
+	Time time.Time
+	ID   string
+}
+
+type snapErrSig struct {
+	Sig        ErrorSignature
+	Members    map[string][]snapMemberObs
+	Sessions   map[string]ErrorSession
+	SampleTime time.Time
+	SampleID   string
+}
+
+type snapInbox struct {
+	Session   InboxSession
+	Signal    Evidence
+	Uncertain Evidence
+	Identity  [7]Evidence
+	Title     snapTitleState
+}
+
+type snapWarning struct {
+	Source   string
+	Name     string
+	Evidence Evidence
+}
+
+type snapIdentityDays struct {
+	Key  string
+	Days []uint16
+}
+
+type cachedSnapshot struct {
+	Version        int
+	SpoolDirHash   [32]byte
+	Manifest       []cachedFileMeta
+	Days           []string
+	IDToStr        []string
+	Sessions       []snapSession
+	Traces         []snapTrace
+	Files          []FileArtifact
+	FileSessions   []FileSession
+	Worktrees      []snapWorktree
+	ErrSigs        []snapErrSig
+	Inbox          []snapInbox
+	Warnings       []snapWarning
+	Gap            *CaptureGap
+	ReadGap        bool
+	HadScanGap     bool
+	GapReset       bool
+	IdentityDays   []snapIdentityDays
+	AllDays        []uint16
+	Activity       []compactActivity
+	ActivityPaths  []uint32
+	ActivityByRepo map[uint32][]int
+	HotSeen        []coldSeenRecord
+	OtherSeen      map[string]uint16
+	ColdSeenCount  uint32
+	ColdSeenSHA256 [32]byte
+	ActSeenHex     [][16]byte
+	ActSeenOther   []string
+}
+
+// BuildWithCache rebuilds the Projection from dir using parallel slim decoding
+// and, when cacheDir is non-empty, a strictly disposable versioned snapshot +
+// cold on-disk seen index covering immutable closed past UTC days. Any cache
+// mismatch or corruption silently falls back to a full rebuild from the spool.
+func BuildWithCache(dir, cacheDir string) (*Projection, error) {
+	files, err := spool.SpoolDayFiles(dir)
+	if err != nil {
+		return nil, err
+	}
+	if len(files) == 0 {
+		return New(), nil
+	}
+	meta, err := statSpoolFiles(files)
+	if err != nil {
+		return nil, err
+	}
+
+	var ix *Projection
+	var gaps, reset bool
+	startIdx := 0
+
+	versionedCache := ""
+	if cacheDir != "" {
+		versionedCache = filepath.Join(cacheDir, "v1")
+	}
+
+	if versionedCache != "" && len(files) >= 2 {
+		if loaded, loadedGaps, loadedReset, covered, ok := tryLoadSnapshot(versionedCache, dir, meta); ok {
+			ix = loaded
+			gaps = loadedGaps
+			reset = loadedReset
+			startIdx = covered
+		}
+	}
+
+	if ix == nil {
+		ix = New()
+	}
+
+	closedCount := len(files)
+	if versionedCache != "" {
+		closedCount = len(files) - 1
+	}
+	if startIdx < closedCount {
+		if err := scanFilesParallel(files[startIdx:closedCount], func() { gaps = true }, func(ev event.Event) {
+			if _, applied := ix.applyLocked(ev); applied && resetsGap(ev) {
+				reset = true
+			}
+		}); err != nil {
+			_ = ix.Close()
+			return nil, err
+		}
+		startIdx = closedCount
+		if versionedCache != "" && closedCount > 0 {
+			// Best-effort save of disposable closed-day cache; failure never
+			// aborts startup because the spool remains canonical.
+			_ = saveSnapshot(versionedCache, dir, meta[:closedCount], ix, gaps, reset)
+		}
+	}
+
+	if startIdx < len(files) {
+		if err := scanFilesParallel(files[startIdx:], func() { gaps = true }, func(ev event.Event) {
+			if _, applied := ix.applyLocked(ev); applied && resetsGap(ev) {
+				reset = true
+			}
+		}); err != nil {
+			_ = ix.Close()
+			return nil, err
+		}
+	}
+
+	// Preserve exact read-gap seed precedence: sample buildNow() after scanning
+	// all files so legacy ID-less records compare against the post-scan instant.
+	if gaps {
+		if !reset {
+			seed := &CaptureGap{Source: "firehose", Time: buildNow().UTC(), Summary: "Some spool records could not be read while rebuilding history."}
+			if g := ix.gap; g == nil || !(g.Time.After(seed.Time) || g.Time.Equal(seed.Time) && g.Source > seed.Source) {
+				ix.gap = seed
+			}
+		}
+		ix.readGap = true
+	}
+	return ix, nil
+}
+
+func statSpoolFiles(paths []string) ([]cachedFileMeta, error) {
+	out := make([]cachedFileMeta, len(paths))
+	for i, p := range paths {
+		fi, err := os.Stat(p)
+		if err != nil {
+			return nil, err
+		}
+		out[i] = cachedFileMeta{
+			Name:        filepath.Base(p),
+			Size:        fi.Size(),
+			ModTimeNano: fi.ModTime().UnixNano(),
+		}
+	}
+	return out, nil
+}
+
+type scanChunk struct {
+	events []event.Event
+	gaps   bool
+	err    error
+}
+
+// scanFilesParallel decodes daily files concurrently across bounded workers
+// while yielding events in strict chronological file and line order.
+func scanFilesParallel(paths []string, onGap func(), yield func(event.Event)) error {
+	if len(paths) == 0 {
+		return nil
+	}
+	if len(paths) == 1 {
+		_, err := spool.ScanFileForProjectionSlim(paths[0], nil, onGap, func(ev event.Event) bool {
+			yield(ev)
+			return true
+		})
+		return err
+	}
+	workers := runtime.GOMAXPROCS(0)
+	if workers > maxParallelScanConcr {
+		workers = maxParallelScanConcr
+	}
+	if workers > len(paths) {
+		workers = len(paths)
+	}
+	if workers < 1 {
+		workers = 1
+	}
+
+	fileChans := make([]chan scanChunk, len(paths))
+	for i := range fileChans {
+		fileChans[i] = make(chan scanChunk, 2)
+	}
+	stop := make(chan struct{})
+	sem := make(chan struct{}, workers)
+	var wg sync.WaitGroup
+
+	// Dispatch in strict file order so file i always acquires sem before i+workers.
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		for i, path := range paths {
+			select {
+			case <-stop:
+				close(fileChans[i])
+				continue
+			default:
+			}
+			select {
+			case <-stop:
+				close(fileChans[i])
+				continue
+			case sem <- struct{}{}:
+			}
+			wg.Add(1)
+			go func(idx int, p string) {
+				defer wg.Done()
+				defer func() { <-sem }()
+				defer close(fileChans[idx])
+
+				batch := make([]event.Event, 0, parallelChunkEvents)
+				chunkGaps := false
+				flush := func() bool {
+					if len(batch) == 0 && !chunkGaps {
+						return true
+					}
+					c := scanChunk{events: batch, gaps: chunkGaps}
+					batch = make([]event.Event, 0, parallelChunkEvents)
+					chunkGaps = false
+					select {
+					case fileChans[idx] <- c:
+						return true
+					case <-stop:
+						return false
+					}
+				}
+				stopped := false
+				_, err := spool.ScanFileForProjectionSlim(p, nil, func() {
+					chunkGaps = true
+				}, func(ev event.Event) bool {
+					if stopped {
+						return false
+					}
+					batch = append(batch, ev)
+					if len(batch) >= parallelChunkEvents {
+						if !flush() {
+							stopped = true
+							return false
+						}
+					}
+					return true
+				})
+				if stopped {
+					return
+				}
+				if err != nil {
+					select {
+					case fileChans[idx] <- scanChunk{events: batch, gaps: chunkGaps, err: err}:
+					case <-stop:
+					}
+					return
+				}
+				_ = flush()
+			}(i, path)
+		}
+	}()
+
+	var firstErr error
+	for _, ch := range fileChans {
+		for chunk := range ch {
+			if chunk.gaps {
+				onGap()
+			}
+			for _, ev := range chunk.events {
+				yield(ev)
+			}
+			if chunk.err != nil {
+				firstErr = chunk.err
+				close(stop)
+				wg.Wait()
+				return firstErr
+			}
+		}
+	}
+	wg.Wait()
+	return nil
+}
+
+func spoolDirDigest(dir string) [32]byte {
+	clean := filepath.Clean(dir)
+	if abs, err := filepath.Abs(clean); err == nil {
+		clean = abs
+	}
+	return sha256.Sum256([]byte(clean))
+}
+
+func saveSnapshot(cacheDir, spoolDir string, manifest []cachedFileMeta, ix *Projection, hadScanGap, gapReset bool) error {
+	if err := os.MkdirAll(cacheDir, 0o700); err != nil {
+		return err
+	}
+	// Keep the most recent hotClosedDayWindow day indices in hotHex; spill older
+	// closed days to seen-cold.v1.bin so RAM stays bounded on multi-month spools.
+	keepDays := map[uint16]bool{}
+	dayNames := ix.sortedDayNames(ix.allDays)
+	if len(dayNames) <= hotClosedDayWindow {
+		for _, name := range dayNames {
+			keepDays[ix.days.byDay[name]] = true
+		}
+	} else {
+		for _, name := range dayNames[len(dayNames)-hotClosedDayWindow:] {
+			keepDays[ix.days.byDay[name]] = true
+		}
+	}
+
+	coldPath := filepath.Join(cacheDir, coldSeenFileName)
+	coldSum, err := ix.seen.spillCold(coldPath, keepDays)
+	if err != nil {
+		return err
+	}
+
+	snap := cachedSnapshot{
+		Version:        snapshotVersion,
+		SpoolDirHash:   spoolDirDigest(spoolDir),
+		Manifest:       manifest,
+		Days:           ix.days.days,
+		IDToStr:        ix.idToStr,
+		Gap:            ix.gap,
+		ReadGap:        ix.readGap,
+		HadScanGap:     hadScanGap,
+		GapReset:       gapReset,
+		AllDays:        ix.allDays,
+		Activity:       ix.activity,
+		ActivityPaths:  ix.activityPaths,
+		ActivityByRepo: ix.activityByRepo,
+		OtherSeen:      ix.seen.other,
+		ColdSeenCount:  ix.seen.coldCount,
+		ColdSeenSHA256: coldSum,
+	}
+
+	snap.Sessions = make([]snapSession, 0, len(ix.sessions))
+	for _, s := range ix.sessions {
+		snap.Sessions = append(snap.Sessions, snapSession{
+			Session: s.Session,
+			Title: snapTitleState{
+				Title:         s.title.title,
+				Authoritative: s.title.authoritative,
+				At:            s.title.at,
+				ID:            s.title.id,
+			},
+			Days:         s.days,
+			LastActivity: s.lastActivity,
+			OpenTools:    s.openTools,
+		})
+	}
+	snap.Traces = make([]snapTrace, 0, len(ix.traces))
+	for _, tr := range ix.traces {
+		snap.Traces = append(snap.Traces, snapTrace{Trace: tr.Trace, Days: tr.days})
+	}
+	snap.Files = make([]FileArtifact, 0, len(ix.files))
+	for _, f := range ix.files {
+		snap.Files = append(snap.Files, f.FileArtifact)
+	}
+	snap.FileSessions = make([]FileSession, 0, len(ix.fileSessions))
+	for _, fs := range ix.fileSessions {
+		snap.FileSessions = append(snap.FileSessions, *fs)
+	}
+	snap.Worktrees = make([]snapWorktree, 0, len(ix.worktrees))
+	for k, w := range ix.worktrees {
+		sw := snapWorktree{
+			Repo:       k.repo,
+			Worktree:   k.worktree,
+			First:      w.first,
+			Last:       w.last,
+			Signal:     w.signal,
+			Meta:       w.meta,
+			Sessions:   make([]WorktreeSession, 0, len(w.sessions)),
+			Paths:      make([]string, 0, len(w.paths)),
+			Saturated:  w.saturated,
+			LastCommit: w.lastCommit,
+			LastMerge:  w.lastMerge,
+			Marks:      w.marks,
+			MarksTotal: w.marksTotal,
+		}
+		for _, se := range w.sessions {
+			sw.Sessions = append(sw.Sessions, *se)
+		}
+		for p := range w.paths {
+			sw.Paths = append(sw.Paths, p)
+		}
+		snap.Worktrees = append(snap.Worktrees, sw)
+	}
+	snap.ErrSigs = make([]snapErrSig, 0, len(ix.errSigs))
+	for _, e := range ix.errSigs {
+		members := make(map[string][]snapMemberObs, len(e.members))
+		for sid, ms := range e.members {
+			dst := make([]snapMemberObs, len(ms))
+			for i, m := range ms {
+				dst[i] = snapMemberObs{Time: m.time, ID: m.id}
+			}
+			members[sid] = dst
+		}
+		snap.ErrSigs = append(snap.ErrSigs, snapErrSig{
+			Sig:        e.ErrorSignature,
+			Members:    members,
+			Sessions:   e.sessions,
+			SampleTime: e.sampleTime,
+			SampleID:   e.sampleID,
+		})
+	}
+	snap.Inbox = make([]snapInbox, 0, len(ix.inbox))
+	for _, s := range ix.inbox {
+		snap.Inbox = append(snap.Inbox, snapInbox{
+			Session:   *s,
+			Signal:    s.signal,
+			Uncertain: s.uncertain,
+			Identity:  s.identity,
+			Title: snapTitleState{
+				Title:         s.title.title,
+				Authoritative: s.title.authoritative,
+				At:            s.title.at,
+				ID:            s.title.id,
+			},
+		})
+	}
+	snap.Warnings = make([]snapWarning, 0, len(ix.warnings))
+	for k, ev := range ix.warnings {
+		snap.Warnings = append(snap.Warnings, snapWarning{Source: k.source, Name: k.session, Evidence: ev})
+	}
+	snap.IdentityDays = make([]snapIdentityDays, 0, len(ix.identityDays))
+	for k, ds := range ix.identityDays {
+		snap.IdentityDays = append(snap.IdentityDays, snapIdentityDays{Key: k, Days: ds})
+	}
+	snap.HotSeen = make([]coldSeenRecord, 0, len(ix.seen.hotHex))
+	for id, d := range ix.seen.hotHex {
+		snap.HotSeen = append(snap.HotSeen, coldSeenRecord{ID: id, Day: d})
+	}
+	snap.ActSeenHex = make([][16]byte, 0, len(ix.actSeenHex))
+	for id := range ix.actSeenHex {
+		snap.ActSeenHex = append(snap.ActSeenHex, id)
+	}
+	snap.ActSeenOther = make([]string, 0, len(ix.actSeenOther))
+	for id := range ix.actSeenOther {
+		snap.ActSeenOther = append(snap.ActSeenOther, id)
+	}
+
+	var buf bytes.Buffer
+	buf.WriteString(snapshotMagic)
+	if err := gob.NewEncoder(&buf).Encode(&snap); err != nil {
+		return err
+	}
+	sum := sha256.Sum256(buf.Bytes())
+	buf.Write(sum[:])
+
+	snapPath := filepath.Join(cacheDir, snapshotFileName)
+	tmp, err := os.CreateTemp(cacheDir, ".proj-snap-*.tmp")
+	if err != nil {
+		return err
+	}
+	tmpPath := tmp.Name()
+	cleanup := func() { _ = os.Remove(tmpPath) }
+	if err := tmp.Chmod(0o600); err != nil {
+		_ = tmp.Close()
+		cleanup()
+		return err
+	}
+	if _, err := tmp.Write(buf.Bytes()); err != nil {
+		_ = tmp.Close()
+		cleanup()
+		return err
+	}
+	if err := tmp.Sync(); err != nil {
+		_ = tmp.Close()
+		cleanup()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		cleanup()
+		return err
+	}
+	if err := os.Rename(tmpPath, snapPath); err != nil {
+		cleanup()
+		return err
+	}
+	return nil
+}
+
+func tryLoadSnapshot(cacheDir, spoolDir string, current []cachedFileMeta) (*Projection, bool, bool, int, bool) {
+	snapPath := filepath.Join(cacheDir, snapshotFileName)
+	raw, err := os.ReadFile(snapPath)
+	if err != nil || len(raw) < len(snapshotMagic)+sha256.Size {
+		return nil, false, false, 0, false
+	}
+	payload := raw[:len(raw)-sha256.Size]
+	if string(payload[:len(snapshotMagic)]) != snapshotMagic {
+		return nil, false, false, 0, false
+	}
+	wantSum := sha256.Sum256(payload)
+	if !bytes.Equal(wantSum[:], raw[len(raw)-sha256.Size:]) {
+		return nil, false, false, 0, false
+	}
+	var snap cachedSnapshot
+	if err := gob.NewDecoder(bytes.NewReader(payload[len(snapshotMagic):])).Decode(&snap); err != nil {
+		return nil, false, false, 0, false
+	}
+	if snap.Version != snapshotVersion || snap.SpoolDirHash != spoolDirDigest(spoolDir) {
+		return nil, false, false, 0, false
+	}
+	if len(snap.Manifest) == 0 || len(snap.Manifest) > len(current) {
+		return nil, false, false, 0, false
+	}
+	for i, m := range snap.Manifest {
+		if current[i] != m {
+			return nil, false, false, 0, false
+		}
+	}
+
+	ix := New()
+	if len(snap.Days) > 0 {
+		ix.days.days = snap.Days
+		ix.days.byDay = make(map[string]uint16, len(snap.Days))
+		for i, name := range snap.Days {
+			if i > 0 && name != "" {
+				ix.days.byDay[name] = uint16(i)
+			}
+		}
+	}
+	if len(snap.IDToStr) > 0 {
+		ix.idToStr = snap.IDToStr
+		ix.strToID = make(map[string]uint32, len(snap.IDToStr))
+		for i, s := range snap.IDToStr {
+			if i > 0 && s != "" {
+				ix.strToID[s] = uint32(i)
+			}
+		}
+	}
+
+	if snap.ColdSeenCount > 0 {
+		coldPath := filepath.Join(cacheDir, coldSeenFileName)
+		if err := ix.seen.loadCold(coldPath, snap.ColdSeenCount, snap.ColdSeenSHA256); err != nil {
+			return nil, false, false, 0, false
+		}
+	}
+	ix.seen.hotHex = make(map[[16]byte]uint16, len(snap.HotSeen))
+	for _, r := range snap.HotSeen {
+		ix.seen.hotHex[r.ID] = r.Day
+	}
+	if snap.OtherSeen != nil {
+		ix.seen.other = snap.OtherSeen
+	}
+
+	for _, ss := range snap.Sessions {
+		e := &sessionEntry{
+			Session: ss.Session,
+			title: titleState{
+				title:         ss.Title.Title,
+				authoritative: ss.Title.Authoritative,
+				at:            ss.Title.At,
+				id:            ss.Title.ID,
+			},
+			days:         ss.Days,
+			lastActivity: ss.LastActivity,
+			openTools:    ss.OpenTools,
+		}
+		ix.sessions[ss.Session.ID] = e
+	}
+	for _, st := range snap.Traces {
+		ix.traces[st.Trace.ID] = &traceEntry{Trace: st.Trace, days: st.Days}
+	}
+	for _, f := range snap.Files {
+		srcs := make(map[string]bool, len(f.Sources))
+		for _, src := range f.Sources {
+			srcs[src] = true
+		}
+		ix.files[f.Path] = &fileEntry{FileArtifact: f, sources: srcs}
+	}
+	for _, fs := range snap.FileSessions {
+		row := fs
+		key := fileSessionKey{fs.WorkspaceKind, fs.Workspace, fs.Path, fs.Source, fs.SessionID}
+		ix.fileSessions[key] = &row
+	}
+	for _, sw := range snap.Worktrees {
+		w := &worktreeEntry{
+			first:      sw.First,
+			last:       sw.Last,
+			signal:     sw.Signal,
+			meta:       sw.Meta,
+			sessions:   make(map[worktreeSessionKey]*WorktreeSession, len(sw.Sessions)),
+			paths:      make(map[string]struct{}, len(sw.Paths)),
+			saturated:  sw.Saturated,
+			lastCommit: sw.LastCommit,
+			lastMerge:  sw.LastMerge,
+			marks:      sw.Marks,
+			marksTotal: sw.MarksTotal,
+		}
+		for _, se := range sw.Sessions {
+			copySe := se
+			w.sessions[worktreeSessionKey{se.Source, se.SessionID}] = &copySe
+		}
+		for _, p := range sw.Paths {
+			w.paths[p] = struct{}{}
+		}
+		if len(w.paths) == maxWorktreePathGuard {
+			w.pathHeap = make(pathMaxHeap, 0, len(w.paths))
+			for p := range w.paths {
+				w.pathHeap = append(w.pathHeap, p)
+			}
+			heap.Init(&w.pathHeap)
+		}
+		ix.worktrees[worktreeKey{sw.Repo, sw.Worktree}] = w
+	}
+	for _, se := range snap.ErrSigs {
+		members := make(map[string][]memberObs, len(se.Members))
+		for sid, ms := range se.Members {
+			dst := make([]memberObs, len(ms))
+			for i, m := range ms {
+				dst[i] = memberObs{time: m.Time, id: m.ID}
+			}
+			members[sid] = dst
+		}
+		sessions := se.Sessions
+		if sessions == nil {
+			sessions = map[string]ErrorSession{}
+		}
+		ix.errSigs[se.Sig.Key] = &errorSignatureEntry{
+			ErrorSignature: se.Sig,
+			members:        members,
+			sessions:       sessions,
+			sampleTime:     se.SampleTime,
+			sampleID:       se.SampleID,
+		}
+	}
+	for _, si := range snap.Inbox {
+		s := si.Session
+		s.signal = si.Signal
+		s.uncertain = si.Uncertain
+		s.identity = si.Identity
+		s.title = titleState{
+			title:         si.Title.Title,
+			authoritative: si.Title.Authoritative,
+			at:            si.Title.At,
+			id:            si.Title.ID,
+		}
+		ix.inbox[inboxKey{s.Source, s.ID}] = &s
+	}
+	for _, sw := range snap.Warnings {
+		ix.warnings[inboxKey{sw.Source, sw.Name}] = sw.Evidence
+	}
+	ix.gap = snap.Gap
+	ix.readGap = snap.ReadGap
+	ix.allDays = snap.AllDays
+	for _, id := range snap.IdentityDays {
+		ix.identityDays[id.Key] = id.Days
+	}
+	ix.activity = snap.Activity
+	ix.activityPaths = snap.ActivityPaths
+	if snap.ActivityByRepo != nil {
+		ix.activityByRepo = snap.ActivityByRepo
+	}
+	ix.actSeenHex = make(map[[16]byte]struct{}, len(snap.ActSeenHex))
+	for _, id := range snap.ActSeenHex {
+		ix.actSeenHex[id] = struct{}{}
+	}
+	ix.actSeenOther = make(map[string]struct{}, len(snap.ActSeenOther))
+	for _, id := range snap.ActSeenOther {
+		ix.actSeenOther[id] = struct{}{}
+	}
+	return ix, snap.HadScanGap, snap.GapReset, len(snap.Manifest), true
+}

@@ -4,7 +4,9 @@ package capture
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"io"
 	"sync"
 	"time"
 
@@ -19,6 +21,7 @@ import (
 // remain host responsibilities.
 type Options struct {
 	SpoolDir string
+	CacheDir string
 	Policy   privacy.Mode
 	Sources  []Source
 }
@@ -98,7 +101,7 @@ func newEngine(options Options, seams engineSeams) (*Engine, error) {
 	}
 	tailer := spool.NewTailer(options.SpoolDir, defaultReconcileInterval)
 	tailer.Prime()
-	projections, err := projection.Build(options.SpoolDir)
+	projections, err := projection.BuildWithCache(options.SpoolDir, options.CacheDir)
 	if err != nil {
 		return nil, fmt.Errorf("capture: rebuild projection: %w", err)
 	}
@@ -176,6 +179,23 @@ func (e *Engine) Policy() privacy.Mode {
 // Projection state changes.
 func (e *Engine) ProjectionGeneration() uint64 {
 	return e.projection.Generation()
+}
+
+// Close releases file handles owned by the Engine's projection and spool writer.
+// Call after Run has returned and no further queries will be issued.
+func (e *Engine) Close() error {
+	var errs []error
+	if e.projection != nil {
+		if err := e.projection.Close(); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	if closer, ok := e.writer.(io.Closer); ok {
+		if err := closer.Close(); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	return errors.Join(errs...)
 }
 
 // Recent returns up to limit recent Captured Events, oldest first.

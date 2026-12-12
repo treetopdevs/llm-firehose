@@ -92,10 +92,11 @@ func (ix *Projection) applyInbox(ev event.Event) {
 	if ev.SessionID == "" {
 		return
 	}
-	key := inboxKey{ev.Source, ev.SessionID}
+	src := ix.intern(ev.Source)
+	key := inboxKey{src, ev.SessionID}
 	s := ix.inbox[key]
 	if s == nil {
-		s = &InboxSession{ID: ev.SessionID, Source: ev.Source, State: "unknown"}
+		s = &InboxSession{ID: ev.SessionID, Source: src, State: "unknown"}
 		ix.inbox[key] = s
 	}
 	s.Events++
@@ -103,6 +104,7 @@ func (ix *Projection) applyInbox(ev event.Event) {
 		s.Title = s.title.title
 	}
 	observed := capturedEvidence(ev, "activity")
+	observed.Source = src
 	if observed.ObservedAt.After(s.LastObservedAt) {
 		s.LastObservedAt = observed.ObservedAt
 	}
@@ -113,7 +115,9 @@ func (ix *Projection) applyInbox(ev event.Event) {
 		value  string
 		target *string
 	}{
-		{ev.Agent, &s.Agent}, {ev.Repo, &s.Repo}, {ev.CWD, &s.CWD}, {ev.RepoID, &s.RepoID}, {ev.WorktreeID, &s.WorktreeID}, {ev.JJRepoID, &s.JJRepoID}, {ev.JJWorkspaceID, &s.JJWorkspaceID},
+		{ix.intern(ev.Agent), &s.Agent}, {ix.intern(ev.Repo), &s.Repo}, {ix.intern(ev.CWD), &s.CWD},
+		{ix.intern(ev.RepoID), &s.RepoID}, {ix.intern(ev.WorktreeID), &s.WorktreeID},
+		{ix.intern(ev.JJRepoID), &s.JJRepoID}, {ix.intern(ev.JJWorkspaceID), &s.JJWorkspaceID},
 	}
 	for i, f := range fields {
 		// Explicit identity in one VCS family clears a prior attachment in the
@@ -256,7 +260,7 @@ func inboxSignal(ev event.Event) string {
 func (ix *Projection) EventDay(id string) string {
 	ix.mu.RLock()
 	defer ix.mu.RUnlock()
-	return ix.seen[id]
+	return ix.days.name(ix.seen.lookup(id))
 }
 
 func copyEvidence(ev Evidence) Evidence {

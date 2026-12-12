@@ -1,7 +1,7 @@
 # Firehose Daemon Resource Optimization Plan (Phases 1–3)
 
 - **Date:** 2026-12-12
-- **Status:** In progress (Phase 1 complete; starting Phase 2)
+- **Status:** In progress (Phases 1–2 complete; starting Phase 3)
 - **Target base:** `main` (`bccac00`, post-PR #102). *Note: current working tree is on `codex/desktop-polish-104` (`4b42289`); branch each phase cleanly from `main` before implementing.*
 - **Decision:** Optimize the existing Go engine (`cmd/firehosed` + shared `internal/capture`, `internal/durablejsonl`, `internal/daemon`, `internal/workspacegraph`) rather than porting to Rust.
 
@@ -134,7 +134,7 @@ Every phase must preserve:
 
 ### Tasks
 
-- [ ] **P2.1 — Tiered pointer-free `seen` index (hot RAM + cold on-disk sorted index)**
+- [x] **P2.1 — Tiered pointer-free `seen` index (hot RAM + cold on-disk sorted index)**
   - **Files:** [internal/capture/internal/projection/projection.go](/Users/nicholas/develop/llm-firehose/internal/capture/internal/projection/projection.go), new `internal/capture/internal/projection/seen.go`, [internal/capture/internal/projection/build_equivalence_test.go](/Users/nicholas/develop/llm-firehose/internal/capture/internal/projection/build_equivalence_test.go)
   - **Changes:**
     1. Intern all UTC day strings into a small slice `dayTable []string` (`uint16` day index, supporting 65,535 days ≈ 179 years) so zero duplicate `"YYYY-MM-DD"` strings exist on the heap.
@@ -147,7 +147,7 @@ Every phase must preserve:
     - Update `build_equivalence_test.go` to check exact `EventDay(id)` parity for every ID across both in-memory and disk-backed modes (including cross-day duplicate replays, non-hex IDs, and ID-less legacy records).
     - Memory regression test verifying 100k events keep `seen` live heap `< 5 MiB` (in-memory) / `< 1 MiB` (cold-spilled) and GC mark time `< 5 ms`.
 
-- [ ] **P2.2 — Compact `Projection` in-memory structures**
+- [x] **P2.2 — Compact `Projection` in-memory structures**
   - **Files:** [internal/capture/internal/projection/activity.go](/Users/nicholas/develop/llm-firehose/internal/capture/internal/projection/activity.go), [internal/capture/internal/projection/projection.go](/Users/nicholas/develop/llm-firehose/internal/capture/internal/projection/projection.go), [internal/capture/internal/projection/inbox.go](/Users/nicholas/develop/llm-firehose/internal/capture/internal/projection/inbox.go), [internal/capture/internal/projection/file_sessions.go](/Users/nicholas/develop/llm-firehose/internal/capture/internal/projection/file_sessions.go), [internal/capture/internal/projection/worktrees.go](/Users/nicholas/develop/llm-firehose/internal/capture/internal/projection/worktrees.go)
   - **Changes:**
     1. Intern `ActivityRecord.Paths` via `ix.intern` (fixing [activity.go:80](/Users/nicholas/develop/llm-firehose/internal/capture/internal/projection/activity.go:80) which currently clones every path separately), and compact `ActivityRecord` string fields (`RepoID`, `JJRepoID`, `WorktreeID`, `JJWorkspaceID`, `RootAlias`, `ErrorSig`, `Paths`) to `uint32` intern-table IDs + `int64` UnixNano timestamp (drops `ActivityRecord` from `152+ B` with 7 pointers → `~36 B` with 0–1 pointers).
@@ -158,7 +158,7 @@ Every phase must preserve:
     - Full `assertBuildEquivalent` suite passes unchanged on all views (`Sessions`, `Traces`, `Files`, `FileSessions`, `Worktrees`, `Inbox`, `ErrorSignatures`, `ActivityRecords`, `TimelineDays`).
     - Scale test measuring live heap after `runtime.GC()` on synthetic 100k-event spool drops by ≥ 3× compared to baseline.
 
-- [ ] **P2.3 — Parallel slim cold rebuild + disposable per-day projection cache**
+- [x] **P2.3 — Parallel slim cold rebuild + disposable per-day projection cache**
   - **Files:** [internal/capture/internal/spool/spool.go](/Users/nicholas/develop/llm-firehose/internal/capture/internal/spool/spool.go), [internal/capture/internal/projection/projection.go](/Users/nicholas/develop/llm-firehose/internal/capture/internal/projection/projection.go), new `internal/capture/internal/projection/cache.go`, [internal/capture/engine.go](/Users/nicholas/develop/llm-firehose/internal/capture/engine.go), [internal/host/daemon.go](/Users/nicholas/develop/llm-firehose/internal/host/daemon.go)
   - **Changes:**
     1. **Slim projection decoder:** Add a dedicated projection struct/decoder in `spool` that decodes `Payload` and `Raw` as `json.RawMessage` and only unmarshals `Payload` when needed (`file`, `error`, `severity == error`, `prompt`, `permission`, `session_title` check, or `claude-code` shell `PostToolUse:*`) and only decodes `Raw` for `claude-code` `shell` `PostToolUse:*`. Cuts transient allocations by >50% and speeds single-thread scan ~1.9×.
@@ -174,7 +174,7 @@ Every phase must preserve:
     - Tighten `TestBuildAllocationsPerEvent` ceiling (e.g., from `< 5000 B/event` to `< 1800 B/event`).
     - Benchmark on real 11 GiB spool: cold rebuild ≤ 35 s, warm restart ≤ 0.5 s.
 
-- [ ] **P2.4 — Runtime GC tuning & opt-in loopback pprof diagnostic flag**
+- [x] **P2.4 — Runtime GC tuning & opt-in loopback pprof diagnostic flag**
   - **Files:** [cmd/firehosed/main.go](/Users/nicholas/develop/llm-firehose/cmd/firehosed/main.go)
   - **Changes:**
     1. Apply sensible default GC bounds when the user has not set `GOMEMLIMIT` / `GOGC` in the environment (e.g., `debug.SetMemoryLimit(256 << 20)` and `debug.SetGCPercent(50)`), preventing Go's default 2× heap overshoot while avoiding GC thrashing when live heap is ~40–60 MiB.
@@ -260,10 +260,10 @@ cargo test --manifest-path apps/tauri-desktop/src-tauri/Cargo.toml
 | Phase 1 | P1.3 Generation cache + `ETag`/`304` + CORS + `api.ts` | `done` | `codex/desktop-polish-104` | All 6 snapshot routes return `ETag`/`304`/`no-store`; desktop `cacheEpoch` + 214 tests pass |
 | Phase 1 | P1.4 Suppress duplicate daily `adapter.unknown_event` writes | `done` | `codex/desktop-polish-104` | Scoped to `unknown-*`, returns redacted completed event |
 | Phase 1 | P1.5 Cached spool FD + CWD observe TTL + drop double Codex enrich | `done` | `codex/desktop-polish-104` | Race-tested FD rotation/unlink recovery + `workspace.Cache` TTL |
-| Phase 2 | P2.1 Tiered pointer-free `seen` index (hot RAM + cold disk) | `pending` | — | — |
-| Phase 2 | P2.2 Compact `Projection` structs + path/day interning | `pending` | — | — |
-| Phase 2 | P2.3 Parallel slim rebuild + disposable per-day cache | `pending` | — | — |
-| Phase 2 | P2.4 Default `GOMEMLIMIT`/`GOGC` + opt-in `--pprof-addr` | `pending` | — | — |
+| Phase 2 | P2.1 Tiered pointer-free `seen` index (hot RAM + cold disk) | `done` | `codex/desktop-polish-104` | Pointer-free `map[[16]byte]uint16` + single-handle SHA-256 verified `AFSEEN01` cold index + Bloom filter |
+| Phase 2 | P2.2 Compact `Projection` structs + path/day interning | `done` | `codex/desktop-polish-104` | Pointer-free `compactActivity`, `dayTable`, `[]uint16` day slices, string interning across projection views |
+| Phase 2 | P2.3 Parallel slim rebuild + disposable per-day cache | `done` | `codex/desktop-polish-104` | Bounded ordered parallel slim scanner + disposable `v1` closed-day snapshot + warm roll-forward & corrupt fail-open |
+| Phase 2 | P2.4 Default `GOMEMLIMIT`/`GOGC` + opt-in `--pprof-addr` | `done` | `codex/desktop-polish-104` | `256 MiB`/`GOGC=50` env-overridable defaults + loopback-only Origin-guarded `--pprof-addr` |
 | Phase 3 | P3.1 Hot/cold scan split for `Tailer` & `durablejsonl` | `pending` | — | — |
 | Phase 3 | P3.2 `AheadBehind` (1 git call) + skip unchanged 2 min rescans | `pending` | — | — |
 | Phase 3 | P3.3 Native `procwatch` (no 2 s `/bin/ps` spawn) | `pending` | — | — |

@@ -470,6 +470,205 @@ func ReadForProjection(dir string) ([]event.Event, bool, error) {
 	return all, gaps, nil
 }
 
+// SpoolDayFiles returns the sorted daily .ndjson spool file paths in dir,
+// oldest first. A missing directory yields nil, nil.
+func SpoolDayFiles(dir string) ([]string, error) {
+	return spoolFiles(dir)
+}
+
+// slimProjectionEvent decodes all envelope fields needed by Projection while
+// leaving payload and raw as RawMessage so unused multi-KB fields are skipped.
+type slimProjectionEvent struct {
+	SchemaVersion   int              `json:"schema_version,omitempty"`
+	ID              string           `json:"id"`
+	Time            time.Time        `json:"time"`
+	SourceTime      *time.Time       `json:"source_time,omitempty"`
+	CaptureTime     *time.Time       `json:"capture_time,omitempty"`
+	Source          string           `json:"source"`
+	Agent           string           `json:"agent,omitempty"`
+	SessionID       string           `json:"session_id,omitempty"`
+	TraceID         string           `json:"trace_id,omitempty"`
+	TurnID          string           `json:"turn_id,omitempty"`
+	CallID          string           `json:"call_id,omitempty"`
+	UpstreamEventID string           `json:"upstream_event_id,omitempty"`
+	PromptID        string           `json:"prompt_id,omitempty"`
+	MessageID       string           `json:"message_id,omitempty"`
+	ParentID        string           `json:"parent_id,omitempty"`
+	RequestID       string           `json:"request_id,omitempty"`
+	Sequence        *int64           `json:"sequence,omitempty"`
+	Transport       string           `json:"transport,omitempty"`
+	SourceVersion   string           `json:"source_version,omitempty"`
+	Category        event.Category   `json:"category"`
+	Name            string           `json:"name,omitempty"`
+	Severity        event.Severity   `json:"severity,omitempty"`
+	Summary         string           `json:"summary,omitempty"`
+	Repo            string           `json:"repo,omitempty"`
+	CWD             string           `json:"cwd,omitempty"`
+	RepoID          string           `json:"repo_id,omitempty"`
+	WorktreeID      string           `json:"worktree_id,omitempty"`
+	JJRepoID        string           `json:"jj_repo_id,omitempty"`
+	JJWorkspaceID   string           `json:"jj_workspace_id,omitempty"`
+	RootAlias       string           `json:"root_alias,omitempty"`
+	Payload         checkedRawObject `json:"payload,omitempty"`
+	Raw             checkedRawString `json:"raw,omitempty"`
+}
+
+var (
+	needleSessionTitle = []byte("session_title")
+	needleApplyPatch   = []byte("apply_patch")
+	needleUnicodeEsc   = []byte(`\u`)
+	errInvalidFieldTyp = errors.New("spool: invalid field type")
+)
+
+// checkedRawObject validates every occurrence of the "payload" key (including
+// duplicate keys in one JSON object) as a JSON object or null without
+// allocating map[string]any.
+type checkedRawObject struct {
+	raw json.RawMessage
+}
+
+func (c *checkedRawObject) UnmarshalJSON(b []byte) error {
+	trimmed := bytes.TrimSpace(b)
+	if len(trimmed) > 0 && !bytes.Equal(trimmed, []byte("null")) && trimmed[0] != '{' {
+		return errInvalidFieldTyp
+	}
+	c.raw = b
+	return nil
+}
+
+// checkedRawString validates every occurrence of the "raw" key (including
+// duplicate keys in one JSON object) as a JSON string or null without
+// allocating a decoded Go string unless required.
+type checkedRawString struct {
+	raw json.RawMessage
+}
+
+func (c *checkedRawString) UnmarshalJSON(b []byte) error {
+	trimmed := bytes.TrimSpace(b)
+	if len(trimmed) > 0 && !bytes.Equal(trimmed, []byte("null")) && trimmed[0] != '"' {
+		return errInvalidFieldTyp
+	}
+	c.raw = b
+	return nil
+}
+
+func projectionNeedsRaw(s *slimProjectionEvent) bool {
+	return s.Source == "claude-code" && s.Category == event.CategoryShell && strings.HasPrefix(s.Name, "PostToolUse:")
+}
+
+func projectionNeedsPayload(s *slimProjectionEvent, rawPayload json.RawMessage) bool {
+	trimmed := bytes.TrimSpace(rawPayload)
+	if len(trimmed) <= 2 || bytes.Equal(trimmed, []byte("null")) {
+		return false
+	}
+	if s.Category == event.CategoryFile ||
+		s.Category == event.CategoryError ||
+		s.Severity == event.SeverityError ||
+		s.Category == event.CategoryPrompt {
+		return true
+	}
+	if s.Category == event.CategoryPermission && s.Source == "claude-code" && s.Name == "Notification" {
+		return true
+	}
+	if projectionNeedsRaw(s) {
+		return true
+	}
+	if s.SessionID != "" && bytes.Contains(trimmed, needleSessionTitle) {
+		return true
+	}
+	if s.WorktreeID != "" && bytes.Contains(trimmed, needleApplyPatch) {
+		return true
+	}
+	if (s.SessionID != "" || s.WorktreeID != "") && bytes.Contains(trimmed, needleUnicodeEsc) {
+		return true
+	}
+	return false
+}
+
+// ScanFileForProjectionSlim streams one day file into yield, skipping
+// decoding of payload maps and raw strings for events whose Projection fold
+// does not read them. Reports invalid, type-mismatched, or oversized lines via
+// onGap identically to scanFileForProjection. Returning false from yield stops
+// scanning immediately.
+func ScanFileForProjectionSlim(path string, scratch []byte, onGap func(), yield func(event.Event) bool) ([]byte, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return scratch, err
+	}
+	defer f.Close()
+	reader := bufio.NewReaderSize(f, 1<<20)
+	for {
+		var line []byte
+		line, _, scratch, err = readLineInto(reader, true, scratch)
+		if errors.Is(err, io.EOF) {
+			return scratch, nil
+		}
+		if errors.Is(err, errOversizedRecord) {
+			onGap()
+			continue
+		}
+		if err != nil {
+			return scratch, err
+		}
+		var slim slimProjectionEvent
+		if json.Unmarshal(line, &slim) != nil {
+			onGap()
+			continue
+		}
+		ev := event.Event{
+			SchemaVersion:   slim.SchemaVersion,
+			ID:              slim.ID,
+			Time:            slim.Time,
+			SourceTime:      slim.SourceTime,
+			CaptureTime:     slim.CaptureTime,
+			Source:          slim.Source,
+			Agent:           slim.Agent,
+			SessionID:       slim.SessionID,
+			TraceID:         slim.TraceID,
+			TurnID:          slim.TurnID,
+			CallID:          slim.CallID,
+			UpstreamEventID: slim.UpstreamEventID,
+			PromptID:        slim.PromptID,
+			MessageID:       slim.MessageID,
+			ParentID:        slim.ParentID,
+			RequestID:       slim.RequestID,
+			Sequence:        slim.Sequence,
+			Transport:       slim.Transport,
+			SourceVersion:   slim.SourceVersion,
+			Category:        slim.Category,
+			Name:            slim.Name,
+			Severity:        slim.Severity,
+			Summary:         slim.Summary,
+			Repo:            slim.Repo,
+			CWD:             slim.CWD,
+			RepoID:          slim.RepoID,
+			WorktreeID:      slim.WorktreeID,
+			JJRepoID:        slim.JJRepoID,
+			JJWorkspaceID:   slim.JJWorkspaceID,
+			RootAlias:       slim.RootAlias,
+		}
+		if ev.Validate() != nil {
+			onGap()
+			continue
+		}
+		if projectionNeedsPayload(&slim, slim.Payload.raw) {
+			if json.Unmarshal(slim.Payload.raw, &ev.Payload) != nil {
+				onGap()
+				continue
+			}
+		}
+		if len(slim.Raw.raw) > 0 && projectionNeedsRaw(&slim) {
+			if json.Unmarshal(slim.Raw.raw, &ev.Raw) != nil {
+				onGap()
+				continue
+			}
+		}
+		if !yield(ev) {
+			return scratch, nil
+		}
+	}
+}
+
 // ScanForProjection streams the same records ReadForProjection returns, in
 // the same order, to yield without holding the spool in memory. Oversized,
 // undecodable, or invalid records are reported through onGap exactly where

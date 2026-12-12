@@ -170,22 +170,37 @@ func (s *Server) Serve(ctx context.Context, addr string) (string, <-chan error, 
 		IdleTimeout:       60 * time.Second,
 		// WriteTimeout intentionally unset: SSE /events/stream is long-lived.
 	}
+	bgCtx, bgCancel := context.WithCancel(ctx)
+	shutdownDone := make(chan struct{})
 	go func() {
+		defer close(shutdownDone)
 		<-ctx.Done()
+		bgCancel()
 		s.closeStreams()
 		shutCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 		defer cancel()
 		_ = srv.Shutdown(shutCtx)
 	}()
-	go s.runGraphDiscovery(ctx)
-	go s.runGraphChanges(ctx)
+	var bgWG sync.WaitGroup
+	bgWG.Add(2)
+	go func() {
+		defer bgWG.Done()
+		s.runGraphDiscovery(bgCtx)
+	}()
+	go func() {
+		defer bgWG.Done()
+		s.runGraphChanges(bgCtx)
+	}()
 	done := make(chan error, 1)
 	go func() {
 		defer s.closeStreams()
 		err := srv.Serve(l)
+		bgCancel()
 		if errors.Is(err, http.ErrServerClosed) {
+			<-shutdownDone
 			err = nil
 		}
+		bgWG.Wait()
 		done <- err
 	}()
 	return l.Addr().String(), done, nil
