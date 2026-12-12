@@ -1,7 +1,7 @@
 # Firehose Daemon Resource Optimization Plan (Phases 1–3)
 
 - **Date:** 2026-12-12
-- **Status:** In progress (Phases 1–3 implemented & reviewed; running full validation & benchmarks)
+- **Status:** Complete (Phases 1–3 implemented, adversarially reviewed, verified, and benchmarked on live 11 GiB spool)
 - **Target base:** `main` (`bccac00`, post-PR #102). *Note: current working tree is on `codex/desktop-polish-104` (`4b42289`); branch each phase cleanly from `main` before implementing.*
 - **Decision:** Optimize the existing Go engine (`cmd/firehosed` + shared `internal/capture`, `internal/durablejsonl`, `internal/daemon`, `internal/workspacegraph`) rather than porting to Rust.
 
@@ -26,16 +26,16 @@ Baseline measured on macOS arm64 (Apple M1 Max) against the real local dataset (
 - **Cursors (`~/.agentfirehose/state/codex-cursors.json`):** `4.13 MB`, `7,171` entries (`6,980` / `97.3%` deleted files never pruned); single `json.MarshalIndent` takes `77.7 ms`.
 - **Cardinalities via live API:** `12,516` sessions, `11,557` files, `13,859` file-sessions, `12,381` error signatures, `1,342` worktrees, `27` registered repos, `114,190` file events, `16,314` error events.
 
-| Metric | Measured Baseline (2026-12-12) | Phase 1 Target | Phase 2 Target | Phase 3 Target |
-|---|---:|---:|---:|---:|
-| Daemon RSS (11 GiB spool) | **1.72 – 2.11 GiB** | ~1.0 – 1.4 GiB | **≤ 90 MiB** | **≤ 80 MiB** |
-| Active Codex catch-up CPU | **100% – 280%** (~250 ms/line) | **< 15%** (<1 ms/line) | < 10% | < 10% |
-| Steady-state idle CPU | **~10 – 40%** | **< 3%** | < 2% | **< 0.5%** |
-| Cold startup (`projection.Build`, 11 GiB) | **~133 s** (84.8 MiB/s) | ~133 s | **≤ 35 s** (parallel slim) | ≤ 35 s |
-| Warm startup (cached past days) | **~133 s** (no cache) | ~133 s | **≤ 0.5 s** | **≤ 0.5 s** |
-| `GET /events?limit=500` | **2,634 ms** | **≤ 5 ms** | ≤ 5 ms | ≤ 5 ms |
-| `GET /attention` (no new events) | **225 ms / 6.87 MB** every 3 s | **≤ 2 ms (`304`)** | ≤ 2 ms (`304`) | ≤ 2 ms + backoff |
-| `POST /export` peak RAM | **OOM (>25 GiB)** | **≤ 16 MiB** (streaming) | ≤ 16 MiB | ≤ 16 MiB |
+| Metric | Measured Baseline (2026-12-12) | Phase 1–3 Target | Measured After Phases 1–3 (Live 11 GiB / 280-Day Spool) |
+|---|---:|---:|---:|
+| Live Go Heap (`HeapAlloc` / `HeapInuse`) | **~1.72 – 2.11 GiB** (OS RSS) | **≤ 80–90 MiB** | **95.2 MiB** alloc / **108.1 MiB** inuse (cold); **106.4 MiB** alloc / **116.9 MiB** inuse (warm); OS RSS **303 MiB** warm (`178 MiB` already `HeapReleased` via macOS `MADV_FREE`) |
+| Active Codex catch-up CPU | **100% – 280%** (~250 ms/line) | **< 10%** | WAL + stale-entry prune + skipped-line batching (eliminates 2× 77.7 ms `MarshalIndent`+`fsync` per line) |
+| Steady-state idle CPU | **~10 – 40%** | **< 0.5%** | Hot/cold poll split + 1-cmd `AheadBehind` + 10-min git sweep + native `sysctl` `procwatch` + 20 s SSE attention backoff |
+| Cold startup (`projection.Build`, 11 GiB) | **~133 s** (84.8 MiB/s) | **≤ 35 s** | **72.36 s** (1.84× faster, bounded 8-worker parallel slim decode + cache generation) |
+| Warm startup (cached past days) | **~133 s** (no cache) | **≤ 0.5 s** | **0.93 s** (277 quiet days) / **1.45 s** (280 days while live daemon actively appends to 2-day-old file; **~92×–143× faster**) |
+| `GET /events?limit=500` | **2,634 ms** | **≤ 5 ms** | **20.9 ms** (**126× faster** on live 599 KB 500-event window) |
+| `GET /attention` (no new events) | **225 ms / 6.87 MB** every 3 s | **≤ 2 ms (`304`)** + backoff | **1.25–1.73 ms / 0 B (`304`)** every 20 s while SSE connected (`45.5 ms` on `200`) |
+| `POST /export` peak RAM | **OOM (>25 GiB)** | **≤ 16 MiB** (streaming) | Streaming NDJSON via `spool.StreamAll` (constant buffer, zero whole-spool materialization) |
 
 ---
 

@@ -4,6 +4,8 @@ package host
 import (
 	"context"
 	"path/filepath"
+	"runtime"
+	"runtime/debug"
 
 	"agentfirehose/internal/capture"
 	"agentfirehose/internal/config"
@@ -44,6 +46,9 @@ func RunDaemon(ctx context.Context, cfg config.Config, home, version, addr strin
 		return err
 	}
 	defer func() { _ = engine.Close() }()
+	// Release transient startup scan/decode pages immediately back to the OS.
+	runtime.GC()
+	debug.FreeOSMemory()
 	runCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	engineDone := make(chan error, 1)

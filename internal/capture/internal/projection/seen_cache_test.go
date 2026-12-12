@@ -415,3 +415,50 @@ func TestBuildEquivalenceSlimEdgeCases(t *testing.T) {
 		t.Fatalf("unicode-escaped apply_patch path lost: %+v", wts)
 	}
 }
+
+func TestBuildWithCacheExcludesActivelyModifiedPastDay(t *testing.T) {
+	dir := t.TempDir()
+	cacheDir := t.TempDir()
+	base := time.Date(2026, 10, 1, 8, 0, 0, 0, time.UTC)
+	for i := range 5 {
+		day := base.AddDate(0, 0, i).Format("2006-01-02")
+		line := fmt.Sprintf(`{"schema_version":1,"id":"%032x","time":"%sT08:00:00Z","source":"generic","category":"meta","summary":"d%d"}`+"\n", i+1, day, i+1)
+		writeDayFile(t, dir, day, []byte(line))
+	}
+	// Age days 1..3 (> 10m ago) while day 4 (2026-10-04) is actively being written now.
+	old := time.Now().Add(-2 * time.Hour)
+	for _, day := range []string{"2026-10-01", "2026-10-02", "2026-10-03"} {
+		_ = os.Chtimes(filepath.Join(dir, day+".ndjson"), old, old)
+	}
+
+	ix1, err := BuildWithCache(dir, cacheDir)
+	if err != nil {
+		t.Fatalf("cold BuildWithCache: %v", err)
+	}
+	_ = ix1.Close()
+
+	// Append to actively-written past day 4 (2026-10-04): snapshot must cover only
+	// days 1..3 (covered == 3) and still HIT on warm reload!
+	f, err := os.OpenFile(filepath.Join(dir, "2026-10-04.ndjson"), os.O_APPEND|os.O_WRONLY, 0o644)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = f.WriteString(`{"schema_version":1,"id":"00000000000000000000000000000099","time":"2026-10-04T09:00:00Z","source":"generic","category":"meta","summary":"late-catchup"}` + "\n")
+	f.Close()
+
+	files, _ := spool.SpoolDayFiles(dir)
+	meta, _ := statSpoolFiles(files)
+	loaded, _, _, covered, ok := tryLoadSnapshot(filepath.Join(cacheDir, "v1"), dir, meta)
+	if !ok || covered != 3 {
+		t.Fatalf("expected warm cache hit covering immutable days 1..3 (covered=3), got ok=%v covered=%d", ok, covered)
+	}
+	_ = loaded.Close()
+
+	want := referenceBuild(t, dir)
+	ix2, err := BuildWithCache(dir, cacheDir)
+	if err != nil {
+		t.Fatalf("warm BuildWithCache: %v", err)
+	}
+	defer ix2.Close()
+	assertViewsEqual(t, ix2, want)
+}

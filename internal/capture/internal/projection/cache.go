@@ -23,6 +23,8 @@ const (
 	hotClosedDayWindow   = 2
 	parallelChunkEvents  = 256
 	maxParallelScanConcr = 8
+	activeFileGuard      = 5 * time.Minute
+	agedSpoolThreshold   = 10 * time.Minute
 )
 
 type cachedFileMeta struct {
@@ -172,6 +174,20 @@ func BuildWithCache(dir, cacheDir string) (*Projection, error) {
 	closedCount := len(files)
 	if versionedCache != "" {
 		closedCount = len(files) - 1
+		// On aged real-world spools (oldest file > 10m old), stop the closed-day
+		// snapshot before any historical file modified within the last 5 minutes
+		// (e.g. late Codex rollout catch-up writing past UTC days) so warm
+		// restarts still hit the cache for all immutable older days.
+		now := buildNow()
+		if closedCount > 0 && now.Sub(time.Unix(0, meta[0].ModTimeNano)) > agedSpoolThreshold {
+			cutoff := now.Add(-activeFileGuard)
+			for i := 0; i < closedCount; i++ {
+				if time.Unix(0, meta[i].ModTimeNano).After(cutoff) {
+					closedCount = i
+					break
+				}
+			}
+		}
 	}
 	if startIdx < closedCount {
 		if err := scanFilesParallel(files[startIdx:closedCount], func() { gaps = true }, func(ev event.Event) {
@@ -184,9 +200,11 @@ func BuildWithCache(dir, cacheDir string) (*Projection, error) {
 		}
 		startIdx = closedCount
 		if versionedCache != "" && closedCount > 0 {
-			// Best-effort save of disposable closed-day cache; failure never
-			// aborts startup because the spool remains canonical.
-			_ = saveSnapshot(versionedCache, dir, meta[:closedCount], ix, gaps, reset)
+			// Re-verify none of the snapshotted files changed mid-scan before
+			// publishing the manifest; failure never aborts startup.
+			if afterMeta, statErr := statSpoolFiles(files[:closedCount]); statErr == nil && sameFileMeta(meta[:closedCount], afterMeta) {
+				_ = saveSnapshot(versionedCache, dir, meta[:closedCount], ix, gaps, reset)
+			}
 		}
 	}
 
@@ -229,6 +247,18 @@ func statSpoolFiles(paths []string) ([]cachedFileMeta, error) {
 		}
 	}
 	return out, nil
+}
+
+func sameFileMeta(a, b []cachedFileMeta) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i] != b[i] {
+			return false
+		}
+	}
+	return true
 }
 
 type scanChunk struct {
@@ -623,6 +653,11 @@ func tryLoadSnapshot(cacheDir, spoolDir string, current []cachedFileMeta) (*Proj
 	}
 
 	for _, ss := range snap.Sessions {
+		ss.Session.Source = ix.intern(ss.Session.Source)
+		ss.Session.Agent = ix.intern(ss.Session.Agent)
+		ss.Session.Repo = ix.intern(ss.Session.Repo)
+		ss.Session.CWD = ix.intern(ss.Session.CWD)
+		ss.Session.LastCategory = ix.intern(ss.Session.LastCategory)
 		e := &sessionEntry{
 			Session: ss.Session,
 			title: titleState{
@@ -641,18 +676,27 @@ func tryLoadSnapshot(cacheDir, spoolDir string, current []cachedFileMeta) (*Proj
 		ix.traces[st.Trace.ID] = &traceEntry{Trace: st.Trace, days: st.Days}
 	}
 	for _, f := range snap.Files {
+		f.Path = ix.intern(f.Path)
 		srcs := make(map[string]bool, len(f.Sources))
-		for _, src := range f.Sources {
-			srcs[src] = true
+		for i, src := range f.Sources {
+			isrc := ix.intern(src)
+			f.Sources[i] = isrc
+			srcs[isrc] = true
 		}
 		ix.files[f.Path] = &fileEntry{FileArtifact: f, sources: srcs}
 	}
 	for _, fs := range snap.FileSessions {
 		row := fs
-		key := fileSessionKey{fs.WorkspaceKind, fs.Workspace, fs.Path, fs.Source, fs.SessionID}
+		row.WorkspaceKind = ix.intern(row.WorkspaceKind)
+		row.Workspace = ix.intern(row.Workspace)
+		row.Path = ix.intern(row.Path)
+		row.Source = ix.intern(row.Source)
+		key := fileSessionKey{row.WorkspaceKind, row.Workspace, row.Path, row.Source, row.SessionID}
 		ix.fileSessions[key] = &row
 	}
 	for _, sw := range snap.Worktrees {
+		repo := ix.intern(sw.Repo)
+		wt := ix.intern(sw.Worktree)
 		w := &worktreeEntry{
 			first:      sw.First,
 			last:       sw.Last,
@@ -668,10 +712,11 @@ func tryLoadSnapshot(cacheDir, spoolDir string, current []cachedFileMeta) (*Proj
 		}
 		for _, se := range sw.Sessions {
 			copySe := se
-			w.sessions[worktreeSessionKey{se.Source, se.SessionID}] = &copySe
+			copySe.Source = ix.intern(copySe.Source)
+			w.sessions[worktreeSessionKey{copySe.Source, copySe.SessionID}] = &copySe
 		}
 		for _, p := range sw.Paths {
-			w.paths[p] = struct{}{}
+			w.paths[ix.intern(p)] = struct{}{}
 		}
 		if len(w.paths) == maxWorktreePathGuard {
 			w.pathHeap = make(pathMaxHeap, 0, len(w.paths))
@@ -680,9 +725,15 @@ func tryLoadSnapshot(cacheDir, spoolDir string, current []cachedFileMeta) (*Proj
 			}
 			heap.Init(&w.pathHeap)
 		}
-		ix.worktrees[worktreeKey{sw.Repo, sw.Worktree}] = w
+		ix.worktrees[worktreeKey{repo, wt}] = w
 	}
 	for _, se := range snap.ErrSigs {
+		se.Sig.Source = ix.intern(se.Sig.Source)
+		se.Sig.Category = ix.intern(se.Sig.Category)
+		se.Sig.Name = ix.intern(se.Sig.Name)
+		for i, p := range se.Sig.Paths {
+			se.Sig.Paths[i] = ix.intern(p)
+		}
 		members := make(map[string][]memberObs, len(se.Members))
 		for sid, ms := range se.Members {
 			dst := make([]memberObs, len(ms))
@@ -705,6 +756,14 @@ func tryLoadSnapshot(cacheDir, spoolDir string, current []cachedFileMeta) (*Proj
 	}
 	for _, si := range snap.Inbox {
 		s := si.Session
+		s.Source = ix.intern(s.Source)
+		s.Agent = ix.intern(s.Agent)
+		s.Repo = ix.intern(s.Repo)
+		s.CWD = ix.intern(s.CWD)
+		s.RepoID = ix.intern(s.RepoID)
+		s.WorktreeID = ix.intern(s.WorktreeID)
+		s.JJRepoID = ix.intern(s.JJRepoID)
+		s.JJWorkspaceID = ix.intern(s.JJWorkspaceID)
 		s.signal = si.Signal
 		s.uncertain = si.Uncertain
 		s.identity = si.Identity
@@ -717,13 +776,13 @@ func tryLoadSnapshot(cacheDir, spoolDir string, current []cachedFileMeta) (*Proj
 		ix.inbox[inboxKey{s.Source, s.ID}] = &s
 	}
 	for _, sw := range snap.Warnings {
-		ix.warnings[inboxKey{sw.Source, sw.Name}] = sw.Evidence
+		ix.warnings[inboxKey{ix.intern(sw.Source), ix.intern(sw.Name)}] = sw.Evidence
 	}
 	ix.gap = snap.Gap
 	ix.readGap = snap.ReadGap
 	ix.allDays = snap.AllDays
 	for _, id := range snap.IdentityDays {
-		ix.identityDays[id.Key] = id.Days
+		ix.identityDays[ix.intern(id.Key)] = id.Days
 	}
 	ix.activity = snap.Activity
 	ix.activityPaths = snap.ActivityPaths
