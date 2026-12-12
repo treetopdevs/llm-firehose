@@ -19,6 +19,6 @@ export function checkCompat(h: Health, clientSchemaVersion: number): Compat {
     compatible: false,
     reason:
       `daemon ${h.version} speaks event schema v${daemon}, ` +
-      `this app speaks v${clientSchemaVersion} — update the older side`,
+      `this app speaks v${clientSchemaVersion}: update the older side`,
   };
 }

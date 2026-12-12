@@ -14,7 +14,7 @@ function setup(){const store=storage();const score=vi.fn();const panel=createCou
 test("creates gaps, explicitly looks up and attaches identity only, reopens evidence and removes receipt",async()=>{
  const {panel,store,score}=setup();expect(panel.root.textContent).toContain("Missing receipt");expect(api.capturedEvent).not.toHaveBeenCalled();
  panel.offerEvent(event.id);click(panel.root,"Captured test result");expect(api.capturedEvent).not.toHaveBeenCalled();click(panel.root,"Look up event");await settle();expect(panel.root.querySelector("pre")?.textContent).toContain(event.id);
- click(panel.root,"Attach receipt");expect(panel.root.textContent).toContain("Receipt attached — not verified");expect(store.getItem()).not.toContain(event.summary!);expect(store.getItem()).toContain(event.id);
+ click(panel.root,"Attach receipt");expect(panel.root.textContent).toContain("Receipt attached: not verified");expect(store.getItem()).not.toContain(event.summary!);expect(store.getItem()).toContain(event.id);
  click(panel.root,"Open receipt");await settle();expect(panel.root.textContent).toContain("Attached to: Tests pass → Captured test result");click(panel.root,"Open Score");expect(score).toHaveBeenCalledWith(event.session_id,event.source);
  click(panel.root,"Remove receipt");click(panel.root,"Confirm removal");expect(panel.root.textContent).toContain("Missing receipt");
 });
@@ -36,7 +36,7 @@ test("editing selected text cancels pending preview and renders notes as text",a
 });
 test("opening saved identity rejects wrong scope and keeps attachment when lookup fails",async()=>{
  const {panel}=setup();panel.offerEvent(event.id);click(panel.root,"Captured test result");click(panel.root,"Look up event");await settle();click(panel.root,"Attach receipt");
- api.capturedEvent.mockResolvedValueOnce({...event,source:"wrong"});click(panel.root,"Open receipt");await settle();expect(panel.root.querySelector("pre")).toBeNull();expect(panel.root.textContent).toContain("Receipt identity mismatch");expect(panel.root.textContent).toContain("Receipt attached — not verified");
+ api.capturedEvent.mockResolvedValueOnce({...event,source:"wrong"});click(panel.root,"Open receipt");await settle();expect(panel.root.querySelector("pre")).toBeNull();expect(panel.root.textContent).toContain("Receipt identity mismatch");expect(panel.root.textContent).toContain("Receipt attached: not verified");
  api.capturedEvent.mockRejectedValueOnce(new Error("404"));click(panel.root,"Open receipt");await settle();expect(panel.root.textContent).toContain("The stored reference is retained");
 });
 test("newer lookup wins, and switching requirements cannot attach the old preview",async()=>{
@@ -44,7 +44,7 @@ test("newer lookup wins, and switching requirements cannot attach the old previe
  input(panel.root,"New requirement","Second requirement");click(panel.root,"Add requirement");expect(panel.root.querySelector("pre")).toBeNull();expect(panel.root.textContent).toContain("2 missing receipts");
 });
 test("an event without session has no Score action and remains attachable",async()=>{
- const {panel}=setup();api.capturedEvent.mockResolvedValueOnce({...event,session_id:undefined});panel.offerEvent(event.id);click(panel.root,"Captured test result");click(panel.root,"Look up event");await settle();expect([...panel.root.querySelectorAll("button")].some(b=>b.textContent==="Open Score")).toBe(false);click(panel.root,"Attach receipt");expect(panel.root.textContent).toContain("Receipt attached — not verified");
+ const {panel}=setup();api.capturedEvent.mockResolvedValueOnce({...event,session_id:undefined});panel.offerEvent(event.id);click(panel.root,"Captured test result");click(panel.root,"Look up event");await settle();expect([...panel.root.querySelectorAll("button")].some(b=>b.textContent==="Open Score")).toBe(false);click(panel.root,"Attach receipt");expect(panel.root.textContent).toContain("Receipt attached: not verified");
 });
 test("reload retries initial read failure and clears manual drafts without saving",()=>{
  const store=storage();store.getItem.mockImplementationOnce(()=>{throw Error("blocked");});const panel=createCourt(undefined,store);expect(panel.root.textContent).toContain("Notebook unavailable");
@@ -55,8 +55,8 @@ test("handoff requires deliberate target selection, names saved target, and bloc
  expect([...panel.root.querySelectorAll("button")].find(b=>b.textContent==="Look up event")!.disabled).toBe(true);click(panel.root,"Captured test result");click(panel.root,"Look up event");await settle();expect(panel.root.textContent).toContain("Attach to: Tests pass → Captured test result");
  click(panel.root,"Attach receipt");expect(JSON.parse(store.getItem()!).claims[0].requirements[0].receipt).toEqual({id:event.id,source:event.source,session_id:event.session_id});
  expect([...panel.root.querySelectorAll("button")].find(b=>b.textContent==="Look up event")!.disabled).toBe(true);
- click(panel.root,"Reload notebook");click(panel.root,"Captured test result");expect(panel.root.textContent).toContain("Receipt attached — not verified");
- click(panel.root,"Remove receipt");click(panel.root,"Cancel removal");expect(panel.root.textContent).toContain("Receipt attached — not verified");click(panel.root,"Remove receipt");click(panel.root,"Confirm removal");click(panel.root,"Reload notebook");expect(panel.root.textContent).toContain("Missing receipt");
+ click(panel.root,"Reload notebook");click(panel.root,"Captured test result");expect(panel.root.textContent).toContain("Receipt attached: not verified");
+ click(panel.root,"Remove receipt");click(panel.root,"Cancel removal");expect(panel.root.textContent).toContain("Receipt attached: not verified");click(panel.root,"Remove receipt");click(panel.root,"Confirm removal");click(panel.root,"Reload notebook");expect(panel.root.textContent).toContain("Missing receipt");
 });
 test("failed attach and unrelated drafts preserve evidence, and in-panel selection preserves drafts",async()=>{
  const {panel,store}=setup();panel.offerEvent(event.id);click(panel.root,"Captured test result");click(panel.root,"Look up event");await settle();input(panel.root,"New claim","draft new claim");expect(panel.root.querySelector("pre")).not.toBeNull();

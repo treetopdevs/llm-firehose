@@ -19,7 +19,7 @@ export function renderSequenceComparison(comparison:SequenceComparison,inspect:(
   function move(delta:number,text:string){cancel();if(name!=='run observations')clear(observations);page+=delta;draw();const target=[...body.querySelectorAll('button')].find(b=>b.textContent===text&&!b.disabled);(target??fallback).focus();}
   draw();
  }
- function openRun(run:SequenceRun,side:string,opener:HTMLElement){closeRun();const title=el('h4',{tabindex:'-1'},`Run observations — ${side}`);observations.append(title,button('Close run observations',()=>{closeRun();(opener.isConnected?opener:heading).focus();},'sequence:close'));
+ function openRun(run:SequenceRun,side:string,opener:HTMLElement){closeRun();const title=el('h4',{tabindex:'-1'},`Run observations: ${side}`);observations.append(title,button('Close run observations',()=>{closeRun();(opener.isConnected?opener:heading).focus();},'sequence:close'));
   paged(observations,run.events.length,'run observations',title,(body,start,end)=>{const list=el('ol',{start:String(start+1)});for(let i=start;i<end;i++){const event=run.events[i];list.append(el('li',{},button(`Inspect observation ${label(event.time)} · ${label(event.id)}`,()=>inspect(event),`sequence:event:${side}:${i}`)));}body.append(list);});title.focus();
  }
  function runContent(run:SequenceRun,side:string,index:number){return el('div',{},el('p',{},`${label(run.source)} · ${label(run.category)} · ${label(run.name)} · severity: ${label(run.severity)} · tool: ${label(run.tool)} · ${run.events.length} observations${run.closing?' · includes closing recurrence':''}`),button(`Browse ${side} run ${index+1}`,()=>openRun(run,side,root.querySelector<HTMLElement>(`[data-key="sequence:run:${side}:${index}"]`)!),`sequence:run:${side}:${index}`));}

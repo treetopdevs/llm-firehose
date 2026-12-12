@@ -78,7 +78,7 @@ export function createCourt(openScore: (session: string, source: string) => void
     for (const r of claim.requirements) {
       const b = button(r.text, () => { cancelPreview(); requirementID = r.id; clear(confirmation); draw(); });
       b.setAttribute("aria-pressed", String(r.id === requirementID));
-      list.append(el("li", {}, b, el("span", {}, r.receipt ? "Receipt attached — not verified" : "Missing receipt")));
+      list.append(el("li", {}, b, el("span", {}, r.receipt ? "Receipt attached: not verified" : "Missing receipt")));
     }
     body.append(list);
     const addText = field("New requirement", "", 500, `new-req:${claim.id}`);
@@ -109,7 +109,7 @@ export function createCourt(openScore: (session: string, source: string) => void
       if (event.id !== id || typeof event.source !== "string" || !event.source || event.source.length > 512 || (event.session_id !== undefined && typeof event.session_id !== "string") || (event.session_id?.length ?? 0) > 512) throw new Error("Evidence identity mismatch");
       const receipt: Receipt = {id: event.id, source: event.source, session_id: event.session_id ?? ""};
       if (saved && (receipt.source !== saved.source || receipt.session_id !== saved.session_id)) throw new Error("Receipt identity mismatch");
-      preview = receipt; clear(detail); detail.append(el("h3", {}, saved ? "Attached evidence — not verified" : "Review evidence before attaching"), el("p", {}, `${saved ? "Attached to" : "Attach to"}: ${claim!.text} → ${requirement.text}`), el("pre", {}, JSON.stringify(event, null, 2)));
+      preview = receipt; clear(detail); detail.append(el("h3", {}, saved ? "Attached evidence: not verified" : "Review evidence before attaching"), el("p", {}, `${saved ? "Attached to" : "Attach to"}: ${claim!.text} → ${requirement.text}`), el("pre", {}, JSON.stringify(event, null, 2)));
       if (!saved) detail.append(button("Attach receipt", () => {
         if (selected().requirement?.receipt || !preview || token !== version || claimID !== selectedClaim || requirementID !== selectedRequirement) return;
         const identity = {...preview}; mutation(next => { next.claims.find(c => c.id === selectedClaim)!.requirements.find(r => r.id === selectedRequirement)!.receipt = identity; });

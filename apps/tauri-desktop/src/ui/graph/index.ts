@@ -895,7 +895,7 @@ export function createWorkspaceGraph(
   function setStatus() {
     if (!snapshot) return;
     status.textContent = [
-      snapshot.stale ? "Stale snapshot — last successful scan retained" : "",
+      snapshot.stale ? "Stale snapshot: last successful scan retained" : "",
       workspace && !selectedWorkspace()
         ? "Selected worktree is no longer available."
         : "",
@@ -1293,7 +1293,7 @@ export function createWorkspaceGraph(
       if (controller.signal.aborted || historyRequest !== controller) return;
       if (kind === "timeline") {
         historyError =
-          "Durable history unavailable — live capture continues. Retry reconciliation.";
+          "Durable history unavailable: live capture continues. Retry reconciliation.";
         if (tab === "timeline") render();
       }
     } finally {
@@ -1430,7 +1430,7 @@ export function createWorkspaceGraph(
         done();
         render();
         status.textContent = snapshot
-          ? "Topology scan unavailable — last successful snapshot retained."
+          ? "Topology scan unavailable: last successful snapshot retained."
           : "Topology scan unavailable.";
       }
     } finally {
