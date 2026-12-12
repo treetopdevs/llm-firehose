@@ -15,6 +15,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"agentfirehose/internal/event"
@@ -25,6 +26,13 @@ type Writer struct {
 	Dir   string
 	now   func() time.Time
 	newID func() string
+
+	mu       sync.Mutex
+	dirReady bool
+	curDay   string
+	curPath  string
+	curFile  *os.File
+	curInfo  os.FileInfo
 }
 
 func NewWriter(dir string) *Writer {
@@ -63,19 +71,73 @@ func (w *Writer) Append(ev event.Event) (event.Event, error) {
 	if err != nil {
 		return event.Event{}, fmt.Errorf("spool: marshal: %w", err)
 	}
-	if err := os.MkdirAll(w.Dir, 0o755); err != nil {
-		return event.Event{}, fmt.Errorf("spool: mkdir: %w", err)
+	day := ev.Time.UTC().Format("2006-01-02")
+	line := append(data, '\n')
+
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.curFile != nil && w.curDay == day {
+		fi, statErr := os.Stat(w.curPath)
+		if statErr != nil || w.curInfo == nil || !os.SameFile(fi, w.curInfo) {
+			_ = w.curFile.Close()
+			w.curFile = nil
+			w.curInfo = nil
+			if statErr != nil {
+				w.dirReady = false
+			}
+		}
 	}
-	f, err := os.OpenFile(fileFor(w.Dir, ev.Time), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
-	if err != nil {
-		return event.Event{}, fmt.Errorf("spool: open: %w", err)
+	if w.curFile == nil || w.curDay != day {
+		if w.curFile != nil {
+			_ = w.curFile.Close()
+			w.curFile = nil
+			w.curInfo = nil
+		}
+		if !w.dirReady {
+			if err := os.MkdirAll(w.Dir, 0o755); err != nil {
+				return event.Event{}, fmt.Errorf("spool: mkdir: %w", err)
+			}
+			w.dirReady = true
+		}
+		path := filepath.Join(w.Dir, day+".ndjson")
+		f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
+		if err != nil {
+			// Directory may have been removed; retry after MkdirAll once.
+			if mkErr := os.MkdirAll(w.Dir, 0o755); mkErr != nil {
+				return event.Event{}, fmt.Errorf("spool: mkdir: %w", mkErr)
+			}
+			f, err = os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
+			if err != nil {
+				return event.Event{}, fmt.Errorf("spool: open: %w", err)
+			}
+		}
+		fi, _ := f.Stat()
+		w.curFile = f
+		w.curDay = day
+		w.curPath = path
+		w.curInfo = fi
 	}
-	defer f.Close()
-	_, err = f.Write(append(data, '\n'))
-	if err != nil {
+	if _, err := w.curFile.Write(line); err != nil {
+		_ = w.curFile.Close()
+		w.curFile = nil
+		w.curInfo = nil
 		return event.Event{}, err
 	}
 	return ev, nil
+}
+
+// Close releases any cached open spool file descriptor. Subsequent Append calls
+// reopen the active daily file lazily.
+func (w *Writer) Close() error {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.curFile == nil {
+		return nil
+	}
+	err := w.curFile.Close()
+	w.curFile = nil
+	w.curInfo = nil
+	return err
 }
 
 // spoolFiles returns the .ndjson files in dir, oldest first.
@@ -98,15 +160,21 @@ func spoolFiles(dir string) ([]string, error) {
 }
 
 // ReadLastN returns up to n most recent events across spool files, oldest first.
+// It scans from the end of the newest files backwards in bounded chunks so small
+// queries do not read or decode entire multi-hundred-MB daily files.
 func ReadLastN(dir string, n int) ([]event.Event, error) {
+	if n <= 0 {
+		return nil, nil
+	}
 	files, err := spoolFiles(dir)
 	if err != nil {
 		return nil, err
 	}
 	var all []event.Event
-	// Read newest files first until we have enough lines.
+	// Read newest files first, taking at most the remaining needed events per file.
 	for i := len(files) - 1; i >= 0 && len(all) < n; i-- {
-		evs, err := readFile(files[i])
+		need := n - len(all)
+		evs, err := readLastNFile(files[i], need)
 		if err != nil {
 			return nil, err
 		}
@@ -116,6 +184,201 @@ func ReadLastN(dir string, n int) ([]event.Event, error) {
 		all = all[len(all)-n:]
 	}
 	return all, nil
+}
+
+const reverseReadChunkBytes = 64 << 10
+
+// readLastNFile returns up to need most recent parseable events from path,
+// oldest first, by scanning backwards from EOF in 64 KiB chunks.
+func readLastNFile(path string, need int) ([]event.Event, error) {
+	if need <= 0 {
+		return nil, nil
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	fi, err := f.Stat()
+	if err != nil {
+		return nil, err
+	}
+	offset := fi.Size()
+	if offset == 0 {
+		return nil, nil
+	}
+
+	capHint := need
+	if capHint > 1024 {
+		capHint = 1024
+	}
+	rev := make([]event.Event, 0, capHint)
+	var chunks [][]byte // suffix pieces of the line spanning the chunk boundary, newest first
+	carryLen := 0       // byte count of the spanning line, including its trailing '\n' when present
+	oversized := false
+
+	decodeAndKeep := func(line []byte) {
+		line = bytes.TrimSuffix(line, []byte{'\r'})
+		if len(line) == 0 {
+			return
+		}
+		var ev event.Event
+		if json.Unmarshal(line, &ev) != nil {
+			return
+		}
+		rev = append(rev, ev)
+	}
+
+	flushCarry := func(prefix []byte) {
+		totalLen := carryLen + len(prefix)
+		if oversized || totalLen > maxRecordBytes {
+			chunks = chunks[:0]
+			carryLen = 0
+			oversized = false
+			return
+		}
+		if len(chunks) == 0 {
+			if len(prefix) > 0 {
+				decodeAndKeep(prefix)
+			}
+			carryLen = 0
+			return
+		}
+		fullLen := len(prefix)
+		for _, c := range chunks {
+			fullLen += len(c)
+		}
+		joined := make([]byte, 0, fullLen)
+		joined = append(joined, prefix...)
+		for i := len(chunks) - 1; i >= 0; i-- {
+			joined = append(joined, chunks[i]...)
+		}
+		decodeAndKeep(joined)
+		chunks = chunks[:0]
+		carryLen = 0
+		oversized = false
+	}
+
+	buf := make([]byte, reverseReadChunkBytes)
+	for offset > 0 && len(rev) < need {
+		readSize := int64(len(buf))
+		if offset < readSize {
+			readSize = offset
+		}
+		offset -= readSize
+		chunk := buf[:readSize]
+		n, err := f.ReadAt(chunk, offset)
+		if err != nil && !errors.Is(err, io.EOF) {
+			return nil, err
+		}
+		chunk = chunk[:n]
+		if len(chunk) == 0 {
+			continue
+		}
+
+		lastNL := bytes.LastIndexByte(chunk, '\n')
+		if lastNL < 0 {
+			if !oversized {
+				carryLen += len(chunk)
+				if carryLen > maxRecordBytes {
+					oversized = true
+					chunks = chunks[:0]
+				} else {
+					chunks = append(chunks, bytes.Clone(chunk))
+				}
+			}
+			continue
+		}
+
+		// Bytes after lastNL complete the line accumulating in chunks.
+		flushCarry(chunk[lastNL+1:])
+		if len(rev) >= need {
+			break
+		}
+
+		// Walk remaining complete lines inside chunk[:lastNL], newest first.
+		end := lastNL
+		for end > 0 && len(rev) < need {
+			prevNL := bytes.LastIndexByte(chunk[:end], '\n')
+			if prevNL < 0 {
+				carryLen = end + 1 // +1 for the '\n' at chunk[end]
+				if carryLen > maxRecordBytes {
+					oversized = true
+					chunks = chunks[:0]
+				} else {
+					oversized = false
+					chunks = append(chunks[:0], bytes.Clone(chunk[:end]))
+				}
+				break
+			}
+			if end-prevNL <= maxRecordBytes {
+				decodeAndKeep(chunk[prevNL+1 : end])
+			}
+			end = prevNL
+		}
+		if end == 0 && len(rev) < need {
+			// chunk[0] == '\n' terminates the line ending in the previous chunk.
+			carryLen = 1
+			oversized = false
+			chunks = chunks[:0]
+		}
+	}
+
+	if offset == 0 && len(rev) < need && (len(chunks) > 0 || carryLen > 0) {
+		flushCarry(nil)
+	}
+
+	for i, j := 0, len(rev)-1; i < j; i, j = i+1, j-1 {
+		rev[i], rev[j] = rev[j], rev[i]
+	}
+	return rev, nil
+}
+
+// StreamAll streams every parseable physical spool record oldest first without
+// holding the spool in memory. Matches ordinary reader/export semantics: retains
+// stable-ID duplicates and skips oversized or unparseable lines.
+func StreamAll(dir string, yield func(event.Event) error) error {
+	files, err := spoolFiles(dir)
+	if err != nil {
+		return err
+	}
+	var scratch []byte
+	for _, path := range files {
+		scratch, err = streamFileAll(path, scratch, yield)
+		if err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func streamFileAll(path string, scratch []byte, yield func(event.Event) error) ([]byte, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return scratch, err
+	}
+	defer f.Close()
+	reader := bufio.NewReaderSize(f, 1<<20)
+	for {
+		var line []byte
+		line, _, scratch, err = readLineInto(reader, true, scratch)
+		if errors.Is(err, io.EOF) {
+			return scratch, nil
+		}
+		if errors.Is(err, errOversizedRecord) {
+			continue
+		}
+		if err != nil {
+			return scratch, err
+		}
+		var ev event.Event
+		if json.Unmarshal(line, &ev) != nil {
+			continue
+		}
+		if err := yield(ev); err != nil {
+			return scratch, err
+		}
+	}
 }
 
 // ReadLastDistinctN returns up to n recent logical events, oldest first. It

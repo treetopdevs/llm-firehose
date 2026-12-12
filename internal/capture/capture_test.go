@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"agentfirehose/internal/capture"
+	"agentfirehose/internal/capturemeta"
 	"agentfirehose/internal/event"
 	"agentfirehose/internal/privacy"
 )
@@ -677,5 +678,70 @@ func TestOneFailingSourceDoesNotStopOtherCapturePaths(t *testing.T) {
 	cancel()
 	if err := <-done; err != nil {
 		t.Fatalf("Run: %v", err)
+	}
+}
+
+func TestAdmissionSuppressesDuplicateDailyUnknownEvents(t *testing.T) {
+	dir := t.TempDir()
+	engine, err := capture.New(capture.Options{SpoolDir: dir, Policy: privacy.ModeMinimal})
+	if err != nil {
+		t.Fatal(err)
+	}
+	day1 := time.Date(2026, 12, 12, 10, 0, 0, 0, time.UTC)
+	day2 := time.Date(2026, 12, 13, 10, 0, 0, 0, time.UTC)
+
+	u1 := capturemeta.UnknownEvent("claude-code", "otel-http", "assistant_response", "2.1.218", "unmapped", day1)
+	u1.CWD = "/secret/path"
+	u1.Raw = "raw-secret"
+	u2 := capturemeta.UnknownEvent("claude-code", "otel-http", "assistant_response", "2.1.218", "unmapped", day1.Add(time.Minute))
+	u2.CWD = "/secret/path"
+	u2.Raw = "raw-secret"
+	u2.CaptureTime = nil
+	u2.SchemaVersion = 0
+	u3 := capturemeta.UnknownEvent("claude-code", "otel-http", "assistant_response", "2.1.218", "unmapped", day2)
+
+	// Non-synthetic custom ID with Name == "adapter.unknown_event" must NOT be suppressed.
+	custom := event.Event{
+		ID:       "custom-non-unknown-prefix",
+		Time:     day1,
+		Source:   "generic",
+		Category: event.CategoryMeta,
+		Name:     "adapter.unknown_event",
+		Summary:  "user-ingested",
+	}
+
+	if _, err := engine.Admit(context.Background(), u1); err != nil {
+		t.Fatal(err)
+	}
+	suppressed, err := engine.Admit(context.Background(), u2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if suppressed.SchemaVersion != event.CurrentSchemaVersion || suppressed.CaptureTime == nil {
+		t.Fatalf("suppressed event incomplete: schema=%d capture_time=%v", suppressed.SchemaVersion, suppressed.CaptureTime)
+	}
+	if suppressed.Raw != "" || suppressed.CWD == "/secret/path" {
+		t.Fatalf("suppressed event was not redacted in minimal mode: cwd=%q raw=%q", suppressed.CWD, suppressed.Raw)
+	}
+	if _, _, ok := func() (any, any, bool) {
+		v, ok := suppressed.Payload["native_event_name"].(map[string]any)
+		return v, nil, ok
+	}(); !ok {
+		t.Fatalf("suppressed payload not digested in minimal mode: %+v", suppressed.Payload)
+	}
+	for _, ev := range []event.Event{u2, u3, custom, custom} {
+		if _, err := engine.Admit(context.Background(), ev); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// Physical export must contain 1 day1 unknown + 1 day2 unknown + 2 custom = 4 records.
+	var exported bytes.Buffer
+	count, err := engine.Export(&exported)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if count != 4 {
+		t.Fatalf("Export count = %d, want 4 (1/day for unknown-* + 2 physical custom records)", count)
 	}
 }

@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test, vi } from "vitest";
-import { ApiError, DAEMON_URL, capturedEvent, sessionEvents, errorSignatureSessions, sessions, worktrees, worktree } from "./api";
+import { ApiError, DAEMON_URL, attention, capturedEvent, clearResponseCache, sessionEvents, errorSignatureSessions, sessions, worktrees, worktree } from "./api";
 import type { WorktreeDetail, WorktreeLifetimeView, WorktreeState } from "./api";
 
 function stubFetch() {
@@ -8,7 +8,10 @@ function stubFetch() {
   return f;
 }
 
-afterEach(() => vi.unstubAllGlobals());
+afterEach(() => {
+  clearResponseCache();
+  vi.unstubAllGlobals();
+});
 
 describe("session timeline requests", () => {
   test("sessionEvents builds the plain path and the timeline view path", async () => {
@@ -115,4 +118,45 @@ test("sessions forwards an AbortSignal and still works with no argument", async 
   expect((f.mock.calls[0] as unknown as [string, RequestInit])[1].signal).toBe(ctl.signal);
   await sessions();
   expect(f.mock.calls[1][0]).toBe(`${DAEMON_URL}/sessions`);
+});
+
+describe("ETag conditional snapshot caching", () => {
+  test("sends If-None-Match and reuses parsed body on 304, updates on new ETag", async () => {
+    const snap1 = { sessions: [{ id: "s1" }], warnings: [], gaps: [] };
+    const snap2 = { sessions: [{ id: "s1" }, { id: "s2" }], warnings: [], gaps: [] };
+    const f = vi.fn()
+      .mockResolvedValueOnce(new Response(JSON.stringify(snap1), { status: 200, headers: { ETag: 'W/"b1-g1"' } }))
+      .mockResolvedValueOnce(new Response(null, { status: 304, headers: { ETag: 'W/"b1-g1"' } }))
+      .mockResolvedValueOnce(new Response(JSON.stringify(snap2), { status: 200, headers: { ETag: 'W/"b1-g2"' } }));
+    vi.stubGlobal("fetch", f);
+
+    const r1 = await attention();
+    expect(r1).toEqual(snap1);
+    expect((f.mock.calls[0][1] as RequestInit).headers).toBeUndefined();
+
+    const r2 = await attention();
+    expect(r2).toBe(r1);
+    expect((f.mock.calls[1][1] as RequestInit).headers).toEqual({ "If-None-Match": 'W/"b1-g1"' });
+
+    const r3 = await attention();
+    expect(r3).toEqual(snap2);
+    expect((f.mock.calls[2][1] as RequestInit).headers).toEqual({ "If-None-Match": 'W/"b1-g1"' });
+  });
+
+  test("in-flight response started before clearResponseCache does not repopulate cache", async () => {
+    let resolveFirst!: (resp: Response) => void;
+    const f = vi.fn()
+      .mockReturnValueOnce(new Promise<Response>((r) => { resolveFirst = r; }))
+      .mockResolvedValueOnce(new Response(JSON.stringify({ sessions: [{ id: "fresh" }], warnings: [], gaps: [] }), { status: 200 }));
+    vi.stubGlobal("fetch", f);
+
+    const p1 = attention();
+    clearResponseCache();
+    resolveFirst(new Response(JSON.stringify({ sessions: [{ id: "stale" }], warnings: [], gaps: [] }), { status: 200, headers: { ETag: 'W/"stale"' } }));
+    await p1;
+
+    const r2 = await attention();
+    expect(r2.sessions).toEqual([{ id: "fresh" }]);
+    expect((f.mock.calls[1][1] as RequestInit).headers).toBeUndefined();
+  });
 });

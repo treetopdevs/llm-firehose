@@ -676,3 +676,174 @@ func TestTailerQuarantinesOversizedRecord(t *testing.T) {
 	default:
 	}
 }
+
+func TestReadLastNReverseChunkEdgeCases(t *testing.T) {
+	dir := t.TempDir()
+	day1 := filepath.Join(dir, "2026-07-01.ndjson")
+	day2 := filepath.Join(dir, "2026-07-02.ndjson")
+
+	marshal := func(ev event.Event) []byte {
+		b, err := json.Marshal(ev)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return b
+	}
+
+	var d1 []byte
+	base1 := time.Date(2026, 7, 1, 10, 0, 0, 0, time.UTC)
+	for i := range 20 {
+		d1 = append(d1, marshal(mkEvent(i, base1.Add(time.Duration(i)*time.Second)))...)
+		d1 = append(d1, '\n')
+	}
+	if err := os.WriteFile(day1, d1, 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	var d2 []byte
+	base2 := time.Date(2026, 7, 2, 10, 0, 0, 0, time.UTC)
+	// Write enough lines to cross multiple 64 KiB reverse chunks, plus corrupt,
+	// CRLF, multi-chunk valid record (>100 KiB), oversized (>8 MiB), and
+	// legacy no-trailing-newline final record.
+	for i := 20; i < 600; i++ {
+		ev := mkEvent(i, base2.Add(time.Duration(i)*time.Second))
+		ev.Summary = fmt.Sprintf("event-%d-%s", i, strings.Repeat("z", 200))
+		if i == 550 {
+			ev.Payload = map[string]any{"blob": strings.Repeat("b", 140*1024)}
+		}
+		d2 = append(d2, marshal(ev)...)
+		if i%7 == 0 {
+			d2 = append(d2, '\r', '\n')
+		} else {
+			d2 = append(d2, '\n')
+		}
+		if i == 560 {
+			d2 = append(d2, []byte("{corrupt-line\n")...)
+		}
+		if i == 570 {
+			d2 = append(d2, []byte(strings.Repeat("x", maxRecordBytes+2048)+"\n")...)
+		}
+	}
+	// Legacy final record with no trailing newline.
+	lastEv := mkEvent(600, base2.Add(600*time.Second))
+	d2 = append(d2, marshal(lastEv)...)
+	if err := os.WriteFile(day2, d2, 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// Reference forward read across both files.
+	want1, err := readFile(day1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want2, err := readFile(day2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantAll := append(want1, want2...)
+
+	for _, n := range []int{1, 2, 5, 40, 100, 585, 650, 10000} {
+		got, err := ReadLastN(dir, n)
+		if err != nil {
+			t.Fatalf("ReadLastN(%d): %v", n, err)
+		}
+		want := wantAll
+		if len(want) > n {
+			want = want[len(want)-n:]
+		}
+		if !reflect.DeepEqual(got, want) {
+			t.Fatalf("ReadLastN(%d): got %d events, want %d (first got=%v want=%v, last got=%v want=%v)",
+				n, len(got), len(want),
+				firstID(got), firstID(want), lastID(got), lastID(want))
+		}
+	}
+}
+
+func firstID(evs []event.Event) string {
+	if len(evs) == 0 {
+		return ""
+	}
+	return evs[0].ID
+}
+
+func lastID(evs []event.Event) string {
+	if len(evs) == 0 {
+		return ""
+	}
+	return evs[len(evs)-1].ID
+}
+
+func TestStreamAllMatchesReadFileAndStopsOnError(t *testing.T) {
+	dir := t.TempDir()
+	w := NewWriter(dir)
+	defer w.Close()
+	t1 := time.Date(2026, 7, 1, 10, 0, 0, 0, time.UTC)
+	t2 := time.Date(2026, 7, 2, 10, 0, 0, 0, time.UTC)
+	for i := range 3 {
+		ev := mkEvent(i, t1.Add(time.Duration(i)*time.Second))
+		if _, err := w.Append(ev); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Duplicate ID on day 2 must be preserved by StreamAll (physical export contract).
+	dup := mkEvent(0, t2)
+	if _, err := w.Append(dup); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := w.Append(mkEvent(4, t2.Add(time.Second))); err != nil {
+		t.Fatal(err)
+	}
+
+	var streamed []event.Event
+	if err := StreamAll(dir, func(ev event.Event) error {
+		streamed = append(streamed, ev)
+		return nil
+	}); err != nil {
+		t.Fatalf("StreamAll: %v", err)
+	}
+	if len(streamed) != 5 {
+		t.Fatalf("StreamAll got %d events, want 5 (including physical duplicate)", len(streamed))
+	}
+
+	stopErr := fmt.Errorf("stop early")
+	count := 0
+	err := StreamAll(dir, func(ev event.Event) error {
+		count++
+		if count == 2 {
+			return stopErr
+		}
+		return nil
+	})
+	if err != stopErr || count != 2 {
+		t.Fatalf("StreamAll early stop: err=%v count=%d, want stopErr and 2", err, count)
+	}
+}
+
+func TestWriterCachedFDRotatesAndRecoversFromRemovedFile(t *testing.T) {
+	dir := t.TempDir()
+	w := NewWriter(dir)
+	defer w.Close()
+
+	d1 := time.Date(2026, 7, 1, 23, 59, 59, 0, time.UTC)
+	d2 := time.Date(2026, 7, 2, 0, 0, 1, 0, time.UTC)
+	if _, err := w.Append(mkEvent(1, d1)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := w.Append(mkEvent(2, d2)); err != nil {
+		t.Fatal(err)
+	}
+	// Externally remove day 2 file; next append must recreate and persist visibly.
+	if err := os.Remove(filepath.Join(dir, "2026-07-02.ndjson")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := w.Append(mkEvent(3, d2.Add(time.Second))); err != nil {
+		t.Fatal(err)
+	}
+	evs, err := ReadLastN(dir, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(evs) != 2 || evs[0].ID != "ev-1" || evs[1].ID != "ev-3" {
+		t.Fatalf("got %+v, want [ev-1, ev-3]", evs)
+	}
+}

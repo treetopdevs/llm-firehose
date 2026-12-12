@@ -379,13 +379,15 @@ func (s *Server) worktreeRows() []worktreeRow {
 }
 
 func (s *Server) handleWorktrees(w http.ResponseWriter, r *http.Request) {
-	rows := s.worktreeRows()
-	views := make([]worktreeView, 0, len(rows))
-	for _, row := range rows {
-		views = append(views, row.view)
-	}
 	w.Header().Set("Cache-Control", "no-store")
-	writeJSON(w, views)
+	s.serveCachedJSON(w, r, "worktrees", s.worktreesETag(), func() any {
+		rows := s.worktreeRows()
+		views := make([]worktreeView, 0, len(rows))
+		for _, row := range rows {
+			views = append(views, row.view)
+		}
+		return views
+	})
 }
 
 func (s *Server) handleWorktreeByID(w http.ResponseWriter, r *http.Request) {

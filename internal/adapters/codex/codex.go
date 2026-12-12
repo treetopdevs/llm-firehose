@@ -94,10 +94,17 @@ type ParserCallState struct {
 // FileParser converts one rollout file's lines into events, carrying session,
 // call, and adapter-drift context across lines.
 type FileParser struct {
-	sessionID string
-	cwd       string
-	calls     map[string]callContext
-	warned    map[string]bool
+	sessionID  string
+	cwd        string
+	calls      map[string]callContext
+	warned     map[string]bool
+	skipEnrich bool
+}
+
+// SetSkipEnrich disables redundant per-line workspace enrichment when the caller
+// (such as Capture Engine Admission) enriches events itself.
+func (p *FileParser) SetSkipEnrich(skip bool) {
+	p.skipEnrich = skip
 }
 
 func NewFileParser() *FileParser {
@@ -205,6 +212,9 @@ func (p *FileParser) base(rl rolloutLine, cat event.Category, name string) *even
 		sourceTime := rl.Timestamp
 		ev.Time = sourceTime
 		ev.SourceTime = &sourceTime
+	}
+	if p.skipEnrich {
+		return &ev
 	}
 	enriched := workspace.Enrich(ev)
 	return &enriched

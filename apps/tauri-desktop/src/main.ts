@@ -3,7 +3,7 @@
 // overlay. The daemon (bundled as the firehosed sidecar) is the only data
 // source — this UI never touches spool files.
 
-import { CLIENT_SCHEMA_VERSION, getConfig, health, recent, sessions, stream } from "./api";
+import { CLIENT_SCHEMA_VERSION, clearResponseCache, getConfig, health, recent, sessions, stream } from "./api";
 import type { FirehoseEvent } from "./api";
 import { checkCompat } from "./compat";
 import { createConnector } from "./connect";
@@ -932,6 +932,7 @@ const connector = createConnector({
   clientSchemaVersion: CLIENT_SCHEMA_VERSION,
   onEvent,
   setStatus: ({ kind, text, compatReason }) => {
+    if (kind !== "ok") clearResponseCache();
     if (kind === "ok" && !roots.loaded()) void roots.refresh();
     attentionPanel.setConnected(kind === "ok");
     projectPanel.setConnected(kind === "ok");
@@ -945,6 +946,7 @@ const connector = createConnector({
     sidebar.setStatus(kind, text);
   },
   onStreamOpen: () => {
+    clearResponseCache();
     void roots.refresh();
     if (active === "project") void projectPanel.refresh();
     if (active === "fleet") void fleetPanel.refresh();

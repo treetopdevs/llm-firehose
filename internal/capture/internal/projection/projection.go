@@ -9,6 +9,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"agentfirehose/internal/capture/internal/spool"
@@ -58,6 +59,7 @@ type FileArtifact struct {
 // Projection is a thread-safe disposable view over Captured Events.
 type Projection struct {
 	mu           sync.RWMutex
+	gen          atomic.Uint64
 	sessions     map[string]*sessionEntry
 	traces       map[string]*traceEntry
 	files        map[string]*fileEntry
@@ -380,7 +382,14 @@ func (ix *Projection) ApplyResult(ev event.Event) ([]*event.Event, bool) {
 
 	ix.foldWorktree(ev)
 	ix.foldErrorSignature(ev)
+	ix.gen.Add(1)
 	return transitions, true
+}
+
+// Generation returns a monotonic counter incremented whenever the Projection
+// mutates (new event applied or idle transition recorded).
+func (ix *Projection) Generation() uint64 {
+	return ix.gen.Load()
 }
 
 // AdvanceIdle moves quiet working sessions to idle and returns one synthetic
@@ -413,6 +422,9 @@ func (ix *Projection) AdvanceIdle(now time.Time) []*event.Event {
 		// honest "when this state began") still travels in the payload for
 		// viewers that need it (see newStateTransition).
 		out = append(out, newStateTransition(id, prev.State, next, now))
+	}
+	if len(out) > 0 {
+		ix.gen.Add(1)
 	}
 	return out
 }

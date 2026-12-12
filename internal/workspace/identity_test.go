@@ -337,3 +337,42 @@ func TestTrimPathSuffix(t *testing.T) {
 		}
 	}
 }
+
+func TestCacheEnrichWithRootMemoizesAndExpires(t *testing.T) {
+	real, link := symlinkedRepo(t)
+	now := time.Date(2026, 12, 12, 10, 0, 0, 0, time.UTC)
+	c := NewCacheWithClock(16, 5*time.Second, func() time.Time { return now })
+
+	ev1, root1 := c.EnrichWithRoot(event.Event{CWD: link})
+	if ev1.WorktreeID != real || ev1.RootAlias != link || root1 != real {
+		t.Fatalf("initial cached enrich = (%+v, %q), want worktree=%q alias=%q", ev1, root1, real, link)
+	}
+
+	// Remove .git: within TTL, cached positive identity still returns without re-walking.
+	if err := os.RemoveAll(filepath.Join(real, ".git")); err != nil {
+		t.Fatal(err)
+	}
+	ev2, root2 := c.EnrichWithRoot(event.Event{CWD: link})
+	if ev2.WorktreeID != real || root2 != real {
+		t.Fatalf("within TTL expected cached identity, got (%+v, %q)", ev2, root2)
+	}
+
+	// Advance past TTL: cache expires and re-observes the missing .git.
+	now = now.Add(6 * time.Second)
+	ev3, root3 := c.EnrichWithRoot(event.Event{CWD: link})
+	if ev3.WorktreeID != "" || root3 != "" {
+		t.Fatalf("after TTL expected fresh observation with empty identity, got (%+v, %q)", ev3, root3)
+	}
+
+	// On an unobservable CWD, caller-supplied historical RepoID/WorktreeID stay
+	// intact on cache hits while caller-supplied RootAlias is stripped.
+	unobs := filepath.Join(t.TempDir(), "no-repo")
+	ev4, _ := c.EnrichWithRoot(event.Event{CWD: unobs, RepoID: "hist-r", WorktreeID: "hist-w", RootAlias: "/spoof"})
+	if ev4.RepoID != "hist-r" || ev4.WorktreeID != "hist-w" || ev4.RootAlias != "" {
+		t.Fatalf("unobservable first hit: %+v", ev4)
+	}
+	ev5, _ := c.EnrichWithRoot(event.Event{CWD: unobs, RepoID: "hist-r2", WorktreeID: "hist-w2", RootAlias: "/spoof2"})
+	if ev5.RepoID != "hist-r2" || ev5.WorktreeID != "hist-w2" || ev5.RootAlias != "" {
+		t.Fatalf("unobservable cached hit: %+v", ev5)
+	}
+}

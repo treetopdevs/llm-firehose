@@ -92,6 +92,7 @@ type worktreeStates struct {
 
 	mu     sync.RWMutex
 	latest *worktreeObservation
+	gen    atomic.Uint64
 }
 
 func (w *worktreeStates) observation() *worktreeObservation {
@@ -401,6 +402,7 @@ func (s *Server) observeWorktrees(ctx context.Context) {
 	w.mu.Lock()
 	w.latest = obs
 	w.mu.Unlock()
+	w.gen.Add(1)
 }
 
 // cachedWorktreeCompare returns ahead/behind of head against target, running

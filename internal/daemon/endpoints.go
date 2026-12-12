@@ -24,13 +24,22 @@ type (
 )
 
 func (s *Server) handleSessions(w http.ResponseWriter, r *http.Request) {
-	writeJSON(w, s.engine.Sessions())
+	s.serveCachedJSON(w, r, "sessions", s.projectionETag(), func() any {
+		return s.engine.Sessions()
+	})
 }
 
 // handleErrors serves derived Error Signature summaries, optionally limited to
 // signatures that include one session (counts stay global).
 func (s *Server) handleErrors(w http.ResponseWriter, r *http.Request) {
-	writeJSON(w, s.engine.ErrorSignatures(r.URL.Query().Get("session")))
+	session := r.URL.Query().Get("session")
+	cacheKey := ""
+	if session == "" {
+		cacheKey = "errors"
+	}
+	s.serveCachedJSON(w, r, cacheKey, s.projectionETag(), func() any {
+		return s.engine.ErrorSignatures(session)
+	})
 }
 
 func (s *Server) handleSessionByID(w http.ResponseWriter, r *http.Request) {
@@ -83,7 +92,9 @@ func (s *Server) handleTraceByID(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleArtifactFiles(w http.ResponseWriter, r *http.Request) {
-	writeJSON(w, s.engine.Files())
+	s.serveCachedJSON(w, r, "artifacts/files", s.projectionETag(), func() any {
+		return s.engine.Files()
+	})
 }
 
 func (s *Server) handleDoctor(w http.ResponseWriter, r *http.Request) {
@@ -168,7 +179,9 @@ func (s *Server) handleExport(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleAttention(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
-	writeJSON(w, s.engine.Attention())
+	s.serveCachedJSON(w, r, "attention", s.projectionETag(), func() any {
+		return s.engine.Attention()
+	})
 }
 
 func (s *Server) handleEventByID(w http.ResponseWriter, r *http.Request) {
@@ -235,5 +248,7 @@ func (s *Server) handleErrorSessions(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleFileSessions(w http.ResponseWriter, r *http.Request) {
-	writeJSON(w, s.engine.FileSessions())
+	s.serveCachedJSON(w, r, "artifacts/file-sessions", s.projectionETag(), func() any {
+		return s.engine.FileSessions()
+	})
 }

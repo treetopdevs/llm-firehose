@@ -40,8 +40,10 @@ type Server struct {
 	cfg             config.Config
 	home            string
 	version         string
+	bootID          string
 	engine          *capture.Engine
 	forwarder       *otelForwarder
+	snapshotCache   responseCache
 	setPolicy       func(privacy.Mode)
 	shutdown        chan struct{}
 	shutdownOnce    sync.Once
@@ -57,6 +59,7 @@ func New(engine *capture.Engine, cfg config.Config, home, version string) *Serve
 		cfg:       cfg,
 		home:      home,
 		version:   version,
+		bootID:    event.NewID()[:8],
 		engine:    engine,
 		setPolicy: engine.SetPolicy,
 		shutdown:  make(chan struct{}),
@@ -94,10 +97,11 @@ func cors(next http.Handler) http.Handler {
 		}
 		if origin != "" {
 			w.Header().Set("Access-Control-Allow-Origin", origin)
+			w.Header().Set("Access-Control-Expose-Headers", "ETag")
 			w.Header().Set("Vary", "Origin")
 			if r.Method == http.MethodOptions {
 				w.Header().Set("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
-				w.Header().Set("Access-Control-Allow-Headers", "Content-Type")
+				w.Header().Set("Access-Control-Allow-Headers", "Content-Type, If-None-Match")
 				w.Header().Set("Access-Control-Max-Age", "600")
 				w.WriteHeader(http.StatusNoContent)
 				return

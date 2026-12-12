@@ -9,10 +9,114 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
+	"time"
 	"unicode/utf8"
 
 	"agentfirehose/internal/event"
 )
+
+type cachedIdentity struct {
+	repoID        string
+	worktreeID    string
+	jjRepoID      string
+	jjWorkspaceID string
+	rootAlias     string
+	observedRoot  string
+	expiresAt     time.Time
+}
+
+// Cache memoizes EnrichWithRoot filesystem observations by CWD for a bounded
+// TTL, avoiding repeated EvalSymlinks and parent-directory walks during bursts.
+type Cache struct {
+	mu      sync.Mutex
+	entries map[string]cachedIdentity
+	maxSize int
+	ttl     time.Duration
+	now     func() time.Time
+}
+
+// NewCache constructs a bounded TTL cache for workspace identity enrichment.
+func NewCache(maxSize int, ttl time.Duration) *Cache {
+	return NewCacheWithClock(maxSize, ttl, time.Now)
+}
+
+// NewCacheWithClock constructs a bounded TTL cache with an injectable clock.
+func NewCacheWithClock(maxSize int, ttl time.Duration, now func() time.Time) *Cache {
+	if maxSize <= 0 {
+		maxSize = 256
+	}
+	if ttl <= 0 {
+		ttl = 5 * time.Second
+	}
+	if now == nil {
+		now = time.Now
+	}
+	return &Cache{
+		entries: make(map[string]cachedIdentity, min(maxSize, 64)),
+		maxSize: maxSize,
+		ttl:     ttl,
+		now:     now,
+	}
+}
+
+// EnrichWithRoot mirrors package-level EnrichWithRoot while memoizing local
+// filesystem observations per CWD for the cache TTL.
+func (c *Cache) EnrichWithRoot(ev event.Event) (event.Event, string) {
+	if c == nil || ev.CWD == "" {
+		return EnrichWithRoot(ev)
+	}
+	now := c.now()
+	c.mu.Lock()
+	entry, ok := c.entries[ev.CWD]
+	if ok && now.Before(entry.expiresAt) {
+		c.mu.Unlock()
+		return applyObservedIdentity(ev, entry), entry.observedRoot
+	}
+	c.mu.Unlock()
+
+	return c.observeAndStore(ev, now)
+}
+
+func (c *Cache) observeAndStore(ev event.Event, now time.Time) (event.Event, string) {
+	probe, root := EnrichWithRoot(event.Event{CWD: ev.CWD})
+	entry := cachedIdentity{
+		repoID:        probe.RepoID,
+		worktreeID:    probe.WorktreeID,
+		jjRepoID:      probe.JJRepoID,
+		jjWorkspaceID: probe.JJWorkspaceID,
+		rootAlias:     probe.RootAlias,
+		observedRoot:  root,
+		expiresAt:     now.Add(c.ttl),
+	}
+	c.mu.Lock()
+	if len(c.entries) >= c.maxSize {
+		for k, v := range c.entries {
+			if !now.Before(v.expiresAt) {
+				delete(c.entries, k)
+			}
+		}
+		if len(c.entries) >= c.maxSize {
+			clear(c.entries)
+		}
+	}
+	c.entries[ev.CWD] = entry
+	c.mu.Unlock()
+	return applyObservedIdentity(ev, entry), entry.observedRoot
+}
+
+func applyObservedIdentity(ev event.Event, obs cachedIdentity) event.Event {
+	ev.RootAlias = obs.rootAlias
+	if obs.repoID != "" && obs.worktreeID != "" {
+		ev.RepoID = obs.repoID
+		ev.WorktreeID = obs.worktreeID
+	}
+	if obs.jjRepoID != "" && obs.jjWorkspaceID != "" {
+		ev.JJRepoID = obs.jjRepoID
+		ev.JJWorkspaceID = obs.jjWorkspaceID
+	}
+	return ev
+}
 
 // Enrich replaces unverified identity when cwd makes the local Git identity
 // observable, otherwise preserving any historical identity already present.

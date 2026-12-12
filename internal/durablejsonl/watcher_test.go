@@ -655,3 +655,287 @@ func TestReportDedupsByStableErrorClassification(t *testing.T) {
 		t.Fatalf("failed sink should not mark warned; retry delivered %d, want 1", len(got))
 	}
 }
+
+func TestWatcherLargeLineOver1MiBDoesNotResetCursor(t *testing.T) {
+	root := t.TempDir()
+	state := filepath.Join(t.TempDir(), "state.json")
+	var got []event.Event
+	w := New(testOptions(t, root, state, func(ev event.Event) error {
+		got = append(got, ev)
+		return nil
+	}))
+	if err := w.Initialize(); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(root, "huge.jsonl")
+	bigText := strings.Repeat("a", maxFingerprintLine+4096)
+	line1 := `{"session":"big","text":"` + bigText + `"}`
+	if err := os.WriteFile(path, []byte(line1+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.Poll(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 1 {
+		t.Fatalf("first poll delivered %d events, want 1", len(got))
+	}
+	// Append a second line so mtime/size change and resetIfChanged verifies lastLineHashBefore.
+	if err := appendLine(path, `{"text":"second"}`); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.Poll(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 2 || got[1].Summary != "second" {
+		t.Fatalf("large line caused spurious reset: got %d events (summaries: %q, ...)", len(got), got[len(got)-1].Summary)
+	}
+}
+
+func TestWatcherPrunesDeletedFilesFromState(t *testing.T) {
+	root := t.TempDir()
+	keep := filepath.Join(root, "keep.jsonl")
+	gone := filepath.Join(root, "gone.jsonl")
+	if err := os.WriteFile(keep, []byte(`{"session":"keep","text":"init"}`+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(gone, []byte(`{"session":"gone","text":"init"}`+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	state := filepath.Join(t.TempDir(), "state.json")
+	w1 := New(testOptions(t, root, state, func(event.Event) error { return nil }))
+	if err := w1.Initialize(); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(gone); err != nil {
+		t.Fatal(err)
+	}
+
+	var got []event.Event
+	w2 := New(testOptions(t, root, state, func(ev event.Event) error {
+		got = append(got, ev)
+		return nil
+	}))
+	if err := w2.Initialize(); err != nil {
+		t.Fatal(err)
+	}
+	if _, stillTracked := w2.state.Files[gone]; stillTracked {
+		t.Fatalf("deleted file %s still present in watcher state after Initialize", gone)
+	}
+	data, err := os.ReadFile(state)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var persisted cursorState
+	if err := json.Unmarshal(data, &persisted); err != nil {
+		t.Fatal(err)
+	}
+	if _, stillOnDisk := persisted.Files[gone]; stillOnDisk {
+		t.Fatalf("deleted file %s still persisted in %s", gone, state)
+	}
+	if err := appendLine(keep, `{"text":"after-prune"}`); err != nil {
+		t.Fatal(err)
+	}
+	if err := w2.Poll(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 1 || got[0].SessionID != "keep" || got[0].Summary != "after-prune" {
+		t.Fatalf("kept file stopped tailing after prune: %+v", got)
+	}
+}
+
+func TestWatcherWALRecoveryHandlesTruncatedTailAndSkippedLines(t *testing.T) {
+	root := t.TempDir()
+	state := filepath.Join(t.TempDir(), "state.json")
+	var got []event.Event
+	w1 := New(testOptions(t, root, state, func(ev event.Event) error {
+		got = append(got, ev)
+		return nil
+	}))
+	if err := w1.Initialize(); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(root, "stream.jsonl")
+	content := strings.Join([]string{
+		`{"session":"s1","text":"one"}`,
+		`{"type":"skip"}`,
+		`{"type":"skip"}`,
+		`{"text":"two"}`,
+		`{"type":"skip"}`,
+	}, "\n") + "\n"
+	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := w1.Poll(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 2 {
+		t.Fatalf("first poll got %d events, want 2", len(got))
+	}
+	// Verify WAL was used (avoiding rewriting full snapshot on every line) and
+	// simulate a mid-write crash by appending a partial WAL record.
+	walPath := state + ".wal"
+	walInfo, err := os.Stat(walPath)
+	if err != nil || walInfo.Size() == 0 {
+		t.Fatalf("expected non-empty WAL at %s, err=%v", walPath, err)
+	}
+	if err := appendRaw(walPath, `{"path":"truncated`); err != nil {
+		t.Fatal(err)
+	}
+
+	var got2 []event.Event
+	w2 := New(testOptions(t, root, state, func(ev event.Event) error {
+		got2 = append(got2, ev)
+		return nil
+	}))
+	if err := w2.Initialize(); err != nil {
+		t.Fatal(err)
+	}
+	// Should NOT quarantine corrupt state on truncated WAL tail.
+	if backups, _ := filepath.Glob(state + ".corrupt-*"); len(backups) != 0 {
+		t.Fatalf("truncated WAL tail unexpectedly quarantined snapshot: %v", backups)
+	}
+	if err := appendLine(path, `{"text":"three"}`); err != nil {
+		t.Fatal(err)
+	}
+	if err := w2.Poll(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if len(got2) != 1 || got2[0].SessionID != "s1" || got2[0].Summary != "three" {
+		t.Fatalf("after WAL recovery got %+v, want only 'three' in session s1", got2)
+	}
+	_ = w2.Close()
+
+	// Third restart (Finding #1): ensure post-recovery WAL record was not
+	// concatenated onto the truncated tail and silently dropped.
+	var got3 []event.Event
+	w3 := New(testOptions(t, root, state, func(ev event.Event) error {
+		got3 = append(got3, ev)
+		return nil
+	}))
+	if err := w3.Initialize(); err != nil {
+		t.Fatal(err)
+	}
+	if err := appendLine(path, `{"text":"four"}`); err != nil {
+		t.Fatal(err)
+	}
+	if err := w3.Poll(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if len(got3) != 1 || got3[0].SessionID != "s1" || got3[0].Summary != "four" {
+		t.Fatalf("third restart after truncated WAL got %+v, want only 'four'", got3)
+	}
+	_ = w3.Close()
+}
+
+type failNthSnapshotParser struct {
+	*testParser
+	failAt *int
+	calls  *int
+}
+
+func (p *failNthSnapshotParser) Snapshot() (json.RawMessage, error) {
+	*p.calls++
+	if *p.calls == *p.failAt {
+		return nil, errors.New("injected post-sink snapshot failure")
+	}
+	return p.testParser.Snapshot()
+}
+
+func TestWatcherSkippedLinesDoNotWipePendingIDOnPostSinkFailure(t *testing.T) {
+	root := t.TempDir()
+	state := filepath.Join(t.TempDir(), "state.json")
+	var sinkIDs []string
+	failAt := 3 // call 1: before line 1 (skip), call 2: before line 2 (emit), call 3: after sink on line 2
+	calls := 0
+	opts := testOptions(t, root, state, func(ev event.Event) error {
+		sinkIDs = append(sinkIDs, ev.ID)
+		return nil
+	})
+	opts.NewParser = func(snapshot json.RawMessage) (Parser, error) {
+		base, err := newTestParser(snapshot)
+		if err != nil {
+			return nil, err
+		}
+		return &failNthSnapshotParser{testParser: base.(*testParser), failAt: &failAt, calls: &calls}, nil
+	}
+	w := New(opts)
+	defer w.Close()
+	if err := w.Initialize(); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(root, "mixed.jsonl")
+	content := `{"type":"skip"}` + "\n" + `{"session":"s1","text":"important"}` + "\n"
+	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.Poll(context.Background()); err == nil {
+		t.Fatal("expected injected post-sink snapshot error")
+	}
+	if len(sinkIDs) != 1 {
+		t.Fatalf("sink calls = %d, want 1", len(sinkIDs))
+	}
+	// Retry must replay the exact same PendingID rather than minting a fresh ID.
+	failAt = 0
+	if err := w.Poll(context.Background()); err != nil {
+		t.Fatalf("retry poll: %v", err)
+	}
+	if len(sinkIDs) != 2 || sinkIDs[1] != sinkIDs[0] {
+		t.Fatalf("replayed IDs = %v, want identical PendingID %q", sinkIDs, sinkIDs[0])
+	}
+}
+
+func TestWatcherWALCompactsIntoCompactSnapshot(t *testing.T) {
+	root := t.TempDir()
+	state := filepath.Join(t.TempDir(), "state.json")
+	var got []event.Event
+	w := New(testOptions(t, root, state, func(ev event.Event) error {
+		got = append(got, ev)
+		return nil
+	}))
+	// Lower threshold in test so compaction runs deterministically.
+	w.walCompactRecords = 20
+	if err := w.Initialize(); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(root, "burst.jsonl")
+	var sb strings.Builder
+	sb.WriteString(`{"session":"burst","text":"line-0"}` + "\n")
+	for i := 1; i < 30; i++ {
+		sb.WriteString(`{"text":"line-n"}` + "\n")
+	}
+	if err := os.WriteFile(path, []byte(sb.String()), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.Poll(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 30 {
+		t.Fatalf("got %d events, want 30", len(got))
+	}
+	// Snapshot should be compact JSON (no 2-space indent newlines bloat).
+	data, err := os.ReadFile(state)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(data), "\n  \"") {
+		t.Fatalf("snapshot still pretty-printed with MarshalIndent")
+	}
+	// Restart after compaction and confirm clean continuation.
+	var got2 []event.Event
+	w2 := New(testOptions(t, root, state, func(ev event.Event) error {
+		got2 = append(got2, ev)
+		return nil
+	}))
+	if err := w2.Initialize(); err != nil {
+		t.Fatal(err)
+	}
+	if err := appendLine(path, `{"text":"after-compact"}`); err != nil {
+		t.Fatal(err)
+	}
+	if err := w2.Poll(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if len(got2) != 1 || got2[0].SessionID != "burst" || got2[0].Summary != "after-compact" {
+		t.Fatalf("after compaction got %+v, want 'after-compact'", got2)
+	}
+}

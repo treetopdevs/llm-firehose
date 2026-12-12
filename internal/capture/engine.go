@@ -12,6 +12,7 @@ import (
 	"agentfirehose/internal/capture/internal/spool"
 	"agentfirehose/internal/event"
 	"agentfirehose/internal/privacy"
+	"agentfirehose/internal/workspace"
 )
 
 // Options configures one Capture Engine. Configuration loading and persistence
@@ -66,6 +67,7 @@ type Engine struct {
 	sequence   sync.Mutex
 	policyMu   sync.RWMutex
 	policy     privacy.Mode
+	wsCache    *workspace.Cache
 	projection *projection.Projection
 	project    func(event.Event) error
 	tailer     *spool.Tailer
@@ -130,6 +132,7 @@ func newEngine(options Options, seams engineSeams) (*Engine, error) {
 		sources:              append([]Source(nil), options.Sources...),
 		prepareErr:           make([]error, len(options.Sources)),
 		policy:               options.Policy,
+		wsCache:              workspace.NewCache(256, 5*time.Second),
 		projection:           projections,
 		tailer:               tailer,
 		subs:                 make(map[*subscriber]struct{}),
@@ -167,6 +170,12 @@ func (e *Engine) Policy() privacy.Mode {
 	e.policyMu.RLock()
 	defer e.policyMu.RUnlock()
 	return e.policy
+}
+
+// ProjectionGeneration returns a monotonic counter bumped whenever the derived
+// Projection state changes.
+func (e *Engine) ProjectionGeneration() uint64 {
+	return e.projection.Generation()
 }
 
 // Recent returns up to limit recent Captured Events, oldest first.

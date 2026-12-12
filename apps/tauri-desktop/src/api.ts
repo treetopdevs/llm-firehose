@@ -138,6 +138,40 @@ async function getJSON<T>(path: string, signal?: AbortSignal): Promise<T> {
   return resp.json() as Promise<T>;
 }
 
+const responseCache = new Map<string, { etag: string; value: unknown }>();
+let cacheEpoch = 0;
+
+/** Clears the client-side ETag cache (used on config updates, reconnects, and tests). */
+export function clearResponseCache(): void {
+  cacheEpoch++;
+  responseCache.clear();
+}
+
+async function getCachedJSON<T>(path: string, signal?: AbortSignal): Promise<T> {
+  const epoch = cacheEpoch;
+  const cached = responseCache.get(path);
+  const init: RequestInit = cached
+    ? { signal, headers: { "If-None-Match": cached.etag } }
+    : { signal };
+  const resp = await fetch(`${DAEMON_URL}${path}`, init);
+  if (resp.status === 304 && cached) {
+    return cached.value as T;
+  }
+  if (!resp.ok) {
+    throw new ApiError(path, resp.status, await resp.text(), "GET");
+  }
+  const value = (await resp.json()) as T;
+  if (epoch === cacheEpoch) {
+    const etag = resp.headers?.get?.("ETag");
+    if (etag) {
+      responseCache.set(path, { etag, value });
+    } else {
+      responseCache.delete(path);
+    }
+  }
+  return value;
+}
+
 /** A non-2xx daemon response; `message` keeps the historical `POST path: status body` shape. */
 export class ApiError extends Error {
   constructor(
@@ -165,16 +199,18 @@ async function postJSON<T>(path: string, body?: unknown): Promise<T> {
 
 export const health = () => getJSON<Health>("/health");
 export const recent = (limit = 500) => getJSON<FirehoseEvent[]>(`/events?limit=${limit}`);
-export const sessions = (signal?: AbortSignal) => getJSON<SessionSummary[]>("/sessions", signal);
+export const sessions = (signal?: AbortSignal) => getCachedJSON<SessionSummary[]>("/sessions", signal);
 export const sessionEvents = (id: string, view?: "timeline" | "correlation", signal?: AbortSignal) =>
   getJSON<FirehoseEvent[]>(`/sessions/${encodeURIComponent(id)}${view ? `?view=${view}` : ""}`, signal);
 export const traceEvents = (id: string) =>
   getJSON<FirehoseEvent[]>(`/traces/${encodeURIComponent(id)}`);
 export const errorSignatures = (session = "", signal?: AbortSignal) =>
-  getJSON<ErrorSignature[]>(`/errors${session ? `?session=${encodeURIComponent(session)}` : ""}`, signal);
+  session
+    ? getJSON<ErrorSignature[]>(`/errors?session=${encodeURIComponent(session)}`, signal)
+    : getCachedJSON<ErrorSignature[]>("/errors", signal);
 export const errorSignatureSessions = (key: string, offset = 0, limit = 50, signal?: AbortSignal) =>
   getJSON<ErrorSignatureSessions>(`/errors/sessions?key=${encodeURIComponent(key)}&offset=${offset}&limit=${limit}`, signal);
-export const files = (signal?: AbortSignal) => getJSON<FileArtifact[]>("/artifacts/files", signal);
+export const files = (signal?: AbortSignal) => getCachedJSON<FileArtifact[]>("/artifacts/files", signal);
 export interface FileSession {
   workspace_kind: string;
   workspace: string;
@@ -186,11 +222,14 @@ export interface FileSession {
   last_time: string;
   last_event_id: string;
 }
-export const fileSessions = (signal?: AbortSignal) => getJSON<FileSession[]>("/artifacts/file-sessions", signal);
+export const fileSessions = (signal?: AbortSignal) => getCachedJSON<FileSession[]>("/artifacts/file-sessions", signal);
 export const doctor = () => getJSON<DoctorCheck[]>("/doctor");
 export const getConfig = () => getJSON<EngineConfig>("/config");
-export const setConfig = (patch: EngineConfig) =>
-  postJSON<ConfigUpdateResult>("/config", patch);
+export const setConfig = async (patch: EngineConfig) => {
+  const result = await postJSON<ConfigUpdateResult>("/config", patch);
+  clearResponseCache();
+  return result;
+};
 export const install = (adapter: string, opts?: { replace?: boolean; forward?: boolean }) =>
   postJSON<{ ok: boolean; detail: string }>(`/install/${encodeURIComponent(adapter)}`, opts);
 
@@ -261,7 +300,7 @@ export interface AttentionSnapshot {
   warnings: AttentionEvidence[];
 }
 
-export const attention = (signal?:AbortSignal) => getJSON<AttentionSnapshot>("/attention",signal);
+export const attention = (signal?:AbortSignal) => getCachedJSON<AttentionSnapshot>("/attention",signal);
 export const capturedEvent = (id: string, signal?: AbortSignal) => getJSON<FirehoseEvent>(`/attention/event?id=${encodeURIComponent(id)}`, signal);
 
 export interface WorktreeSessionRef { source: string; session_id: string; first_time: string; last_time: string; events: number }
@@ -308,7 +347,7 @@ export interface WorktreeCommit {
 }
 export interface WorktreeDetail extends WorktreeLifetimeView { commits: WorktreeCommit[] }
 
-export const worktrees = (signal?: AbortSignal) => getJSON<WorktreeLifetimeView[]>("/worktrees", signal);
+export const worktrees = (signal?: AbortSignal) => getCachedJSON<WorktreeLifetimeView[]>("/worktrees", signal);
 export async function worktree(id: string, signal?: AbortSignal): Promise<WorktreeDetail> {
   const path = `/worktrees/${encodeURIComponent(id)}`;
   const resp = await fetch(`${DAEMON_URL}${path}`, { signal });
