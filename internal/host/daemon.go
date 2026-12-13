@@ -4,6 +4,8 @@ package host
 import (
 	"context"
 	"path/filepath"
+	"runtime"
+	"runtime/debug"
 
 	"agentfirehose/internal/capture"
 	"agentfirehose/internal/config"
@@ -23,8 +25,17 @@ func NewEngine(cfg config.Config, home string) (*capture.Engine, error) {
 
 // NewEngineWithSources is NewEngine with an explicit Source set, so tests and
 // embedders can avoid the production Sources.
-func NewEngineWithSources(cfg config.Config, _ string, sources []capture.Source) (*capture.Engine, error) {
-	return capture.New(capture.Options{SpoolDir: cfg.SpoolDir, Policy: privacy.ModeOrDefault(cfg.PrivacyMode), Sources: sources})
+func NewEngineWithSources(cfg config.Config, home string, sources []capture.Source) (*capture.Engine, error) {
+	cacheDir := ""
+	if home != "" {
+		cacheDir = filepath.Join(home, ".agentfirehose", "state", "cache")
+	}
+	return capture.New(capture.Options{
+		SpoolDir: cfg.SpoolDir,
+		CacheDir: cacheDir,
+		Policy:   privacy.ModeOrDefault(cfg.PrivacyMode),
+		Sources:  sources,
+	})
 }
 
 // RunDaemon runs one Capture Engine and its local HTTP adapter until
@@ -34,6 +45,10 @@ func RunDaemon(ctx context.Context, cfg config.Config, home, version, addr strin
 	if err != nil {
 		return err
 	}
+	defer func() { _ = engine.Close() }()
+	// Release transient startup scan/decode pages immediately back to the OS.
+	runtime.GC()
+	debug.FreeOSMemory()
 	runCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	engineDone := make(chan error, 1)

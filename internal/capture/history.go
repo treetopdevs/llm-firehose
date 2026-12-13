@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"math"
 
 	"agentfirehose/internal/capture/internal/projection"
 	"agentfirehose/internal/capture/internal/spool"
@@ -32,7 +31,10 @@ type (
 )
 
 func (e *Engine) applyProjection(ev event.Event) error {
-	transitions, applied := e.projection.ApplyResult(ev)
+	transitions, applied, err := e.projection.ApplyChecked(ev)
+	if err != nil {
+		return err
+	}
 	if !applied {
 		return nil
 	}
@@ -165,17 +167,16 @@ func ExportOnce(spoolDir string, w io.Writer) (int, error) {
 }
 
 func exportSpool(spoolDir string, w io.Writer) (int, error) {
-	events, err := spool.ReadLastN(spoolDir, math.MaxInt)
-	if err != nil {
-		return 0, err
-	}
 	enc := json.NewEncoder(w)
-	for i, ev := range events {
+	n := 0
+	err := spool.StreamAll(spoolDir, func(ev event.Event) error {
 		if err := enc.Encode(ev); err != nil {
-			return i, err
+			return err
 		}
-	}
-	return len(events), nil
+		n++
+		return nil
+	})
+	return n, err
 }
 
 // Attention returns source-scoped, evidence-backed supervision state.

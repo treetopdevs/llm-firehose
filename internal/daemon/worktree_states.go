@@ -92,6 +92,7 @@ type worktreeStates struct {
 
 	mu     sync.RWMutex
 	latest *worktreeObservation
+	gen    atomic.Uint64
 }
 
 func (w *worktreeStates) observation() *worktreeObservation {
@@ -401,6 +402,7 @@ func (s *Server) observeWorktrees(ctx context.Context) {
 	w.mu.Lock()
 	w.latest = obs
 	w.mu.Unlock()
+	w.gen.Add(1)
 }
 
 // cachedWorktreeCompare returns ahead/behind of head against target, running
@@ -416,14 +418,14 @@ func (s *Server) cachedWorktreeCompare(ctx context.Context, repoID, head, target
 	cctx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
 	w.compareCalls++
-	cmp, err := s.graph.service.Compare(cctx, repoID, head, target)
+	ahead, behind, err := s.graph.service.AheadBehind(cctx, repoID, head, target)
 	if err != nil {
 		return worktreeCompare{}, false
 	}
 	if len(w.compare) >= maxWorktreeCompareCache {
 		w.compare = map[string]worktreeCompare{}
 	}
-	c := worktreeCompare{ahead: len(cmp.SelectedOnly), behind: len(cmp.TargetOnly)}
+	c := worktreeCompare{ahead: ahead, behind: behind}
 	w.compare[key] = c
 	return c, true
 }

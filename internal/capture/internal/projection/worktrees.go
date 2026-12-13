@@ -104,7 +104,7 @@ func (ix *Projection) foldWorktree(ev event.Event) {
 	if ev.WorktreeID == "" {
 		return
 	}
-	key := worktreeKey{ev.RepoID, ev.WorktreeID}
+	key := worktreeKey{ix.intern(ev.RepoID), ix.intern(ev.WorktreeID)}
 	w := ix.worktrees[key]
 	if w == nil {
 		w = &worktreeEntry{sessions: map[worktreeSessionKey]*WorktreeSession{}, paths: map[string]struct{}{}}
@@ -125,10 +125,11 @@ func (ix *Projection) foldWorktree(ev event.Event) {
 		w.last = ev.Time
 	}
 	if ev.SessionID != "" {
-		sk := worktreeSessionKey{ev.Source, ev.SessionID}
+		src := ix.intern(ev.Source)
+		sk := worktreeSessionKey{src, ev.SessionID}
 		s := w.sessions[sk]
 		if s == nil {
-			s = &WorktreeSession{Source: ev.Source, SessionID: ev.SessionID, FirstTime: ev.Time, LastTime: ev.Time}
+			s = &WorktreeSession{Source: src, SessionID: ev.SessionID, FirstTime: ev.Time, LastTime: ev.Time}
 			w.sessions[sk] = s
 		}
 		s.Events++
@@ -195,12 +196,15 @@ func (h *pathMaxHeap) Pop() any {
 }
 
 // addPath keeps the lexically smallest maxWorktreePathGuard distinct paths.
+// Retained paths are cloned directly rather than placed in the shared
+// projection interner so evicted paths are released by GC.
 func (w *worktreeEntry) addPath(p string) {
 	if _, ok := w.paths[p]; ok {
 		return
 	}
 	if len(w.paths) < maxWorktreePathGuard {
-		w.paths[p] = struct{}{}
+		cp := strings.Clone(p)
+		w.paths[cp] = struct{}{}
 		if len(w.paths) == maxWorktreePathGuard {
 			w.pathHeap = make(pathMaxHeap, 0, len(w.paths))
 			for k := range w.paths {
@@ -214,10 +218,11 @@ func (w *worktreeEntry) addPath(p string) {
 	if p >= w.pathHeap[0] {
 		return
 	}
+	cp := strings.Clone(p)
 	delete(w.paths, w.pathHeap[0])
-	w.pathHeap[0] = p
+	w.pathHeap[0] = cp
 	heap.Fix(&w.pathHeap, 0)
-	w.paths[p] = struct{}{}
+	w.paths[cp] = struct{}{}
 }
 
 func (w *worktreeEntry) addMark(m WorktreeMark) {

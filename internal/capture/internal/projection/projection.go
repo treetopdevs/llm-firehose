@@ -6,12 +6,13 @@
 package projection
 
 import (
+	"slices"
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
-	"agentfirehose/internal/capture/internal/spool"
 	"agentfirehose/internal/event"
 	"agentfirehose/internal/transition"
 )
@@ -58,43 +59,47 @@ type FileArtifact struct {
 // Projection is a thread-safe disposable view over Captured Events.
 type Projection struct {
 	mu           sync.RWMutex
+	gen          atomic.Uint64
 	sessions     map[string]*sessionEntry
 	traces       map[string]*traceEntry
 	files        map[string]*fileEntry
 	fileSessions map[fileSessionKey]*FileSession
 	worktrees    map[worktreeKey]*worktreeEntry
 	errSigs      map[string]*errorSignatureEntry
-	seen         map[string]string
+	days         *dayTable
+	seen         *seenIndex
 	inbox        map[inboxKey]*InboxSession
 	warnings     map[inboxKey]Evidence
 	gap          *CaptureGap
 
 	// identityDays maps each Git/JJ repository or workspace identity value seen
-	// on a Captured Event to the UTC day files that contain it. allDays is every
-	// day with at least one projected event. readGap records that some spool
-	// record could not be read. Like the session and trace day sets they are
-	// derived solely from applied events, so Build and incremental Apply agree.
-	identityDays map[string]map[string]bool
-	allDays      map[string]bool
+	// on a Captured Event to the UTC day indices that contain it. allDays is
+	// every day index with at least one projected event. readGap records that
+	// some spool record could not be read.
+	identityDays map[string][]uint32
+	allDays      []uint32
 	readGap      bool
 
-	activity       []ActivityRecord
-	activityByRepo map[string][]int
-	activitySeen   map[string]bool
-	strings        map[string]string
+	activity       []compactActivity
+	activityPaths  []uint32
+	activityByRepo map[uint32][]int
+	actSeenHex     map[[16]byte]struct{}
+	actSeenOther   map[string]struct{}
+	strToID        map[string]uint32
+	idToStr        []string
 }
 
 type sessionEntry struct {
 	Session
 	title        titleState
-	days         map[string]bool
+	days         []uint32
 	lastActivity time.Time
 	openTools    int // tool calls begun (PreToolUse) but not yet finished
 }
 
 type traceEntry struct {
 	Trace
-	days map[string]bool
+	days []uint32
 }
 
 type fileEntry struct {
@@ -110,17 +115,29 @@ func New() *Projection {
 		fileSessions: map[fileSessionKey]*FileSession{},
 		worktrees:    map[worktreeKey]*worktreeEntry{},
 		errSigs:      map[string]*errorSignatureEntry{},
-		seen:         map[string]string{},
+		days:         newDayTable(),
+		seen:         newSeenIndex(),
 		inbox:        map[inboxKey]*InboxSession{},
 		warnings:     map[inboxKey]Evidence{},
 
-		identityDays: map[string]map[string]bool{},
-		allDays:      map[string]bool{},
+		identityDays: map[string][]uint32{},
 
-		activityByRepo: map[string][]int{},
-		activitySeen:   map[string]bool{},
-		strings:        map[string]string{},
+		activityByRepo: map[uint32][]int{},
+		actSeenHex:     map[[16]byte]struct{}{},
+		actSeenOther:   map[string]struct{}{},
+		strToID:        map[string]uint32{},
+		idToStr:        []string{""},
 	}
+}
+
+// Close releases any open cold-index file handle held by the Projection.
+func (ix *Projection) Close() error {
+	ix.mu.Lock()
+	defer ix.mu.Unlock()
+	if ix.seen == nil {
+		return nil
+	}
+	return ix.seen.close()
 }
 
 // Build rebuilds the Projection from every event in the spool directory,
@@ -128,35 +145,7 @@ func New() *Projection {
 // missing directory yields an empty Projection; unreadable records are skipped
 // by the spool reader and recorded as a read gap.
 func Build(dir string) (*Projection, error) {
-	ix := New()
-	gaps, reset := false, false
-	err := spool.ScanForProjection(dir, func() { gaps = true }, func(ev event.Event) {
-		if _, applied := ix.ApplyResult(ev); applied && resetsGap(ev) {
-			reset = true
-		}
-	})
-	if err != nil {
-		return nil, err
-	}
-	// The materializing Build seeded the read gap before applying any event,
-	// and applyInbox reads gap, so fold the seed in after the scan exactly as
-	// it would have played out first. An applied parse-error record overwrites
-	// gap unconditionally, erasing the seed, so the streamed gap already
-	// matches. Otherwise gap can only hold the newest id-less legacy record,
-	// which replaced the seed only if strictly newer than it.
-	if gaps {
-		if !reset {
-			// Stamped after the scan, as the materializing Build stamped it
-			// after reading the whole spool: the instant decides whether a
-			// newer id-less record outranks it.
-			seed := &CaptureGap{Source: "firehose", Time: buildNow().UTC(), Summary: "Some spool records could not be read while rebuilding history."}
-			if g := ix.gap; g == nil || !(g.Time.After(seed.Time) || g.Time.Equal(seed.Time) && g.Source > seed.Source) {
-				ix.gap = seed
-			}
-		}
-		ix.readGap = true
-	}
-	return ix, nil
+	return BuildWithCache(dir, "")
 }
 
 // resetsGap reports whether applyInbox overwrites gap unconditionally for ev.
@@ -193,25 +182,39 @@ func (ix *Projection) Apply(ev event.Event) *event.Event {
 // seen set spans the lifetime of the Projection so an old replay can never be
 // counted twice.
 func (ix *Projection) ApplyResult(ev event.Event) ([]*event.Event, bool) {
+	transitions, applied, _ := ix.ApplyChecked(ev)
+	return transitions, applied
+}
+
+// ApplyChecked behaves like ApplyResult but surfaces any cold-index I/O error
+// instead of misclassifying an unreadable cold ID as newly seen.
+func (ix *Projection) ApplyChecked(ev event.Event) ([]*event.Event, bool, error) {
 	ix.mu.Lock()
 	defer ix.mu.Unlock()
+	return ix.applyLocked(ev)
+}
 
+func (ix *Projection) applyLocked(ev event.Event) ([]*event.Event, bool, error) {
 	if ev.Source == SourceFirehose && ev.Name == NameStateTransition {
-		return nil, false
+		return nil, false, nil
 	}
 
-	day := ev.Time.UTC().Format("2006-01-02")
+	dayStr := ev.Time.UTC().Format("2006-01-02")
+	dayIdx := ix.days.intern(dayStr)
 	if ev.ID != "" {
-		if canonical := ix.seen[ev.ID]; canonical != "" {
-			ix.foldActivity(ev, day, canonical)
-			return nil, false
+		canonicalIdx, added, err := ix.seen.add(ev.ID, dayIdx)
+		if err != nil {
+			return nil, false, err
 		}
-		ix.seen[ev.ID] = day
+		if !added {
+			ix.foldActivity(ev, dayIdx, canonicalIdx)
+			return nil, false, nil
+		}
 	}
-	ix.foldActivity(ev, day, "")
+	ix.foldActivity(ev, dayIdx, 0)
 
 	ix.applyInbox(ev)
-	ix.indexDay(ev, day)
+	ix.indexDay(ev, dayIdx)
 	var transitions []*event.Event
 
 	if ev.SessionID != "" {
@@ -225,7 +228,6 @@ func (ix *Projection) ApplyResult(ev event.Event) ([]*event.Event, bool) {
 					State:      StateWorking,
 					StateSince: ev.Time,
 				},
-				days:         map[string]bool{},
 				lastActivity: ev.Time,
 			}
 			ix.sessions[ev.SessionID] = s
@@ -250,10 +252,10 @@ func (ix *Projection) ApplyResult(ev event.Event) ([]*event.Event, bool) {
 		if !ev.Time.Before(s.LastTime) {
 			s.LastTime = ev.Time
 			s.LastSummary = ev.Summary
-			s.LastCategory = string(ev.Category)
+			s.LastCategory = ix.intern(string(ev.Category))
 		}
 		if s.Source == "" {
-			s.Source = ev.Source
+			s.Source = ix.intern(ev.Source)
 		}
 		// /sessions aggregates every source under one native id and keeps the
 		// first source seen; only that source's evidence may name the row.
@@ -261,15 +263,15 @@ func (ix *Projection) ApplyResult(ev event.Event) ([]*event.Event, bool) {
 			s.Title = s.title.title
 		}
 		if s.Agent == "" {
-			s.Agent = ev.Agent
+			s.Agent = ix.intern(ev.Agent)
 		}
 		if s.Repo == "" {
-			s.Repo = ev.Repo
+			s.Repo = ix.intern(ev.Repo)
 		}
 		if s.CWD == "" {
-			s.CWD = ev.CWD
+			s.CWD = ix.intern(ev.CWD)
 		}
-		s.days[day] = true
+		s.days = addDayIdx(s.days, dayIdx)
 		// lastActivity must be monotonic per session, mirroring LastTime above:
 		// append order does not establish timestamp order (a source can be
 		// applied out of order relative to another, or relative to itself), so
@@ -341,7 +343,6 @@ func (ix *Projection) ApplyResult(ev event.Event) ([]*event.Event, bool) {
 		if !ok {
 			tr = &traceEntry{
 				Trace: Trace{ID: ev.TraceID, FirstTime: ev.Time, LastTime: ev.Time},
-				days:  map[string]bool{},
 			}
 			ix.traces[ev.TraceID] = tr
 		}
@@ -352,18 +353,19 @@ func (ix *Projection) ApplyResult(ev event.Event) ([]*event.Event, bool) {
 		if !ev.Time.Before(tr.LastTime) {
 			tr.LastTime = ev.Time
 		}
-		tr.days[day] = true
+		tr.days = addDayIdx(tr.days, dayIdx)
 	}
 
 	for _, p := range EventFilePaths(ev) {
-		ix.foldFileSession(ev, p)
-		f, ok := ix.files[p]
+		ip := ix.intern(p)
+		ix.foldFileSession(ev, ip)
+		f, ok := ix.files[ip]
 		if !ok {
 			f = &fileEntry{
-				FileArtifact: FileArtifact{Path: p, FirstTime: ev.Time, LastTime: ev.Time},
+				FileArtifact: FileArtifact{Path: ip, FirstTime: ev.Time, LastTime: ev.Time},
 				sources:      map[string]bool{},
 			}
-			ix.files[p] = f
+			ix.files[ip] = f
 		}
 		f.Events++
 		if ev.Time.Before(f.FirstTime) {
@@ -372,15 +374,25 @@ func (ix *Projection) ApplyResult(ev event.Event) ([]*event.Event, bool) {
 		if !ev.Time.Before(f.LastTime) {
 			f.LastTime = ev.Time
 		}
-		if ev.Source != "" && !f.sources[ev.Source] {
-			f.sources[ev.Source] = true
-			f.Sources = append(f.Sources, ev.Source)
+		if ev.Source != "" {
+			src := ix.intern(ev.Source)
+			if !f.sources[src] {
+				f.sources[src] = true
+				f.Sources = append(f.Sources, src)
+			}
 		}
 	}
 
 	ix.foldWorktree(ev)
 	ix.foldErrorSignature(ev)
-	return transitions, true
+	ix.gen.Add(1)
+	return transitions, true, nil
+}
+
+// Generation returns a monotonic counter incremented whenever the Projection
+// mutates (new event applied or idle transition recorded).
+func (ix *Projection) Generation() uint64 {
+	return ix.gen.Load()
 }
 
 // AdvanceIdle moves quiet working sessions to idle and returns one synthetic
@@ -413,6 +425,9 @@ func (ix *Projection) AdvanceIdle(now time.Time) []*event.Event {
 		// honest "when this state began") still travels in the payload for
 		// viewers that need it (see newStateTransition).
 		out = append(out, newStateTransition(id, prev.State, next, now))
+	}
+	if len(out) > 0 {
+		ix.gen.Add(1)
 	}
 	return out
 }
@@ -500,7 +515,7 @@ func (ix *Projection) SessionDays(id string) []string {
 	if !ok {
 		return nil
 	}
-	return sortedDays(s.days)
+	return ix.sortedDayNames(s.days)
 }
 
 // Traces returns trace summaries, most recently active first.
@@ -528,7 +543,7 @@ func (ix *Projection) TraceDays(id string) []string {
 	if !ok {
 		return nil
 	}
-	return sortedDays(tr.days)
+	return ix.sortedDayNames(tr.days)
 }
 
 // Files returns touched-file artifacts, most recently touched first.
@@ -537,7 +552,11 @@ func (ix *Projection) Files() []FileArtifact {
 	defer ix.mu.RUnlock()
 	out := make([]FileArtifact, 0, len(ix.files))
 	for _, f := range ix.files {
-		out = append(out, f.FileArtifact)
+		art := f.FileArtifact
+		if f.Sources != nil {
+			art.Sources = append([]string(nil), f.Sources...)
+		}
+		out = append(out, art)
 	}
 	sort.SliceStable(out, func(i, j int) bool {
 		if !out[i].LastTime.Equal(out[j].LastTime) {
@@ -548,29 +567,38 @@ func (ix *Projection) Files() []FileArtifact {
 	return out
 }
 
-func sortedDays(days map[string]bool) []string {
-	out := make([]string, 0, len(days))
-	for d := range days {
-		out = append(out, d)
+func (ix *Projection) sortedDayNames(idxs []uint32) []string {
+	out := make([]string, 0, len(idxs))
+	for _, idx := range idxs {
+		if name := ix.days.name(idx); name != "" {
+			out = append(out, name)
+		}
 	}
 	sort.Strings(out)
 	return out
 }
 
-// indexDay records which day file holds the event under each identity value it
+func (ix *Projection) sortedDaySetNames(days map[uint32]bool) []string {
+	out := make([]string, 0, len(days))
+	for idx := range days {
+		if name := ix.days.name(idx); name != "" {
+			out = append(out, name)
+		}
+	}
+	sort.Strings(out)
+	return out
+}
+
+// indexDay records which day index holds the event under each identity value it
 // carries. Runs under the write lock, after exact-ID deduplication.
-func (ix *Projection) indexDay(ev event.Event, day string) {
-	ix.allDays[day] = true
+func (ix *Projection) indexDay(ev event.Event, dayIdx uint32) {
+	ix.allDays = addDayIdx(ix.allDays, dayIdx)
 	for _, id := range [...]string{ev.RepoID, ev.JJRepoID, ev.WorktreeID, ev.JJWorkspaceID} {
 		if id == "" {
 			continue
 		}
-		days := ix.identityDays[id]
-		if days == nil {
-			days = map[string]bool{}
-			ix.identityDays[id] = days
-		}
-		days[day] = true
+		k := ix.intern(id)
+		ix.identityDays[k] = addDayIdx(ix.identityDays[k], dayIdx)
 	}
 	if ev.Source == SourceFirehose && ev.Name == "parse-error" && ev.Category == event.CategoryMeta {
 		// The live tailer reports an unreadable appended record this way.
@@ -584,13 +612,13 @@ func (ix *Projection) indexDay(ev event.Event, day string) {
 func (ix *Projection) IdentityDays(values []string) []string {
 	ix.mu.RLock()
 	defer ix.mu.RUnlock()
-	return sortedDays(ix.unionDays(values))
+	return ix.sortedDaySetNames(ix.unionDays(values))
 }
 
-func (ix *Projection) unionDays(values []string) map[string]bool {
-	out := map[string]bool{}
+func (ix *Projection) unionDays(values []string) map[uint32]bool {
+	out := map[uint32]bool{}
 	for _, v := range values {
-		for day := range ix.identityDays[v] {
+		for _, day := range ix.identityDays[v] {
 			out[day] = true
 		}
 	}
@@ -606,8 +634,8 @@ func (ix *Projection) unionDays(values []string) map[string]bool {
 func (ix *Projection) TimelineDays(groups [][]string, sessionID string) []string {
 	ix.mu.RLock()
 	defer ix.mu.RUnlock()
-	var days map[string]bool
-	narrow := func(next map[string]bool) {
+	var days map[uint32]bool
+	narrow := func(next map[uint32]bool) {
 		if days == nil {
 			days = next
 			return
@@ -626,23 +654,27 @@ func (ix *Projection) TimelineDays(groups [][]string, sessionID string) []string
 		if !ok {
 			return nil
 		}
-		next := make(map[string]bool, len(s.days))
-		for day := range s.days {
+		next := make(map[uint32]bool, len(s.days))
+		for _, day := range s.days {
 			next[day] = true
 		}
 		narrow(next)
 	}
+	var out []string
 	if days == nil {
-		days = make(map[string]bool, len(ix.allDays))
-		for day := range ix.allDays {
-			days[day] = true
-		}
+		out = ix.sortedDayNames(ix.allDays)
+	} else {
+		out = ix.sortedDaySetNames(days)
 	}
-	out := sortedDays(days)
-	for i, j := 0, len(out)-1; i < j; i, j = i+1, j-1 {
-		out[i], out[j] = out[j], out[i]
-	}
+	slices.Reverse(out)
 	return out
+}
+
+// seenMapForTest returns the full materialized seen map for equivalence tests.
+func (ix *Projection) seenMapForTest() map[string]string {
+	ix.mu.RLock()
+	defer ix.mu.RUnlock()
+	return ix.seen.allAsMap(ix.days)
 }
 
 // ReadGap reports that some spool record could not be read, either while the

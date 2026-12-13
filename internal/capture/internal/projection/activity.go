@@ -24,22 +24,93 @@ type ActivityRecord struct {
 	Paths         []string
 }
 
+// compactActivity stores one ActivityRecord using interned uint32 string IDs
+// and a flat activityPaths slice, keeping zero heap pointers per record.
+type compactActivity struct {
+	TimeSec       int64
+	TimeNsec      int32
+	RepoID        uint32
+	JJRepoID      uint32
+	WorktreeID    uint32
+	JJWorkspaceID uint32
+	RootAlias     uint32
+	ErrorSig      uint32
+	PathStart     uint32
+	PathLen       uint32
+	IsFile        bool
+}
+
+func (ix *Projection) internID(s string) uint32 {
+	if s == "" {
+		return 0
+	}
+	if id, ok := ix.strToID[s]; ok {
+		return id
+	}
+	owned := strings.Clone(s)
+	id := uint32(len(ix.idToStr))
+	ix.idToStr = append(ix.idToStr, owned)
+	ix.strToID[owned] = id
+	return id
+}
+
 func (ix *Projection) intern(s string) string {
 	if s == "" {
 		return ""
 	}
-	if v, ok := ix.strings[s]; ok {
-		return v
+	return ix.idToStr[ix.internID(s)]
+}
+
+func (ix *Projection) str(id uint32) string {
+	if int(id) >= len(ix.idToStr) {
+		return ""
 	}
-	owned := strings.Clone(s)
-	ix.strings[owned] = owned
-	return owned
+	return ix.idToStr[id]
+}
+
+func (ix *Projection) markActivitySeen(id string) bool {
+	if id == "" {
+		return true
+	}
+	if id16, ok := parseHexID16(id); ok {
+		if _, exists := ix.actSeenHex[id16]; exists {
+			return false
+		}
+		ix.actSeenHex[id16] = struct{}{}
+		return true
+	}
+	if _, exists := ix.actSeenOther[id]; exists {
+		return false
+	}
+	ix.actSeenOther[strings.Clone(id)] = struct{}{}
+	return true
+}
+
+func (ix *Projection) materializeActivity(c compactActivity) ActivityRecord {
+	var paths []string
+	if c.PathLen > 0 {
+		paths = make([]string, c.PathLen)
+		for i := range c.PathLen {
+			paths[i] = ix.str(ix.activityPaths[c.PathStart+i])
+		}
+	}
+	return ActivityRecord{
+		Time:          time.Unix(c.TimeSec, int64(c.TimeNsec)).UTC(),
+		RepoID:        ix.str(c.RepoID),
+		JJRepoID:      ix.str(c.JJRepoID),
+		WorktreeID:    ix.str(c.WorktreeID),
+		JJWorkspaceID: ix.str(c.JJWorkspaceID),
+		RootAlias:     ix.str(c.RootAlias),
+		IsFile:        c.IsFile,
+		ErrorSig:      ix.str(c.ErrorSig),
+		Paths:         paths,
+	}
 }
 
 // foldActivity indexes one file or error observation under its repository
-// identities. Caller holds ix.mu. canonical is the UTC day already recorded in
-// ix.seen[ev.ID], or "" when ev.ID is new.
-func (ix *Projection) foldActivity(ev event.Event, day, canonical string) {
+// identities. Caller holds ix.mu. canonicalIdx is the UTC day index already
+// recorded in ix.seen, or 0 when ev.ID is new.
+func (ix *Projection) foldActivity(ev event.Event, dayIdx, canonicalIdx uint32) {
 	signature, isError := ErrorObservationKey(ev)
 	isFile := ev.Category == event.CategoryFile
 	if !isFile && !isError {
@@ -48,12 +119,14 @@ func (ix *Projection) foldActivity(ev event.Event, day, canonical string) {
 	if ev.ID != "" {
 		// A stable ID replayed into a different day file keeps its canonical
 		// day only; on the same day, an earlier ineligible event never shadows
-		// an eligible activity/error record, while activitySeen prevents double
+		// an eligible activity/error record, while actSeen prevents double
 		// counting.
-		if (canonical != "" && canonical != day) || ix.activitySeen[ev.ID] {
+		if canonicalIdx != 0 && canonicalIdx != dayIdx {
 			return
 		}
-		ix.activitySeen[ev.ID] = true
+		if !ix.markActivitySeen(ev.ID) {
+			return
+		}
 	}
 	if ev.RepoID == "" && ev.JJRepoID == "" {
 		return
@@ -71,35 +144,33 @@ func (ix *Projection) foldActivity(ev event.Event, day, canonical string) {
 	if !isFile && len(paths) == 0 {
 		return
 	}
-	var owned []string
-	if len(paths) > 0 {
-		owned = make([]string, len(paths))
-		for i, p := range paths {
-			// Clone substrings (e.g. from ApplyPatchPaths) so the full patch or
-			// output payload is not pinned in memory for the projection lifetime.
-			owned[i] = strings.Clone(p)
-		}
+	pathStart := uint32(len(ix.activityPaths))
+	for _, p := range paths {
+		ix.activityPaths = append(ix.activityPaths, ix.internID(p))
 	}
 
+	repoID := ix.internID(ev.RepoID)
+	jjRepoID := ix.internID(ev.JJRepoID)
+	utc := ev.Time.UTC()
 	idx := len(ix.activity)
-	ix.activity = append(ix.activity, ActivityRecord{
-		Time:          ev.Time,
-		RepoID:        ix.intern(ev.RepoID),
-		JJRepoID:      ix.intern(ev.JJRepoID),
-		WorktreeID:    ix.intern(ev.WorktreeID),
-		JJWorkspaceID: ix.intern(ev.JJWorkspaceID),
-		RootAlias:     ix.intern(ev.RootAlias),
+	ix.activity = append(ix.activity, compactActivity{
+		TimeSec:       utc.Unix(),
+		TimeNsec:      int32(utc.Nanosecond()),
+		RepoID:        repoID,
+		JJRepoID:      jjRepoID,
+		WorktreeID:    ix.internID(ev.WorktreeID),
+		JJWorkspaceID: ix.internID(ev.JJWorkspaceID),
+		RootAlias:     ix.internID(ev.RootAlias),
+		ErrorSig:      ix.internID(signature),
+		PathStart:     pathStart,
+		PathLen:       uint32(len(paths)),
 		IsFile:        isFile,
-		ErrorSig:      ix.intern(signature),
-		Paths:         owned,
 	})
-	if ev.RepoID != "" {
-		k := ix.intern(ev.RepoID)
-		ix.activityByRepo[k] = append(ix.activityByRepo[k], idx)
+	if repoID != 0 {
+		ix.activityByRepo[repoID] = append(ix.activityByRepo[repoID], idx)
 	}
-	if ev.JJRepoID != "" && ev.JJRepoID != ev.RepoID {
-		k := ix.intern(ev.JJRepoID)
-		ix.activityByRepo[k] = append(ix.activityByRepo[k], idx)
+	if jjRepoID != 0 && jjRepoID != repoID {
+		ix.activityByRepo[jjRepoID] = append(ix.activityByRepo[jjRepoID], idx)
 	}
 }
 
@@ -120,27 +191,43 @@ func (ix *Projection) ActivityRecords(ctx context.Context, repoIDs []string, fro
 	defer ix.mu.RUnlock()
 
 	var lists [][]int
-	var seenRepos map[string]bool
+	var seenRepos map[uint32]bool
 	for _, id := range repoIDs {
 		if id == "" {
 			continue
 		}
+		rid, ok := ix.strToID[id]
+		if !ok {
+			continue
+		}
 		if len(repoIDs) > 1 {
 			if seenRepos == nil {
-				seenRepos = make(map[string]bool, len(repoIDs))
+				seenRepos = make(map[uint32]bool, len(repoIDs))
 			}
-			if seenRepos[id] {
+			if seenRepos[rid] {
 				continue
 			}
-			seenRepos[id] = true
+			seenRepos[rid] = true
 		}
-		if idxs := ix.activityByRepo[id]; len(idxs) > 0 {
+		if idxs := ix.activityByRepo[rid]; len(idxs) > 0 {
 			lists = append(lists, idxs)
 		}
 	}
 	if len(lists) == 0 {
 		return nil
 	}
+	fromSec, fromNsec := from.UTC().Unix(), int32(from.UTC().Nanosecond())
+	toSec, toNsec := to.UTC().Unix(), int32(to.UTC().Nanosecond())
+	inWindow := func(c compactActivity) bool {
+		if c.TimeSec < fromSec || (c.TimeSec == fromSec && c.TimeNsec < fromNsec) {
+			return false
+		}
+		if c.TimeSec > toSec || (c.TimeSec == toSec && c.TimeNsec >= toNsec) {
+			return false
+		}
+		return true
+	}
+
 	if len(lists) == 1 {
 		for n, idx := range lists[0] {
 			if n%activityCheckInterval == 0 {
@@ -148,11 +235,11 @@ func (ix *Projection) ActivityRecords(ctx context.Context, repoIDs []string, fro
 					return err
 				}
 			}
-			rec := ix.activity[idx]
-			if rec.Time.Before(from) || !rec.Time.Before(to) {
+			c := ix.activity[idx]
+			if !inWindow(c) {
 				continue
 			}
-			if !yield(rec) {
+			if !yield(ix.materializeActivity(c)) {
 				return ctx.Err()
 			}
 		}
@@ -186,11 +273,11 @@ func (ix *Projection) ActivityRecords(ctx context.Context, repoIDs []string, fro
 			continue
 		}
 		lastIdx = minIdx
-		rec := ix.activity[minIdx]
-		if rec.Time.Before(from) || !rec.Time.Before(to) {
+		c := ix.activity[minIdx]
+		if !inWindow(c) {
 			continue
 		}
-		if !yield(rec) {
+		if !yield(ix.materializeActivity(c)) {
 			return ctx.Err()
 		}
 	}

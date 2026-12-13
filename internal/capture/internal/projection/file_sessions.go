@@ -35,10 +35,12 @@ func recordedFileScope(ev event.Event) (string, string) {
 // Called only after normal duplicate admission, while the projection is locked.
 func (ix *Projection) foldFileSession(ev event.Event, path string) {
 	kind, workspace := recordedFileScope(ev)
-	key := fileSessionKey{kind, workspace, path, ev.Source, ev.SessionID}
+	workspace = ix.intern(workspace)
+	src := ix.intern(ev.Source)
+	key := fileSessionKey{kind, workspace, path, src, ev.SessionID}
 	row := ix.fileSessions[key]
 	if row == nil {
-		row = &FileSession{WorkspaceKind: kind, Workspace: workspace, Path: path, Source: ev.Source, SessionID: ev.SessionID, FirstTime: ev.Time, LastTime: ev.Time, LastEventID: ev.ID}
+		row = &FileSession{WorkspaceKind: kind, Workspace: workspace, Path: path, Source: src, SessionID: ev.SessionID, FirstTime: ev.Time, LastTime: ev.Time, LastEventID: ev.ID}
 		ix.fileSessions[key] = row
 	}
 	row.Events++

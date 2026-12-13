@@ -47,7 +47,7 @@ export function createEcosystem(openScore: (id: string, source: string) => void 
         unknownPage = Math.min(unknownPage, Math.max(0, Math.ceil(unknown.length / 40) - 1));
         other.append(el("h3", {}, `${unknown.length} replay-visible observations without usable paths`));
         observations(other, unknown, unknownPage, "unknown", page => { pause(); cancelReceipt(); unknownPage = page; draw(); });
-        other.append(el("h3", {}, `${model.undated.length} undated file observations — excluded from timed growth`));
+        other.append(el("h3", {}, `${model.undated.length} undated file observations: excluded from timed growth`));
         observations(other, model.undated, undatedPage, "undated", page => { pause(); cancelReceipt(); undatedPage = page; draw(); });
         drawSelected();
     }
@@ -74,7 +74,7 @@ export function createEcosystem(openScore: (id: string, source: string) => void 
         if (full.id !== event.id || full.source !== loadedSource || full.session_id !== loadedSession)
             throw Error("Receipt identity mismatch");
         clear(evidence);
-        evidence.append(el("h3", {}, "Full captured receipt — not verified file content"), el("pre", {}, JSON.stringify(full, null, 2)), button("Open Score", () => { cancelReceipt(); openScore(loadedSession, loadedSource); }));
+        evidence.append(el("h3", {}, "Full captured receipt: not verified file content"), el("pre", {}, JSON.stringify(full, null, 2)), button("Open Score", () => { cancelReceipt(); openScore(loadedSession, loadedSource); }));
     }
     catch (error) {
         if (ctl.signal.aborted || token !== receiptVersion || scope !== loadVersion)

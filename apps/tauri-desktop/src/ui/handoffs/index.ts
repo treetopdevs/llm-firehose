@@ -38,7 +38,7 @@ export function createHandoffs(openScore: (session: string, source: string) => v
     const target = el("p", { class: "dim" });
     const save = button("Save annotation", saveLink);
     const recent = el("section", { "aria-label": "Recent observations" });
-    const root = el("section", { class: "handoffs" }, el("h2", {}, "Handoff Subway"), el("p", { class: "dim" }, "User annotation — not source-confirmed. Direction is your annotation, not proof of a transfer, temporal order, or causality. Missing annotations do not prove no transfer occurred."), el("p", { class: "dim" }, "Labels and identities stay in this app origin/profile’s local storage. Development and release builds are separate. No sync or export; clearing app data loses annotations. Cross-window writes use best-effort conflict detection."), button("Reload annotations", reload), el("p", { class: "dim" }, "Reload discards unsaved fields and previews; copy drafts first."), status, recovery, el("label", {}, "Link label ", label));
+    const root = el("section", { class: "handoffs" }, el("h2", {}, "Handoff Subway"), el("p", { class: "dim" }, "User annotation: not source-confirmed. Direction is your annotation, not proof of a transfer, temporal order, or causality. Missing annotations do not prove no transfer occurred."), el("p", { class: "dim" }, "Labels and identities stay in this app origin/profile’s local storage. Development and release builds are separate. No sync or export; clearing app data loses annotations. Cross-window writes use best-effort conflict detection."), button("Reload annotations", reload), el("p", { class: "dim" }, "Reload discards unsaved fields and previews; copy drafts first."), status, recovery, el("label", {}, "Link label ", label));
     for (const side of sides)
         root.append(el("div", { class: "handoff-controls" }, el("label", {}, `${side} event ID `, fields[side]), button(`Look up ${side}`, () => void lookup(side))), previews[side]);
     root.append(target, save, button("Browse recent observations", browse), recent, saved, confirmation, detail);
@@ -96,7 +96,7 @@ export function createHandoffs(openScore: (session: string, source: string) => v
             change(next);
             book.save(next);
             state = book.read();
-            status.textContent = "Saved locally. User annotation — not source-confirmed.";
+            status.textContent = "Saved locally. User annotation: not source-confirmed.";
             return true;
         }
         catch (error) {
@@ -139,7 +139,7 @@ export function createHandoffs(openScore: (session: string, source: string) => v
             if (actual.source !== endpoint.source || actual.session_id !== endpoint.session_id)
                 throw Error("Saved identity conflicts with returned evidence");
             clear(detail);
-            detail.append(el("h3", {}, "Saved station receipt — annotation not verified"), el("pre", {}, JSON.stringify(event, null, 2)), button("Open Score", () => { invalidate(); openScore(actual.session_id, actual.source); }));
+            detail.append(el("h3", {}, "Saved station receipt: annotation not verified"), el("pre", {}, JSON.stringify(event, null, 2)), button("Open Score", () => { invalidate(); openScore(actual.session_id, actual.source); }));
         }
         catch (error) {
             if (ctl.signal.aborted || token !== inspectToken)
@@ -160,7 +160,7 @@ export function createHandoffs(openScore: (session: string, source: string) => v
         saved.append(renderHandoffMap(links, endpoint => void inspect(endpoint), nameOf));
         const list = el("ol", { class: "handoff-links", start: String(page * 10 + 1) });
         for (const link of links)
-            list.append(el("li", {}, el("h4", {}, link.label), el("p", {}, "User annotation — not source-confirmed"), el("p", {}, `${link.from.source} / ${nameOf({ id: link.from.session_id, source: link.from.source })} / ${link.from.id} → ${link.to.source} / ${nameOf({ id: link.to.session_id, source: link.to.source })} / ${link.to.id}`), button("Inspect departure", () => void inspect(link.from)), button("Inspect arrival", () => void inspect(link.to)), button("Remove annotation", () => remove(link))));
+            list.append(el("li", {}, el("h4", {}, link.label), el("p", {}, "User annotation: not source-confirmed"), el("p", {}, `${link.from.source} / ${nameOf({ id: link.from.session_id, source: link.from.source })} / ${link.from.id} → ${link.to.source} / ${nameOf({ id: link.to.session_id, source: link.to.source })} / ${link.to.id}`), button("Inspect departure", () => void inspect(link.from)), button("Inspect arrival", () => void inspect(link.to)), button("Remove annotation", () => remove(link))));
         saved.append(list);
         if (state.links.length > 10)
             pager(saved, page, state.links.length, 10, "annotations", next => { invalidate(); page = next; drawSaved(); });

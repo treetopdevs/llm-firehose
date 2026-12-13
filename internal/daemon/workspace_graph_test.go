@@ -568,3 +568,48 @@ func TestGraphJSONChangeFieldsMatchContract(t *testing.T) {
 		t.Fatalf("minimal must keep structural metadata: %s", text)
 	}
 }
+
+func TestReconcileGraphRootsSkipsUnchangedRefreshWhenNotForced(t *testing.T) {
+	root := gitRepo(t)
+	cfg := testConfig(t)
+	home := t.TempDir()
+	s := New(testEngine(t, cfg), cfg, home, "test")
+	if err := s.rememberGraphRoot(root, "git"); err != nil {
+		t.Fatal(err)
+	}
+	// First forced reconcile establishes initial snapshot and metadata signature.
+	s.reconcileGraphRootsWithMode(t.Context(), true)
+	repos := s.graph.service.Repositories()
+	if len(repos) != 1 {
+		t.Fatalf("expected 1 repo, got %+v", repos)
+	}
+	snap1, err := s.graph.service.Snapshot(t.Context(), repos[0].ID, "", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Unforced reconcile on unchanged metadata must NOT trigger a fresh snapshot.
+	time.Sleep(5 * time.Millisecond)
+	s.reconcileGraphRootsWithMode(t.Context(), false)
+	snap2, err := s.graph.service.Snapshot(t.Context(), repos[0].ID, "", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !snap2.Repository.ObservedAt.Equal(snap1.Repository.ObservedAt) {
+		t.Fatalf("unforced reconcile refreshed unchanged repo: observedAt %v -> %v", snap1.Repository.ObservedAt, snap2.Repository.ObservedAt)
+	}
+
+	// Mutating git metadata (a new commit) must trigger a refresh even when unforced.
+	if err := os.WriteFile(filepath.Join(root, "next.txt"), []byte("hello\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	graphGit(t, root, "add", "next.txt")
+	graphGit(t, root, "commit", "-m", "second")
+	s.reconcileGraphRootsWithMode(t.Context(), false)
+	snap3, err := s.graph.service.Snapshot(t.Context(), repos[0].ID, "", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !snap3.Repository.ObservedAt.After(snap1.Repository.ObservedAt) {
+		t.Fatalf("unforced reconcile missed git commit change: observedAt stayed %v", snap3.Repository.ObservedAt)
+	}
+}

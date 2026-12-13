@@ -2,6 +2,7 @@ package projection
 
 import (
 	"bytes"
+	"context"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -67,7 +68,8 @@ func assertBuildEquivalent(t *testing.T, dir string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(want.seen) == 0 {
+	wantSeen := want.seenMapForTest()
+	if len(wantSeen) == 0 {
 		t.Fatal("reference projection is empty; fixture spool not read")
 	}
 
@@ -85,18 +87,32 @@ func assertBuildEquivalent(t *testing.T, dir string) {
 		{"fileSessions", got.fileSessions, want.fileSessions},
 		{"worktrees", got.worktrees, want.worktrees},
 		{"errSigs", got.errSigs, want.errSigs},
-		{"seen", got.seen, want.seen},
+		{"seen", got.seenMapForTest(), wantSeen},
 		{"inbox", got.inbox, want.inbox},
 		{"warnings", got.warnings, want.warnings},
-		{"identityDays", got.identityDays, want.identityDays},
-		{"allDays", got.allDays, want.allDays},
 		{"readGap", got.readGap, want.readGap},
-		{"activity", got.activity, want.activity},
-		{"activityByRepo", got.activityByRepo, want.activityByRepo},
 	}
 	for _, s := range state {
 		if !reflect.DeepEqual(s.got, s.want) {
 			t.Errorf("%s differs:\n got=%+v\nwant=%+v", s.name, s.got, s.want)
+		}
+	}
+
+	from := time.Date(2000, 1, 1, 0, 0, 0, 0, time.UTC)
+	to := time.Date(2100, 1, 1, 0, 0, 0, 0, time.UTC)
+	for repoID := range want.activityByRepo {
+		repo := want.str(repoID)
+		var ga, wa []ActivityRecord
+		_ = got.ActivityRecords(context.Background(), []string{repo}, from, to, func(r ActivityRecord) bool {
+			ga = append(ga, r)
+			return true
+		})
+		_ = want.ActivityRecords(context.Background(), []string{repo}, from, to, func(r ActivityRecord) bool {
+			wa = append(wa, r)
+			return true
+		})
+		if !reflect.DeepEqual(ga, wa) {
+			t.Errorf("ActivityRecords(%q) differs:\n got=%+v\nwant=%+v", repo, ga, wa)
 		}
 	}
 
@@ -137,7 +153,7 @@ func assertBuildEquivalent(t *testing.T, dir string) {
 			got, want any
 		}{"IdentityDays(" + key + ")", got.IdentityDays([]string{key}), want.IdentityDays([]string{key})})
 	}
-	for id := range want.seen {
+	for id := range wantSeen {
 		if g, w := got.EventDay(id), want.EventDay(id); g != w {
 			t.Errorf("EventDay(%s)=%q, reference %q", id, g, w)
 		}

@@ -3,7 +3,7 @@
 // overlay. The daemon (bundled as the firehosed sidecar) is the only data
 // source — this UI never touches spool files.
 
-import { CLIENT_SCHEMA_VERSION, getConfig, health, recent, sessions, stream } from "./api";
+import { CLIENT_SCHEMA_VERSION, clearResponseCache, getConfig, health, recent, sessions, stream } from "./api";
 import type { FirehoseEvent } from "./api";
 import { checkCompat } from "./compat";
 import { createConnector } from "./connect";
@@ -912,6 +912,22 @@ function onEvent(ev: FirehoseEvent) {
   feedState.push(ev);
   received++;
   sidebar.setEventCount(`${received.toLocaleString()} events`);
+  if (
+    ev.name === "state.transition" ||
+    ev.category === "permission" ||
+    ev.category === "error" ||
+    ev.category === "session" ||
+    ev.category === "prompt" ||
+    ev.severity === "error" ||
+    ev.severity === "warn" ||
+    (attentionPanel.count() > 0 &&
+      (ev.category === "tool" ||
+        ev.category === "file" ||
+        ev.category === "shell" ||
+        ev.category === "message"))
+  ) {
+    attentionPanel.notifyActivity();
+  }
   projectPanel.onEvent(ev);
   if (active === "fleet") fleetPanel.onEvent(ev);
   // The feed is only drawn on Fleet Events; every other encoding and rung skips it.
@@ -932,6 +948,7 @@ const connector = createConnector({
   clientSchemaVersion: CLIENT_SCHEMA_VERSION,
   onEvent,
   setStatus: ({ kind, text, compatReason }) => {
+    if (kind !== "ok") clearResponseCache();
     if (kind === "ok" && !roots.loaded()) void roots.refresh();
     attentionPanel.setConnected(kind === "ok");
     projectPanel.setConnected(kind === "ok");
@@ -945,6 +962,8 @@ const connector = createConnector({
     sidebar.setStatus(kind, text);
   },
   onStreamOpen: () => {
+    clearResponseCache();
+    attentionPanel.setStreamActive(true);
     void roots.refresh();
     if (active === "project") void projectPanel.refresh();
     if (active === "fleet") void fleetPanel.refresh();

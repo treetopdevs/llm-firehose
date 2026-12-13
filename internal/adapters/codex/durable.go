@@ -35,10 +35,11 @@ var DurableManifest = capturemeta.Manifest{
 // DurableWatcher adapts Codex rollout parsing and warnings onto the shared
 // crash-safe durable JSONL core.
 type DurableWatcher struct {
-	Root      string
-	StatePath string
-	Interval  time.Duration
-	Sink      func(event.Event) error
+	Root       string
+	StatePath  string
+	Interval   time.Duration
+	Sink       func(event.Event) error
+	SkipEnrich bool
 
 	core   *durablejsonl.Watcher
 	loaded bool
@@ -65,7 +66,9 @@ func (w *DurableWatcher) ensureCore() {
 		Match: func(path string, entry os.DirEntry) bool {
 			return !entry.IsDir() && strings.HasSuffix(path, ".jsonl")
 		},
-		NewParser: newDurableParser,
+		NewParser: func(snapshot json.RawMessage) (durablejsonl.Parser, error) {
+			return newDurableParserWithSkip(snapshot, w.SkipEnrich)
+		},
 		Sink: func(ev event.Event) error {
 			if w.Sink == nil {
 				return nil
@@ -104,6 +107,14 @@ func (w *DurableWatcher) Poll(ctx context.Context) error {
 	return err
 }
 
+// Close releases any open cursor WAL file descriptor.
+func (w *DurableWatcher) Close() error {
+	if w.core == nil {
+		return nil
+	}
+	return w.core.Close()
+}
+
 func (w *DurableWatcher) report(err error) {
 	w.ensureCore()
 	w.core.Report(err)
@@ -114,14 +125,22 @@ type durableParser struct {
 }
 
 func newDurableParser(snapshot json.RawMessage) (durablejsonl.Parser, error) {
+	return newDurableParserWithSkip(snapshot, false)
+}
+
+func newDurableParserWithSkip(snapshot json.RawMessage, skipEnrich bool) (durablejsonl.Parser, error) {
+	var p *FileParser
 	if len(snapshot) == 0 || string(snapshot) == "null" {
-		return &durableParser{parser: NewFileParser()}, nil
+		p = NewFileParser()
+	} else {
+		var state ParserState
+		if err := json.Unmarshal(snapshot, &state); err != nil {
+			return nil, err
+		}
+		p = NewFileParserFrom(state)
 	}
-	var state ParserState
-	if err := json.Unmarshal(snapshot, &state); err != nil {
-		return nil, err
-	}
-	return &durableParser{parser: NewFileParserFrom(state)}, nil
+	p.SetSkipEnrich(skipEnrich)
+	return &durableParser{parser: p}, nil
 }
 
 func (p *durableParser) ParseLine(line []byte) (*event.Event, error) {

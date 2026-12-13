@@ -17,7 +17,7 @@ import (
 // watcher dependency. Changes must settle for one tick before scanning; the
 // slower full reconciliation also catches checkout-content-only changes.
 func (s *Server) runGraphChanges(ctx context.Context) {
-	ticker := time.NewTicker(3 * time.Second)
+	ticker := time.NewTicker(5 * time.Second)
 	defer ticker.Stop()
 	type observed struct {
 		signature  string

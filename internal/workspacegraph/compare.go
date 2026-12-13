@@ -3,8 +3,10 @@ package workspacegraph
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os/exec"
 	"regexp"
+	"strconv"
 	"strings"
 )
 
@@ -97,4 +99,59 @@ func (s *Service) Compare(ctx context.Context, id, selected, target string) (Com
 	}
 	v.Disconnected = len(v.MergeBases) == 0
 	return v, nil
+}
+
+// AheadBehind returns (ahead, behind) commit counts of selected relative to
+// target using a single lightweight VCS command instead of full diff/file
+// comparison. Returns an error when either revision does not exist (preserving
+// GC detection semantics for vanished worktrees).
+func (s *Service) AheadBehind(ctx context.Context, id, selected, target string) (int, int, error) {
+	s.mu.Lock()
+	r := s.find(id)
+	if r == nil {
+		s.mu.Unlock()
+		return 0, 0, ErrNotFound
+	}
+	root, vcs, layout := r.root, r.vcs, r.git
+	if target == "" && r.snapshot != nil {
+		target = r.snapshot.DefaultTarget
+	}
+	s.mu.Unlock()
+	if !revisionID.MatchString(selected) || !revisionID.MatchString(target) {
+		return 0, 0, errors.New("comparison requires full revision IDs and an explicit target")
+	}
+	if vcs == "git" {
+		session, err := openGitSession(ctx, layout)
+		if err != nil {
+			return 0, 0, err
+		}
+		defer session.cleanup()
+		out, err := session.run(ctx, "rev-list", "--left-right", "--count", target+"..."+selected, "--")
+		if err != nil {
+			return 0, 0, err
+		}
+		fields := strings.Fields(out)
+		if len(fields) != 2 {
+			return 0, 0, fmt.Errorf("unexpected rev-list --count output: %q", strings.TrimSpace(out))
+		}
+		behind, err := strconv.Atoi(fields[0])
+		if err != nil {
+			return 0, 0, err
+		}
+		ahead, err := strconv.Atoi(fields[1])
+		if err != nil {
+			return 0, 0, err
+		}
+		return ahead, behind, nil
+	}
+	template := `"1\n"`
+	aheadOut, err := run(ctx, root, vcs, "log", "--no-graph", "-r", selected+" ~ ancestors("+target+") | (ancestors("+selected+") ~ ancestors("+target+"))", "-T", template)
+	if err != nil {
+		return 0, 0, err
+	}
+	behindOut, err := run(ctx, root, vcs, "log", "--no-graph", "-r", "ancestors("+target+") ~ ancestors("+selected+")", "-T", template)
+	if err != nil {
+		return 0, 0, err
+	}
+	return len(strings.Fields(aheadOut)), len(strings.Fields(behindOut)), nil
 }

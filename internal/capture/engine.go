@@ -4,7 +4,9 @@ package capture
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"io"
 	"sync"
 	"time"
 
@@ -12,12 +14,14 @@ import (
 	"agentfirehose/internal/capture/internal/spool"
 	"agentfirehose/internal/event"
 	"agentfirehose/internal/privacy"
+	"agentfirehose/internal/workspace"
 )
 
 // Options configures one Capture Engine. Configuration loading and persistence
 // remain host responsibilities.
 type Options struct {
 	SpoolDir string
+	CacheDir string
 	Policy   privacy.Mode
 	Sources  []Source
 }
@@ -66,6 +70,7 @@ type Engine struct {
 	sequence   sync.Mutex
 	policyMu   sync.RWMutex
 	policy     privacy.Mode
+	wsCache    *workspace.Cache
 	projection *projection.Projection
 	project    func(event.Event) error
 	tailer     *spool.Tailer
@@ -96,7 +101,7 @@ func newEngine(options Options, seams engineSeams) (*Engine, error) {
 	}
 	tailer := spool.NewTailer(options.SpoolDir, defaultReconcileInterval)
 	tailer.Prime()
-	projections, err := projection.Build(options.SpoolDir)
+	projections, err := projection.BuildWithCache(options.SpoolDir, options.CacheDir)
 	if err != nil {
 		return nil, fmt.Errorf("capture: rebuild projection: %w", err)
 	}
@@ -130,6 +135,7 @@ func newEngine(options Options, seams engineSeams) (*Engine, error) {
 		sources:              append([]Source(nil), options.Sources...),
 		prepareErr:           make([]error, len(options.Sources)),
 		policy:               options.Policy,
+		wsCache:              workspace.NewCache(256, 5*time.Second),
 		projection:           projections,
 		tailer:               tailer,
 		subs:                 make(map[*subscriber]struct{}),
@@ -167,6 +173,29 @@ func (e *Engine) Policy() privacy.Mode {
 	e.policyMu.RLock()
 	defer e.policyMu.RUnlock()
 	return e.policy
+}
+
+// ProjectionGeneration returns a monotonic counter bumped whenever the derived
+// Projection state changes.
+func (e *Engine) ProjectionGeneration() uint64 {
+	return e.projection.Generation()
+}
+
+// Close releases file handles owned by the Engine's projection and spool writer.
+// Call after Run has returned and no further queries will be issued.
+func (e *Engine) Close() error {
+	var errs []error
+	if e.projection != nil {
+		if err := e.projection.Close(); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	if closer, ok := e.writer.(io.Closer); ok {
+		if err := closer.Close(); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	return errors.Join(errs...)
 }
 
 // Recent returns up to limit recent Captured Events, oldest first.

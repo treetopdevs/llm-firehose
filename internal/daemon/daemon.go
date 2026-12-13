@@ -40,8 +40,10 @@ type Server struct {
 	cfg             config.Config
 	home            string
 	version         string
+	bootID          string
 	engine          *capture.Engine
 	forwarder       *otelForwarder
+	snapshotCache   responseCache
 	setPolicy       func(privacy.Mode)
 	shutdown        chan struct{}
 	shutdownOnce    sync.Once
@@ -57,6 +59,7 @@ func New(engine *capture.Engine, cfg config.Config, home, version string) *Serve
 		cfg:       cfg,
 		home:      home,
 		version:   version,
+		bootID:    event.NewID()[:8],
 		engine:    engine,
 		setPolicy: engine.SetPolicy,
 		shutdown:  make(chan struct{}),
@@ -94,10 +97,11 @@ func cors(next http.Handler) http.Handler {
 		}
 		if origin != "" {
 			w.Header().Set("Access-Control-Allow-Origin", origin)
+			w.Header().Set("Access-Control-Expose-Headers", "ETag")
 			w.Header().Set("Vary", "Origin")
 			if r.Method == http.MethodOptions {
 				w.Header().Set("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
-				w.Header().Set("Access-Control-Allow-Headers", "Content-Type")
+				w.Header().Set("Access-Control-Allow-Headers", "Content-Type, If-None-Match")
 				w.Header().Set("Access-Control-Max-Age", "600")
 				w.WriteHeader(http.StatusNoContent)
 				return
@@ -166,22 +170,37 @@ func (s *Server) Serve(ctx context.Context, addr string) (string, <-chan error, 
 		IdleTimeout:       60 * time.Second,
 		// WriteTimeout intentionally unset: SSE /events/stream is long-lived.
 	}
+	bgCtx, bgCancel := context.WithCancel(ctx)
+	shutdownDone := make(chan struct{})
 	go func() {
+		defer close(shutdownDone)
 		<-ctx.Done()
+		bgCancel()
 		s.closeStreams()
 		shutCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 		defer cancel()
 		_ = srv.Shutdown(shutCtx)
 	}()
-	go s.runGraphDiscovery(ctx)
-	go s.runGraphChanges(ctx)
+	var bgWG sync.WaitGroup
+	bgWG.Add(2)
+	go func() {
+		defer bgWG.Done()
+		s.runGraphDiscovery(bgCtx)
+	}()
+	go func() {
+		defer bgWG.Done()
+		s.runGraphChanges(bgCtx)
+	}()
 	done := make(chan error, 1)
 	go func() {
 		defer s.closeStreams()
 		err := srv.Serve(l)
+		bgCancel()
 		if errors.Is(err, http.ErrServerClosed) {
+			<-shutdownDone
 			err = nil
 		}
+		bgWG.Wait()
 		done <- err
 	}()
 	return l.Addr().String(), done, nil
@@ -278,6 +297,9 @@ func (s *Server) handleConfigUpdate(w http.ResponseWriter, r *http.Request) {
 		mode, _ := privacy.ParseMode(patch.PrivacyMode)
 		s.setPolicy(mode)
 		s.graph.service.SetPrivacy(mode)
+		s.graph.mu.Lock()
+		s.graph.lastRefreshSig = nil
+		s.graph.mu.Unlock()
 	}
 	s.mu.Unlock()
 

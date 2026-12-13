@@ -32,7 +32,7 @@ func LocalSources(options LocalSourceOptions) []Source {
 			sources = append(sources, newCodexSource(options.CodexDir, options.CodexStatePath, defaultCodexInterval))
 		}
 	}
-	sources = append(sources, newProcessSource(procwatch.PSLister{}, defaultProcInterval))
+	sources = append(sources, newProcessSource(procwatch.DefaultLister(), defaultProcInterval))
 	if options.OwnershipPath != "" {
 		lease := &sourceLease{path: options.OwnershipPath}
 		for i, source := range sources {
@@ -48,7 +48,9 @@ type codexSource struct {
 }
 
 func newCodexSource(root, statePath string, interval time.Duration) *codexSource {
-	return &codexSource{watcher: codex.NewDurableWatcher(root, statePath, interval, nil)}
+	w := codex.NewDurableWatcher(root, statePath, interval, nil)
+	w.SkipEnrich = true // Engine.Admit enriches via its cached workspace observer.
+	return &codexSource{watcher: w}
 }
 
 func (*codexSource) Name() string { return codex.Source }

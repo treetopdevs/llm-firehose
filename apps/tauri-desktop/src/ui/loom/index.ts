@@ -81,7 +81,7 @@ export function createLoom(openScore: (id: string, source: string) => void = () 
         if (full.id !== event.id || full.source !== loadedSource || full.session_id !== loadedSession)
             throw Error("Receipt identity mismatch");
         clear(evidence);
-        evidence.append(el("h3", {}, "Full captured receipt — no resolution inferred"), el("pre", {}, JSON.stringify(full, null, 2)), button("Open Score", () => { cancelReceipt(); openScore(loadedSession, loadedSource); }));
+        evidence.append(el("h3", {}, "Full captured receipt: no resolution inferred"), el("pre", {}, JSON.stringify(full, null, 2)), button("Open Score", () => { cancelReceipt(); openScore(loadedSession, loadedSource); }));
     }
     catch (error) {
         if (ctl.signal.aborted || token !== receiptVersion || scopeVersion !== loadVersion)

@@ -38,7 +38,7 @@ export function createSettings(opts: SettingsOptions = {}): { root: HTMLElement;
       status.textContent =
         res.restart_required.length > 0
           ? `saved; restart daemon for: ${res.restart_required.join(", ")}`
-          : `saved — privacy mode is now ${mode}`;
+          : `saved: privacy mode is now ${mode}`;
     } catch (err) {
       status.textContent = failureMessage("save the privacy mode", err);
       status.classList.add("error");
@@ -121,7 +121,7 @@ export function createSettings(opts: SettingsOptions = {}): { root: HTMLElement;
             { class: "mode-option", for: `mode-${mode}` },
             input,
             el("strong", {}, mode),
-            el("span", { class: "dim" }, ` — ${blurb}`),
+            el("span", { class: "dim" }, `: ${blurb}`),
           ),
         );
       }

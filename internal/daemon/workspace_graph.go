@@ -31,6 +31,7 @@ type graphHost struct {
 	registrationMu sync.Mutex
 	roots          []graphRoot
 	unavailable    map[string]string
+	lastRefreshSig map[string]string
 	service        *workspacegraph.Service
 }
 
@@ -92,32 +93,33 @@ func (s *Server) writeGraphRoots(roots []graphRoot) error {
 // or pre-privacy observed roots are inspected; there is no filesystem crawl.
 func (s *Server) runGraphDiscovery(ctx context.Context) {
 	workspacegraph.SweepStaleShadows()
-	s.reconcileGraphRoots(ctx)
+	s.reconcileGraphRootsWithMode(ctx, true)
 	ticker := time.NewTicker(2 * time.Minute)
 	defer ticker.Stop()
+	// Every 5th 2-minute tick (10 minutes) forces a full working-tree sweep;
+	// intermediate ticks skip git snapshots for repos with unchanged metadata.
+	const fullSweepEvery = 5
+	ticks := 0
 	for {
 		select {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
-			s.reconcileGraphRoots(ctx)
+			ticks++
+			s.reconcileGraphRootsWithMode(ctx, ticks%fullSweepEvery == 0)
 		}
 	}
 }
 
-// reconcileGraphRoots resolves every remembered or observed root to the
-// repository it belongs to, registers each repository once, and refreshes the
-// known ones. Roots are consolidated up front, by reading files only:
-//
-//   - every checkout of one repository leads to the same registration, and what
-//     is remembered (and persisted) is the repository's main checkout, so the
-//     project outlives the worktree that first revealed it;
-//   - a repository that cannot be scanned is one unavailable project, however
-//     many of its checkouts were observed;
-//   - a root that is not a repository is not a project. One that was remembered
-//     and has since been deleted, or stopped being a repository, is forgotten,
-//     unless it sits on a mount point that may simply not be mounted now.
 func (s *Server) reconcileGraphRoots(ctx context.Context) {
+	s.reconcileGraphRootsWithMode(ctx, true)
+}
+
+// reconcileGraphRootsWithMode resolves every remembered or observed root to the
+// repository it belongs to, registers each repository once, and refreshes the
+// known ones. When forceRefresh is false, repositories with a non-stale
+// snapshot and an unchanged metadata fingerprint skip redundant git rescans.
+func (s *Server) reconcileGraphRootsWithMode(ctx context.Context, forceRefresh bool) {
 	s.graph.mu.Lock()
 	roots := append([]graphRoot(nil), s.graph.roots...)
 	s.graph.mu.Unlock()
@@ -134,6 +136,7 @@ func (s *Server) reconcileGraphRoots(ctx context.Context) {
 		}
 	}
 	unavailable := map[string]string{}
+	forgotAny := false
 	for i, root := range roots {
 		if ctx.Err() != nil {
 			return
@@ -147,7 +150,9 @@ func (s *Server) reconcileGraphRoots(ctx context.Context) {
 		case !ok:
 			if rootIsGone(root.Root) {
 				_ = s.forgetGraphRoot(root.Root)
-				s.graph.service.Forget(root.Root)
+				if s.graph.service.Forget(root.Root) {
+					forgotAny = true
+				}
 			} else {
 				unavailable[root.Root] = root.VCS
 			}
@@ -168,15 +173,52 @@ func (s *Server) reconcileGraphRoots(ctx context.Context) {
 	s.graph.mu.Unlock()
 	// Refresh known repositories even when rediscovery fails, allowing the
 	// service to retain and explicitly mark the last successful graph stale.
-	for _, repo := range s.graph.service.Repositories() {
+	// When forceRefresh is false, skip git snapshots for healthy repos whose
+	// VCS metadata fingerprint has not changed since the last refresh.
+	refreshedAny := false
+	currentRepos := s.graph.service.Repositories()
+	activeIDs := make(map[string]struct{}, len(currentRepos))
+	for _, repo := range currentRepos {
+		activeIDs[repo.ID] = struct{}{}
 		if ctx.Err() != nil {
 			return
 		}
+		var sig string
+		root, _, rootErr := s.graph.service.Root(repo.ID)
+		if rootErr == nil {
+			sig = graphMetadataFingerprint(root)
+		}
+		if !forceRefresh && rootErr == nil && !repo.ObservedAt.IsZero() && repo.Status != "stale" && repo.Status != "unavailable" {
+			s.graph.mu.Lock()
+			prevSig := s.graph.lastRefreshSig[repo.ID]
+			s.graph.mu.Unlock()
+			if prevSig != "" && prevSig == sig {
+				continue
+			}
+		}
 		scanCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
-		_, _ = s.graph.service.Snapshot(scanCtx, repo.ID, "", true)
+		snap, snapErr := s.graph.service.Snapshot(scanCtx, repo.ID, "", true)
 		cancel()
+		refreshedAny = true
+		if snapErr == nil && !snap.Stale && sig != "" {
+			s.graph.mu.Lock()
+			if s.graph.lastRefreshSig == nil {
+				s.graph.lastRefreshSig = map[string]string{}
+			}
+			s.graph.lastRefreshSig[repo.ID] = sig
+			s.graph.mu.Unlock()
+		}
 	}
-	s.observeWorktrees(ctx)
+	s.graph.mu.Lock()
+	for id := range s.graph.lastRefreshSig {
+		if _, ok := activeIDs[id]; !ok {
+			delete(s.graph.lastRefreshSig, id)
+		}
+	}
+	s.graph.mu.Unlock()
+	if forceRefresh || refreshedAny || forgotAny {
+		s.observeWorktrees(ctx)
+	}
 }
 
 // anchoredRoot is what to remember for a root that registered: the repository's

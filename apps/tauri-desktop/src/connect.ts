@@ -47,7 +47,7 @@ export function createConnector(deps: ConnectDeps): Connector {
       if (!compat.compatible) {
         deps.setStatus({
           kind: "err",
-          text: `daemon ${h.version} — blocked`,
+          text: `daemon ${h.version}: blocked`,
           compatReason: `incompatible: ${compat.reason}`,
         });
         return;
@@ -84,7 +84,7 @@ export function createConnector(deps: ConnectDeps): Connector {
             active?.();
             deps.setStatus({
               kind: "warn",
-              text: "stream interrupted — reconnecting…",
+              text: "stream interrupted: reconnecting…",
             });
           }
         });
@@ -106,7 +106,7 @@ export function createConnector(deps: ConnectDeps): Connector {
       stopStream = null;
       deps.setStatus({
         kind: "err",
-        text: "engine offline — waiting for firehosed…",
+        text: "engine offline: waiting for firehosed…",
       });
     }
   }

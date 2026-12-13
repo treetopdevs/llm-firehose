@@ -49,7 +49,7 @@ export function createSharedFiles(now: () => number = Date.now) {
     if (!rows) { body.append(el('p', {}, 'Load shared files to inspect recorded file observations.')); return; }
     const lanes = sharedFileLanes(rows, sessions);
     const participants = lanes.flatMap((lane, laneIndex) => lane.members.map((member, memberIndex) => ({ lane, member, laneIndex, memberIndex })));
-    if (stale || attentionStale || !connected) body.append(el('p', { class: 'airspace-notice stale' }, 'Stale shared-file lanes — one or both snapshots need refresh.'));
+    if (stale || attentionStale || !connected) body.append(el('p', { class: 'airspace-notice stale' }, 'Stale shared-file lanes: one or both snapshots need refresh.'));
     page = Math.min(page, Math.max(0, Math.ceil(participants.length / 40) - 1));
     body.append(el('p', {}, `${lanes.length} shared file lanes; ${participants.length} participants. Showing ${participants.length ? page * 40 + 1 : 0}–${Math.min((page + 1) * 40, participants.length)}. Lanes may continue across pages.`));
     if (!lanes.length) body.append(el('p', {}, 'No shared recorded files match these exact strings and eligible sessions. No lane does not prove no shared file.'));

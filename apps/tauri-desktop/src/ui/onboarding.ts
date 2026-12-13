@@ -59,13 +59,13 @@ export function createOnboarding(onDone: () => void): HTMLElement {
     card.append(
       el("h2", {}, "Welcome to Agent Firehose"),
       el("p", {}, "A live timeline of what your AI coding agents are doing. Everything stays on this machine."),
-      el("h3", {}, "1 / 3 — choose how much to capture"),
+      el("h3", {}, "1 / 3: choose how much to capture"),
     );
     const status = el("p", { class: "dim", role: "status" }, "");
     for (const { mode, blurb } of PRIVACY_MODES) {
       const input = el("input", { type: "radio", name: "onboarding-privacy", value: mode, id: `onboarding-mode-${mode}` }) as HTMLInputElement;
       input.checked = mode === "balanced";
-      card.append(el("label", { class: "mode-option", for: input.id }, input, el("strong", {}, mode), el("span", { class: "dim" }, ` — ${blurb}`)));
+      card.append(el("label", { class: "mode-option", for: input.id }, input, el("strong", {}, mode), el("span", { class: "dim" }, `: ${blurb}`)));
     }
     card.append(el("p", { class: "dim" }, "You can change this later in Settings."));
     const next = el("button", { class: "primary" }, "Continue");
@@ -91,7 +91,7 @@ export function createOnboarding(onDone: () => void): HTMLElement {
   function stepAdapters() {
     clear(card);
     card.append(
-      el("h3", {}, "2 / 3 — wire up your agents"),
+      el("h3", {}, "2 / 3: wire up your agents"),
       el("p", { class: "dim" }, "Codex messages stream from local rollouts; hooks add lifecycle and tool activity. Codex will ask you to review hook trust in /hooks."),
       el("p", {}, "The install buttons for each agent live in Doctor. When this setup ends, Doctor opens so you can wire up the agents you use."),
     );
@@ -105,7 +105,7 @@ export function createOnboarding(onDone: () => void): HTMLElement {
 
   async function stepVerify() {
     clear(card);
-    card.append(el("h3", {}, "3 / 3 — verify"));
+    card.append(el("h3", {}, "3 / 3: verify"));
     const list = el("div", { class: "doctor-list" });
     card.append(list);
     try {

@@ -36,6 +36,9 @@ func (e *Engine) Run(ctx context.Context) error {
 	e.run.mu.Unlock()
 	defer func() {
 		e.closeSubscriptions(nil)
+		if closer, ok := e.writer.(interface{ Close() error }); ok {
+			_ = closer.Close()
+		}
 		e.run.mu.Lock()
 		e.run.running = false
 		e.run.mu.Unlock()
