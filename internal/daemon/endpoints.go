@@ -168,12 +168,32 @@ func (s *Server) handleInstall(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, map[string]any{"ok": true, "detail": detail})
 }
 
+type exportWriteTracker struct {
+	http.ResponseWriter
+	wrote bool
+}
+
+func (t *exportWriteTracker) Write(p []byte) (int, error) {
+	if len(p) > 0 {
+		t.wrote = true
+	}
+	return t.ResponseWriter.Write(p)
+}
+
 func (s *Server) handleExport(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/x-ndjson")
 	w.Header().Set("X-Firehose-Export-Version", fmt.Sprint(capture.ExportVersion))
-	if _, err := s.engine.Export(w); err != nil {
-		// Headers are already sent; the truncated body is the best signal left.
-		return
+	tw := &exportWriteTracker{ResponseWriter: w}
+	if _, err := s.engine.Export(tw); err != nil {
+		if !tw.wrote {
+			w.Header().Del("Content-Type")
+			w.Header().Del("X-Firehose-Export-Version")
+			http.Error(w, "could not export history", http.StatusInternalServerError)
+			return
+		}
+		// Partial NDJSON records were already written; abort the HTTP transfer
+		// so clients receive a transport error instead of a clean truncated 200.
+		panic(http.ErrAbortHandler)
 	}
 }
 

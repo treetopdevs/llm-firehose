@@ -1087,3 +1087,119 @@ func TestWatcherLegacyEpochlessSnapshotReplaysLegacyWAL(t *testing.T) {
 		t.Fatalf("got %+v, want only line 'two' with session s1", got)
 	}
 }
+
+func TestWatcherParseErrorWithFailedParserRestoreDoesNotPanic(t *testing.T) {
+	root := t.TempDir()
+	state := filepath.Join(t.TempDir(), "state.json")
+	path := filepath.Join(root, "bad.jsonl")
+
+	failRestore := false
+	opts := testOptions(t, root, state, func(ev event.Event) error { return nil })
+	opts.NewParser = func(snapshot json.RawMessage) (Parser, error) {
+		if failRestore {
+			return nil, errors.New("restore failed")
+		}
+		return newTestParser(snapshot)
+	}
+	w := New(opts)
+	defer w.Close()
+	if err := w.Initialize(); err != nil {
+		t.Fatal(err)
+	}
+	// Skipped line sets dirtySkipped=true, then malformed JSON triggers NewParser(before).
+	if err := os.WriteFile(path, []byte(`{"type":"skip","session":"s1"}`+"\n"+`{corrupt`+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// First poll builds the new parser normally, then fails on restore after parse error.
+	calls := 0
+	w.options.NewParser = func(snapshot json.RawMessage) (Parser, error) {
+		calls++
+		if calls >= 2 && failRestore {
+			return nil, errors.New("restore failed")
+		}
+		return newTestParser(snapshot)
+	}
+	failRestore = true
+	if err := w.Poll(context.Background()); err == nil || !strings.Contains(err.Error(), "restore failed") {
+		t.Fatalf("expected restore failed error without panic, got %v", err)
+	}
+}
+
+func TestWatcherRestartDoesNotSkipLogCreatedBetweenFullScans(t *testing.T) {
+	root := t.TempDir()
+	state := filepath.Join(t.TempDir(), "state.json")
+
+	oldDir := filepath.Join(root, "2024", "06", "01")
+	hotDir := filepath.Join(root, "2026", "12", "12")
+	if err := os.MkdirAll(oldDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(hotDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	hotFile := filepath.Join(hotDir, "hot.jsonl")
+	if err := os.WriteFile(hotFile, []byte(`{"session":"hot","text":"init"}`+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	quiet := time.Now().Add(-10 * time.Minute)
+	for _, d := range []string{oldDir, filepath.Dir(oldDir), filepath.Dir(filepath.Dir(oldDir)), hotDir, filepath.Dir(hotDir), filepath.Dir(filepath.Dir(hotDir)), root} {
+		_ = os.Chtimes(d, quiet, quiet)
+	}
+
+	var got1 []event.Event
+	opts1 := testOptions(t, root, state, func(ev event.Event) error {
+		got1 = append(got1, ev)
+		return nil
+	})
+	opts1.FullScanInterval = time.Hour
+	w1 := New(opts1)
+	now := time.Now()
+	w1.now = func() time.Time { return now }
+	if err := w1.Initialize(); err != nil {
+		t.Fatal(err)
+	}
+	if err := w1.Poll(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+
+	// Backdate DiscoveryAt to simulate a full scan completed 20s ago, create
+	// a new log 15s ago (after DiscoveryAt, before SavedAt = now), and advance
+	// SavedAt via an unrelated hot-file write + compaction without a full scan.
+	w1.state.DiscoveryAt = time.Now().UTC().Add(-20 * time.Second)
+	newLog := filepath.Join(oldDir, "missed-if-savedat-used.jsonl")
+	if err := os.WriteFile(newLog, []byte(`{"session":"late","text":"must-deliver"}`+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	createdAt := time.Now().UTC().Add(-15 * time.Second)
+	_ = os.Chtimes(newLog, createdAt, createdAt)
+
+	if err := appendLine(hotFile, `{"text":"hot-2"}`); err != nil {
+		t.Fatal(err)
+	}
+	now = now.Add(time.Second)
+	if err := w1.Poll(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if err := w1.compact(); err != nil {
+		t.Fatal(err)
+	}
+	_ = w1.Close()
+
+	// Restart: DiscoveryAt must preserve the last completed discovery boundary,
+	// so newLog is delivered from byte 0 rather than baselined as old history.
+	var got2 []event.Event
+	w2 := New(testOptions(t, root, state, func(ev event.Event) error {
+		got2 = append(got2, ev)
+		return nil
+	}))
+	defer w2.Close()
+	if err := w2.Initialize(); err != nil {
+		t.Fatal(err)
+	}
+	if err := w2.Poll(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if len(got2) != 1 || got2[0].Summary != "must-deliver" {
+		t.Fatalf("restart skipped log created between full scans: got %+v, want [must-deliver]", got2)
+	}
+}

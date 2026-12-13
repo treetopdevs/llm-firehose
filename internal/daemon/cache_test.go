@@ -3,8 +3,12 @@ package daemon
 import (
 	"context"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -197,5 +201,65 @@ func TestWorktreesETagInvalidatesOnPrivacyChangeAndBootRestart(t *testing.T) {
 	resp3.Body.Close()
 	if resp3.StatusCode != http.StatusOK {
 		t.Fatalf("restarted server matched stale bootID ETag: status=%d, want 200", resp3.StatusCode)
+	}
+}
+
+func TestIfNoneMatchSplitsOnlyOutsideQuotes(t *testing.T) {
+	if ifNoneMatchMatches([]string{`"a,*,b"`}, `W/"live-etag"`) {
+		t.Fatal(`quoted comma-wildcard "a,*,b" must not match wildcard *`)
+	}
+	if !ifNoneMatchMatches([]string{`"a,*,b", *`}, `W/"live-etag"`) {
+		t.Fatal(`unquoted wildcard after quoted tag must match`)
+	}
+	if !ifNoneMatchMatches([]string{`"x,y", W/"live-etag"`}, `W/"live-etag"`) {
+		t.Fatal(`second ETag in comma-separated list must match`)
+	}
+}
+
+func TestExportMidStreamErrorAbortsHTTPTransfer(t *testing.T) {
+	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+		t.Skip("chmod unreadable file test requires non-root POSIX")
+	}
+	cfg := testConfig(t)
+	engine := testEngine(t, cfg)
+	// Admit a large event on day 1 (>4 KiB so net/http flushes headers/body) and day 2.
+	large := strings.Repeat("x", 8192)
+	if _, err := engine.Admit(context.Background(), event.Event{
+		ID:       "exp-day1",
+		Time:     time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC),
+		Source:   "generic",
+		Category: event.CategoryMeta,
+		Summary:  large,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := engine.Admit(context.Background(), event.Event{
+		ID:       "exp-day2",
+		Time:     time.Date(2026, 12, 2, 12, 0, 0, 0, time.UTC),
+		Source:   "generic",
+		Category: event.CategoryMeta,
+		Summary:  "day2",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	day2 := filepath.Join(cfg.SpoolDir, "2026-12-02.ndjson")
+	if err := os.Chmod(day2, 0o000); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(day2, 0o600) })
+
+	srv := New(engine, cfg, t.TempDir(), "test-version")
+	ts := httptest.NewServer(srv.Handler())
+	t.Cleanup(ts.Close)
+
+	resp, err := http.Post(ts.URL+"/export", "application/json", nil)
+	if err != nil {
+		// Aborted before headers flushed is also a clean client error.
+		return
+	}
+	defer resp.Body.Close()
+	_, readErr := io.ReadAll(resp.Body)
+	if resp.StatusCode == http.StatusOK && readErr == nil {
+		t.Fatal("partial export returned HTTP 200 with clean EOF instead of aborting transfer")
 	}
 }

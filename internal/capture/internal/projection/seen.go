@@ -15,48 +15,48 @@ import (
 )
 
 const (
-	seenColdMagic      = "AFSEEN01"
-	seenColdRecordSize = 18 // [16]byte id + uint16 dayIdx
+	seenColdMagic      = "AFSEEN02"
+	seenColdRecordSize = 20 // [16]byte id + uint32 dayIdx
 	seenColdHeaderSize = 8 + 4 + 4 + 257*4
 	seenBloomBitsPerID = 10
 )
 
-// dayTable interns UTC YYYY-MM-DD day strings to 1-based uint16 indices so
-// millions of events share a few hundred strings instead of allocating per event.
+// dayTable interns UTC YYYY-MM-DD day strings to 1-based uint32 indices so
+// millions of events share a few hundred strings without wrapping.
 type dayTable struct {
 	days  []string // index 0 is ""
-	byDay map[string]uint16
+	byDay map[string]uint32
 }
 
 func newDayTable() *dayTable {
 	return &dayTable{
 		days:  []string{""},
-		byDay: map[string]uint16{},
+		byDay: map[string]uint32{},
 	}
 }
 
-func (d *dayTable) intern(day string) uint16 {
+func (d *dayTable) intern(day string) uint32 {
 	if day == "" {
 		return 0
 	}
 	if idx, ok := d.byDay[day]; ok {
 		return idx
 	}
-	idx := uint16(len(d.days))
+	idx := uint32(len(d.days))
 	d.days = append(d.days, day)
 	d.byDay[day] = idx
 	return idx
 }
 
-func (d *dayTable) name(idx uint16) string {
+func (d *dayTable) name(idx uint32) string {
 	if int(idx) >= len(d.days) {
 		return ""
 	}
 	return d.days[idx]
 }
 
-// addDayIdx maintains a sorted deduplicated slice of uint16 day indices.
-func addDayIdx(days []uint16, idx uint16) []uint16 {
+// addDayIdx maintains a sorted deduplicated slice of uint32 day indices.
+func addDayIdx(days []uint32, idx uint32) []uint32 {
 	if idx == 0 {
 		return days
 	}
@@ -102,15 +102,15 @@ func lowerHexNibble(c byte) (byte, bool) {
 
 type coldSeenRecord struct {
 	ID  [16]byte
-	Day uint16
+	Day uint32
 }
 
 // seenIndex maps each seen event ID to its canonical day index using a
 // pointer-free hot map for 32-hex IDs, a small fallback map for non-hex IDs,
 // and an optional disposable on-disk sorted index + Bloom filter for cold days.
 type seenIndex struct {
-	hotHex map[[16]byte]uint16
-	other  map[string]uint16
+	hotHex map[[16]byte]uint32
+	other  map[string]uint32
 
 	coldPath       string
 	coldFile       *os.File
@@ -123,8 +123,8 @@ type seenIndex struct {
 
 func newSeenIndex() *seenIndex {
 	return &seenIndex{
-		hotHex: map[[16]byte]uint16{},
-		other:  map[string]uint16{},
+		hotHex: map[[16]byte]uint32{},
+		other:  map[string]uint32{},
 	}
 }
 
@@ -137,7 +137,7 @@ func (s *seenIndex) close() error {
 	return err
 }
 
-func (s *seenIndex) lookup(id string) uint16 {
+func (s *seenIndex) lookup(id string) uint32 {
 	if id == "" {
 		return 0
 	}
@@ -155,7 +155,7 @@ func (s *seenIndex) lookup(id string) uint16 {
 
 // add records id -> dayIdx if absent and returns the canonical dayIdx and
 // whether id was newly added.
-func (s *seenIndex) add(id string, dayIdx uint16) (uint16, bool) {
+func (s *seenIndex) add(id string, dayIdx uint32) (uint32, bool) {
 	if id == "" {
 		return 0, true
 	}
@@ -203,7 +203,7 @@ func (s *seenIndex) bloomMayContain(id [16]byte) bool {
 		(s.coldBloom[b3>>6]&(1<<(b3&63))) != 0
 }
 
-func (s *seenIndex) lookupCold(target [16]byte) uint16 {
+func (s *seenIndex) lookupCold(target [16]byte) uint32 {
 	if s.coldFile == nil || s.coldCount == 0 {
 		return 0
 	}
@@ -214,7 +214,7 @@ func (s *seenIndex) lookupCold(target [16]byte) uint16 {
 	}
 	var recBuf [seenColdRecordSize]byte
 	// Binary search until the remaining range fits inside one 4 KiB page read.
-	const pageRecords = 220 // 220 * 18 = 3960 bytes
+	const pageRecords = 200 // 200 * 20 = 4000 bytes
 	for hi-lo > pageRecords {
 		mid := lo + (hi-lo)/2
 		off := s.coldDataOffset + int64(mid)*seenColdRecordSize
@@ -223,7 +223,7 @@ func (s *seenIndex) lookupCold(target [16]byte) uint16 {
 		}
 		cmp := bytes.Compare(recBuf[:16], target[:])
 		if cmp == 0 {
-			return binary.LittleEndian.Uint16(recBuf[16:18])
+			return binary.LittleEndian.Uint32(recBuf[16:20])
 		}
 		if cmp < 0 {
 			lo = mid + 1
@@ -243,7 +243,7 @@ func (s *seenIndex) lookupCold(target [16]byte) uint16 {
 		off := m * seenColdRecordSize
 		cmp := bytes.Compare(slice[off:off+16], target[:])
 		if cmp == 0 {
-			return binary.LittleEndian.Uint16(slice[off+16 : off+18])
+			return binary.LittleEndian.Uint32(slice[off+16 : off+20])
 		}
 		if cmp < 0 {
 			l = m + 1
@@ -257,9 +257,10 @@ func (s *seenIndex) lookupCold(target [16]byte) uint16 {
 // spillCold writes all hex IDs whose day index is not in keepDays to a sorted
 // on-disk binary index file, returns its SHA-256 digest computed inline while
 // writing (avoiding save-side TOCTOU), and frees spilled IDs from hotHex. On
-// any error after closing an existing coldFile, existing cold records are
-// restored into hotHex so lookups and exact-ID dedupe never lose cold IDs.
-func (s *seenIndex) spillCold(path string, keepDays map[uint16]bool) ([32]byte, error) {
+// any error or concurrent path replacement after closing an existing coldFile,
+// existing cold records are restored into hotHex so lookups and exact-ID dedupe
+// never lose or mismatch cold IDs.
+func (s *seenIndex) spillCold(path string, keepDays map[uint32]bool) ([32]byte, error) {
 	var zero [32]byte
 	var existing []coldSeenRecord
 	var records []coldSeenRecord
@@ -271,7 +272,7 @@ func (s *seenIndex) spillCold(path string, keepDays map[uint16]bool) ([32]byte, 
 		}
 		records = append(records, existing...)
 	}
-	hotNext := make(map[[16]byte]uint16, 1024)
+	hotNext := make(map[[16]byte]uint32, 1024)
 	for id, day := range s.hotHex {
 		if keepDays[day] {
 			hotNext[id] = day
@@ -352,7 +353,7 @@ func (s *seenIndex) spillCold(path string, keepDays map[uint16]bool) ([32]byte, 
 	var recBuf [seenColdRecordSize]byte
 	for _, r := range records {
 		copy(recBuf[0:16], r.ID[:])
-		binary.LittleEndian.PutUint16(recBuf[16:18], r.Day)
+		binary.LittleEndian.PutUint32(recBuf[16:20], r.Day)
 		if _, err := mw.Write(recBuf[:]); err != nil {
 			_ = tmp.Close()
 			cleanup()
@@ -365,6 +366,12 @@ func (s *seenIndex) spillCold(path string, keepDays map[uint16]bool) ([32]byte, 
 		return zero, err
 	}
 	if err := tmp.Sync(); err != nil {
+		_ = tmp.Close()
+		cleanup()
+		return zero, err
+	}
+	tmpInfo, err := tmp.Stat()
+	if err != nil {
 		_ = tmp.Close()
 		cleanup()
 		return zero, err
@@ -382,16 +389,9 @@ func (s *seenIndex) spillCold(path string, keepDays map[uint16]bool) ([32]byte, 
 		s.coldBloomBits = 0
 		s.coldPath = ""
 	}
-	oldPath := s.coldPath
 	_ = s.close()
 	if err := os.Rename(tmpPath, path); err != nil {
 		cleanup()
-		if oldPath != "" && s.coldCount > 0 {
-			if reopened, openErr := os.Open(oldPath); openErr == nil {
-				s.coldFile = reopened
-				return zero, err
-			}
-		}
 		restoreInMemory()
 		return zero, err
 	}
@@ -399,6 +399,15 @@ func (s *seenIndex) spillCold(path string, keepDays map[uint16]bool) ([32]byte, 
 	if err != nil {
 		restoreInMemory()
 		return zero, err
+	}
+	openedInfo, err := f.Stat()
+	if err != nil || !os.SameFile(tmpInfo, openedInfo) {
+		_ = f.Close()
+		restoreInMemory()
+		if err != nil {
+			return zero, err
+		}
+		return zero, errors.New("seen cold index replaced concurrently during spill")
 	}
 	var sum [32]byte
 	copy(sum[:], h.Sum(nil))
@@ -507,7 +516,7 @@ func (s *seenIndex) readAllCold() ([]coldSeenRecord, error) {
 	for i := range out {
 		off := i * seenColdRecordSize
 		copy(out[i].ID[:], buf[off:off+16])
-		out[i].Day = binary.LittleEndian.Uint16(buf[off+16 : off+18])
+		out[i].Day = binary.LittleEndian.Uint32(buf[off+16 : off+20])
 	}
 	return out, nil
 }

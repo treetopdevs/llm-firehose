@@ -152,8 +152,8 @@ func TestBuildWithCacheWarmAppendInvalidateAndCorruptRecovery(t *testing.T) {
 	assertViewsEqual(t, cold, want1)
 	_ = cold.Close()
 
-	v1Dir := filepath.Join(cacheDir, "v1")
-	snapPath := filepath.Join(v1Dir, snapshotFileName)
+	v2Dir := filepath.Join(cacheDir, snapshotSubdir)
+	snapPath := filepath.Join(v2Dir, snapshotFileName)
 	snapInfoBefore, err := os.Stat(snapPath)
 	if err != nil {
 		t.Fatalf("expected snapshot after cold build: %v", err)
@@ -168,7 +168,7 @@ func TestBuildWithCacheWarmAppendInvalidateAndCorruptRecovery(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if loaded, _, _, covered, ok := tryLoadSnapshot(v1Dir, dir, meta1); !ok || covered != 3 {
+	if loaded, _, _, covered, ok := tryLoadSnapshot(v2Dir, dir, meta1); !ok || covered != 3 {
 		t.Fatalf("expected warm snapshot hit with covered=3, got ok=%v covered=%d", ok, covered)
 	} else {
 		_ = loaded.Close()
@@ -194,30 +194,80 @@ func TestBuildWithCacheWarmAppendInvalidateAndCorruptRecovery(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, _ = f.WriteString(`{"schema_version":1,"id":"000000000000000000000000000000a2","time":"2026-10-04T10:00:00Z","source":"claude-code","session_id":"s-day4","category":"file","name":"PostToolUse:Edit","repo_id":"/repo/x","payload":{"file_path":"/repo/x/b.go"}}` + "\n")
-	f.Close()
+	if _, err := f.WriteString(`{"schema_version":1,"id":"000000000000000000000000000000a2","time":"2026-10-04T10:00:00Z","source":"claude-code","session_id":"s-day4","category":"file","name":"PostToolUse:Edit","repo_id":"/repo/x","payload":{"file_path":"/repo/x/b.go"}}` + "\n"); err != nil {
+		_ = f.Close()
+		t.Fatal(err)
+	}
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
 
 	want2 := referenceBuild(t, dir)
 	warm2, err := BuildWithCache(dir, cacheDir)
 	if err != nil {
 		t.Fatalf("warm after tail append: %v", err)
 	}
+	if warm2.EventDay("000000000000000000000000000000a2") != "2026-10-04" {
+		t.Fatalf("warm catch-up missed appended day-4 event")
+	}
 	assertViewsEqual(t, warm2, want2)
 	_ = warm2.Close()
 
-	// Mutate a closed past day file: cache manifest must invalidate automatically.
-	fOld, err := os.OpenFile(filepath.Join(dir, "2026-10-01.ndjson"), os.O_APPEND|os.O_WRONLY, 0o644)
+	// Replace a closed past day file with identical byte size and preserved mtime:
+	// HeadTailSHA256 in the manifest must still invalidate the snapshot.
+	day1Path := filepath.Join(dir, "2026-10-01.ndjson")
+	origInfo, err := os.Stat(day1Path)
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, _ = fOld.WriteString(`{"schema_version":1,"id":"000000000000000000000000000000a3","time":"2026-10-01T23:59:00Z","source":"generic","session_id":"s-mutated","category":"meta","summary":"late"}` + "\n")
-	fOld.Close()
+	origBytes, err := os.ReadFile(day1Path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	replacedBytes := append([]byte(nil), origBytes...)
+	// Flip one safe ASCII character inside the first line keeping exact length.
+	if idx := strings.Index(string(replacedBytes), `"generic"`); idx >= 0 {
+		copy(replacedBytes[idx:], `"genaric"`)
+	} else {
+		replacedBytes[0] = ' '
+	}
+	if err := os.WriteFile(day1Path, replacedBytes, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(day1Path, origInfo.ModTime(), origInfo.ModTime()); err != nil {
+		t.Fatal(err)
+	}
+	metaReplaced, err := statSpoolFiles(files1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if loaded, _, _, _, ok := tryLoadSnapshot(v2Dir, dir, metaReplaced); ok {
+		_ = loaded.Close()
+		t.Fatal("expected snapshot miss after same-size/same-mtime replacement of closed day")
+	}
+	// Restore original day1 content before append mutation check.
+	if err := os.WriteFile(day1Path, origBytes, 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// Mutate a closed past day file: cache manifest must invalidate automatically.
+	fOld, err := os.OpenFile(day1Path, os.O_APPEND|os.O_WRONLY, 0o644)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := fOld.WriteString(`{"schema_version":1,"id":"000000000000000000000000000000a3","time":"2026-10-01T23:59:00Z","source":"generic","session_id":"s-mutated","category":"meta","summary":"late"}` + "\n"); err != nil {
+		_ = fOld.Close()
+		t.Fatal(err)
+	}
+	if err := fOld.Close(); err != nil {
+		t.Fatal(err)
+	}
 
 	metaMut, err := statSpoolFiles(files1)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if loaded, _, _, _, ok := tryLoadSnapshot(v1Dir, dir, metaMut); ok {
+	if loaded, _, _, _, ok := tryLoadSnapshot(v2Dir, dir, metaMut); ok {
 		_ = loaded.Close()
 		t.Fatal("expected snapshot miss after mutating closed past day")
 	}
@@ -249,19 +299,21 @@ func TestBuildWithCacheWarmAppendInvalidateAndCorruptRecovery(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if loaded, _, _, covered, ok := tryLoadSnapshot(v1Dir, dir, meta5); !ok || covered != 4 {
+	if loaded, _, _, covered, ok := tryLoadSnapshot(v2Dir, dir, meta5); !ok || covered != 4 {
 		t.Fatalf("expected rolled snapshot hit with covered=4, got ok=%v covered=%d", ok, covered)
 	} else {
 		_ = loaded.Close()
 	}
 
 	// Corrupt cold seen index alone first: SHA-256 verification must fail open.
-	coldPath := filepath.Join(v1Dir, coldSeenFileName)
+	coldPath := filepath.Join(v2Dir, coldSeenFileName)
 	if _, err := os.Stat(coldPath); err != nil {
 		t.Fatalf("expected cold seen index at %s: %v", coldPath, err)
 	}
-	_ = os.WriteFile(coldPath, []byte("corrupt-cold-seen"), 0o600)
-	if loaded, _, _, _, ok := tryLoadSnapshot(v1Dir, dir, meta5); ok {
+	if err := os.WriteFile(coldPath, []byte("corrupt-cold-seen"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if loaded, _, _, _, ok := tryLoadSnapshot(v2Dir, dir, meta5); ok {
 		_ = loaded.Close()
 		t.Fatal("expected snapshot miss after corrupting cold seen index")
 	}
@@ -272,20 +324,22 @@ func TestBuildWithCacheWarmAppendInvalidateAndCorruptRecovery(t *testing.T) {
 	assertViewsEqual(t, recoveredCold, want4)
 	_ = recoveredCold.Close()
 
-	// Corrupt all cache files in v1: BuildWithCache must silently fail open to full rebuild.
-	entries, err := os.ReadDir(v1Dir)
+	// Corrupt all cache files in v2: BuildWithCache must silently fail open to full rebuild.
+	entries, err := os.ReadDir(v2Dir)
 	if err != nil || len(entries) == 0 {
-		t.Fatalf("expected cache files in %s, err=%v", v1Dir, err)
+		t.Fatalf("expected cache files in %s, err=%v", v2Dir, err)
 	}
 	corrupted := 0
 	for _, e := range entries {
 		if !e.IsDir() {
-			_ = os.WriteFile(filepath.Join(v1Dir, e.Name()), []byte("corrupt-cache-bytes"), 0o600)
+			if err := os.WriteFile(filepath.Join(v2Dir, e.Name()), []byte("corrupt-cache-bytes"), 0o600); err != nil {
+				t.Fatal(err)
+			}
 			corrupted++
 		}
 	}
 	if corrupted == 0 {
-		t.Fatalf("expected at least one cache file to corrupt in %s", v1Dir)
+		t.Fatalf("expected at least one cache file to corrupt in %s", v2Dir)
 	}
 	recovered, err := BuildWithCache(dir, cacheDir)
 	if err != nil {
@@ -341,7 +395,7 @@ func TestBuildWithCacheSkipsSingleOpenDay(t *testing.T) {
 	}
 	defer ix.Close()
 
-	if _, err := os.Stat(filepath.Join(cacheDir, "v1", snapshotFileName)); !os.IsNotExist(err) {
+	if _, err := os.Stat(filepath.Join(cacheDir, snapshotSubdir, snapshotFileName)); !os.IsNotExist(err) {
 		t.Fatalf("single open day should not write closed-day snapshot, stat err=%v", err)
 	}
 	if ix.EventDay("000000000000000000000000000000b1") != "2026-10-01" {
@@ -359,7 +413,7 @@ func TestSeenIndexSpillColdFailureRetainsColdIDs(t *testing.T) {
 	id2 := fmt.Sprintf("%032x", 2)
 	s.add(id1, 1)
 	s.add(id2, 2)
-	if _, err := s.spillCold(coldPath, map[uint16]bool{2: true}); err != nil {
+	if _, err := s.spillCold(coldPath, map[uint32]bool{2: true}); err != nil {
 		t.Fatalf("initial spillCold: %v", err)
 	}
 	if s.coldCount != 1 || s.lookup(id1) != 1 {
@@ -367,15 +421,12 @@ func TestSeenIndexSpillColdFailureRetainsColdIDs(t *testing.T) {
 	}
 
 	// Make target path a directory so os.Rename fails after s.close(), and
-	// remove the old file path before spill so reopen cannot succeed either.
+	// verify lookup restores existing cold records into hotHex.
 	blockerDir := filepath.Join(dir, "blocker-dir")
 	if err := os.MkdirAll(blockerDir, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	// Remove oldPath after readAllCold cannot be simulated directly, so pass a
-	// directory as the target and verify lookup still returns 1 either via
-	// reopened oldPath or restored hotHex.
-	if _, err := s.spillCold(blockerDir, map[uint16]bool{}); err == nil {
+	if _, err := s.spillCold(blockerDir, map[uint32]bool{}); err == nil {
 		t.Fatal("expected spillCold into existing directory to fail")
 	}
 	if got := s.lookup(id1); got != 1 {
@@ -395,6 +446,10 @@ func TestBuildEquivalenceSlimEdgeCases(t *testing.T) {
 		`{"schema_version":1,"id":"000000000000000000000000000000c2","time":"2026-10-01T08:01:00Z","source":"codex","session_id":"s-esc","category":"tool","repo_id":"/repo/r","worktree_id":"/repo/r","summary":"patch","payload":{"tool_name":"apply\u005fpatch","input":"*** Begin Patch\n*** Update File: escaped.go\n*** End Patch"}}`,
 		`{"schema_version":1,"id":"000000000000000000000000000000c3","time":"2026-10-01T08:02:00Z","source":"generic","category":"meta","summary":"dup payload","payload":123,"payload":{}}`,
 		`{"schema_version":1,"id":"000000000000000000000000000000c4","time":"2026-10-01T08:03:00Z","source":"generic","category":"meta","summary":"dup raw","raw":123,"raw":"ok"}`,
+		`{"schema_version":1,"id":"000000000000000000000000000000c5","time":"2026-10-01T08:04:00Z","source":"codex","session_id":"s-dup-obj","category":"meta","summary":"merged","payload":{"session_title":"Merged Title"},"payload":{"other":true}}`,
+		`{"schema_version":1,"id":"000000000000000000000000000000c6","time":"2026-10-01T08:05:00Z","source":"claude-code","session_id":"s-raw-null","category":"shell","name":"PostToolUse:Bash","repo_id":"/repo/r","worktree_id":"/repo/r","summary":"git commit","raw":"{\"tool_name\":\"Bash\",\"tool_input\":{\"command\":\"git commit -m ok\"}}","raw":null}`,
+		`{"schema_version":1,"id":"000000000000000000000000000000c7","time":"2026-10-01T08:06:00Z","source":"generic","category":"meta","summary":"overflow","payload":{"n":1e999}}`,
+		`{"schema_version":1,"id":"000000000000000000000000000000c8","time":"2026-10-01T08:07:00Z","source":"generic","category":"meta","summary":"finite","payload":{"big":1e308,"tiny":1e-500}}`,
 	}, "\n") + "\n"
 	writeDayFile(t, dir, "2026-10-01", []byte(lines))
 	assertBuildEquivalent(t, dir)
@@ -404,15 +459,28 @@ func TestBuildEquivalenceSlimEdgeCases(t *testing.T) {
 		t.Fatal(err)
 	}
 	if !ix.ReadGap() {
-		t.Fatal("expected readGap from duplicate wrong-type payload/raw keys")
+		t.Fatal("expected readGap from invalid/overflowing payload/raw records")
 	}
 	sess, ok := ix.Session("s-esc")
 	if !ok || sess.Title != "Escaped Title" {
 		t.Fatalf("unicode-escaped session_title lost: ok=%v title=%q", ok, sess.Title)
 	}
+	mergedSess, ok := ix.Session("s-dup-obj")
+	if !ok || mergedSess.Title != "Merged Title" {
+		t.Fatalf("duplicate payload merge lost session_title: ok=%v title=%q", ok, mergedSess.Title)
+	}
+	if ix.EventDay("000000000000000000000000000000c7") != "" {
+		t.Fatal("overflowing payload number 1e999 should be rejected as read gap")
+	}
+	if ix.EventDay("000000000000000000000000000000c8") != "2026-10-01" {
+		t.Fatal("finite payload numbers 1e308/1e-500 should be accepted")
+	}
 	wts := ix.Worktrees()
 	if len(wts) != 1 || len(wts[0].Paths) != 1 || wts[0].Paths[0] != "escaped.go" {
 		t.Fatalf("unicode-escaped apply_patch path lost: %+v", wts)
+	}
+	if wts[0].LastCommitMark.IsZero() {
+		t.Fatal("raw string followed by raw:null must retain full-mode commit mark")
 	}
 }
 
@@ -443,12 +511,23 @@ func TestBuildWithCacheExcludesActivelyModifiedPastDay(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, _ = f.WriteString(`{"schema_version":1,"id":"00000000000000000000000000000099","time":"2026-10-04T09:00:00Z","source":"generic","category":"meta","summary":"late-catchup"}` + "\n")
-	f.Close()
+	if _, err := f.WriteString(`{"schema_version":1,"id":"00000000000000000000000000000099","time":"2026-10-04T09:00:00Z","source":"generic","category":"meta","summary":"late-catchup"}` + "\n"); err != nil {
+		_ = f.Close()
+		t.Fatal(err)
+	}
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
 
-	files, _ := spool.SpoolDayFiles(dir)
-	meta, _ := statSpoolFiles(files)
-	loaded, _, _, covered, ok := tryLoadSnapshot(filepath.Join(cacheDir, "v1"), dir, meta)
+	files, err := spool.SpoolDayFiles(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	meta, err := statSpoolFiles(files)
+	if err != nil {
+		t.Fatal(err)
+	}
+	loaded, _, _, covered, ok := tryLoadSnapshot(filepath.Join(cacheDir, snapshotSubdir), dir, meta)
 	if !ok || covered != 3 {
 		t.Fatalf("expected warm cache hit covering immutable days 1..3 (covered=3), got ok=%v covered=%d", ok, covered)
 	}
@@ -460,5 +539,27 @@ func TestBuildWithCacheExcludesActivelyModifiedPastDay(t *testing.T) {
 		t.Fatalf("warm BuildWithCache: %v", err)
 	}
 	defer ix2.Close()
+	if ix2.EventDay("00000000000000000000000000000099") != "2026-10-04" {
+		t.Fatal("warm build missed late-catchup event appended to day 4")
+	}
 	assertViewsEqual(t, ix2, want)
+}
+
+func TestWorktreeAddPathDoesNotInternRejectedPaths(t *testing.T) {
+	ix := New()
+	w := &worktreeEntry{
+		sessions: map[worktreeSessionKey]*WorktreeSession{},
+		paths:    map[string]struct{}{},
+	}
+	for i := range maxWorktreePathGuard {
+		w.addPath(fmt.Sprintf("a/%05d.go", i), ix.intern)
+	}
+	rejected := "z/rejected-beyond-guard.go"
+	w.addPath(rejected, ix.intern)
+	if !w.saturated {
+		t.Fatal("expected worktree path set to be marked saturated")
+	}
+	if _, interned := ix.strToID[rejected]; interned {
+		t.Fatalf("rejected worktree path %q should not be retained in projection interner", rejected)
+	}
 }

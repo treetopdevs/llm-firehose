@@ -75,4 +75,18 @@ func TestStartPprofServerLoopbackOnly(t *testing.T) {
 	if crossResp.StatusCode != http.StatusForbidden {
 		t.Fatalf("cross-origin status = %d, want 403", crossResp.StatusCode)
 	}
+
+	rebindReq, err := http.NewRequest(http.MethodGet, "http://"+addr+"/debug/pprof/", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rebindReq.Host = "rebind.evil.example:6060"
+	rebindResp, err := http.DefaultClient.Do(rebindReq)
+	if err != nil {
+		t.Fatalf("DNS-rebind GET /debug/pprof/: %v", err)
+	}
+	rebindResp.Body.Close()
+	if rebindResp.StatusCode != http.StatusForbidden {
+		t.Fatalf("DNS-rebind Host status = %d, want 403", rebindResp.StatusCode)
+	}
 }

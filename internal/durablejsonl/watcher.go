@@ -69,16 +69,18 @@ type cursorFile struct {
 }
 
 type cursorState struct {
-	Epoch   string                `json:"epoch,omitempty"`
-	SavedAt time.Time             `json:"saved_at"`
-	Files   map[string]cursorFile `json:"files"`
+	Epoch       string                `json:"epoch,omitempty"`
+	SavedAt     time.Time             `json:"saved_at"`
+	DiscoveryAt time.Time             `json:"discovery_at,omitempty"`
+	Files       map[string]cursorFile `json:"files"`
 }
 
 type walEntry struct {
-	Epoch   string     `json:"epoch,omitempty"`
-	Path    string     `json:"path"`
-	Cursor  cursorFile `json:"cursor"`
-	SavedAt time.Time  `json:"saved_at,omitempty"`
+	Epoch       string     `json:"epoch,omitempty"`
+	Path        string     `json:"path"`
+	Cursor      cursorFile `json:"cursor"`
+	SavedAt     time.Time  `json:"saved_at,omitempty"`
+	DiscoveryAt time.Time  `json:"discovery_at,omitempty"`
 }
 
 type fileState struct {
@@ -200,7 +202,10 @@ func (w *Watcher) Initialize() error {
 		if walErr != nil {
 			return walErr
 		}
-		w.discoveryWatermark = w.state.SavedAt
+		w.discoveryWatermark = w.state.DiscoveryAt
+		if w.discoveryWatermark.IsZero() {
+			w.discoveryWatermark = w.state.SavedAt
+		}
 		pruned := w.pruneMissingLocked()
 		for path, cursor := range w.state.Files {
 			parser, parserErr := w.options.NewParser(cursor.Parser)
@@ -297,6 +302,9 @@ func (w *Watcher) replayWAL() (bool, error) {
 		if entry.SavedAt.After(w.state.SavedAt) {
 			w.state.SavedAt = entry.SavedAt
 		}
+		if entry.DiscoveryAt.After(w.state.DiscoveryAt) {
+			w.state.DiscoveryAt = entry.DiscoveryAt
+		}
 		records++
 	}
 	_ = f.Close()
@@ -334,6 +342,7 @@ func (w *Watcher) initializeBaseline() error {
 	w.files = map[string]*fileState{}
 	w.observed = map[string]fileStamp{}
 	w.discoveryWatermark = time.Now().UTC()
+	w.state.DiscoveryAt = w.discoveryWatermark
 	for _, path := range w.scan() {
 		state, cursor, err := w.baseline(path)
 		if err != nil {
@@ -449,6 +458,14 @@ func (w *Watcher) Poll(ctx context.Context) error {
 			return err
 		}
 	}
+	if w.walUnsynced > 0 {
+		if err := w.syncWAL(); err != nil {
+			return err
+		}
+		if err := w.maybeCompact(); err != nil {
+			return err
+		}
+	}
 	return nil
 }
 
@@ -535,7 +552,7 @@ func (w *Watcher) readAppends(ctx context.Context, path string, state *fileState
 		if flushErr := flushSkipped(); flushErr != nil && retErr == nil {
 			retErr = flushErr
 		}
-		if wroteWAL {
+		if wroteWAL || w.walUnsynced > 0 {
 			if syncErr := w.syncWAL(); syncErr != nil && retErr == nil {
 				retErr = syncErr
 			}
@@ -570,10 +587,22 @@ func (w *Watcher) readAppends(ctx context.Context, path string, state *fileState
 		}
 		mapped, parseErr := state.parser.ParseLine(line)
 		if parseErr != nil {
-			state.parser, err = w.options.NewParser(before)
-			if err != nil {
-				return finish(err)
+			restored, restoreErr := w.options.NewParser(before)
+			if restoreErr != nil {
+				// Keep state.parser non-nil and skip flushing through a mutated
+				// parser; reset to the last durable checkpoint for next poll.
+				if ckpt, ok := w.state.Files[path]; ok {
+					state.offset = ckpt.Offset
+					state.identity = ckpt.Identity
+					state.lastLineHash = ckpt.LastLineHash
+					if p, pErr := w.options.NewParser(ckpt.Parser); pErr == nil {
+						state.parser = p
+					}
+				}
+				dirtySkipped = false
+				return finish(restoreErr)
 			}
+			state.parser = restored
 			if w.options.ParseWarning != nil {
 				warning := w.options.ParseWarning(before, parseErr)
 				mapped = &warning
@@ -607,7 +636,9 @@ func (w *Watcher) readAppends(ctx context.Context, path string, state *fileState
 		} else {
 			pending.PendingID = mapped.ID
 			pending.PendingNext = next
-			if err := w.appendWAL(path, pending, false); err != nil {
+			// Sync pending record before delivery so PendingID survives host
+			// crashes and prevents duplicate random IDs on restart.
+			if err := w.appendWAL(path, pending, true); err != nil {
 				w.rollbackParser(state, before, path)
 				return finish(err)
 			}
@@ -714,7 +745,13 @@ func (w *Watcher) appendWAL(path string, cursor cursorFile, forceSync bool) erro
 	}
 	now := time.Now().UTC()
 	w.state.SavedAt = now
-	data, err := json.Marshal(walEntry{Epoch: w.state.Epoch, Path: path, Cursor: cursor, SavedAt: now})
+	data, err := json.Marshal(walEntry{
+		Epoch:       w.state.Epoch,
+		Path:        path,
+		Cursor:      cursor,
+		SavedAt:     now,
+		DiscoveryAt: w.state.DiscoveryAt,
+	})
 	if err != nil {
 		return err
 	}
@@ -967,6 +1004,7 @@ func (w *Watcher) scanForPoll() []string {
 		}
 	}
 	addDir(root)
+	discoveryStart := time.Now().UTC()
 	hotCutoff := now.Add(-defaultHotFileWindow)
 	_ = filepath.WalkDir(root, func(path string, entry os.DirEntry, err error) error {
 		if err != nil || !w.options.Match(path, entry) {
@@ -999,6 +1037,9 @@ func (w *Watcher) scanForPoll() []string {
 	w.hotPaths = hot
 	w.watchedDirs = dirs
 	w.lastFullScan = now
+	if discoveryStart.After(w.state.DiscoveryAt) {
+		w.state.DiscoveryAt = discoveryStart
+	}
 	w.fullScans++
 	return all
 }

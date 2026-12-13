@@ -5,6 +5,7 @@ import (
 	"container/heap"
 	"crypto/sha256"
 	"encoding/gob"
+	"io"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -16,21 +17,24 @@ import (
 )
 
 const (
-	snapshotVersion      = 1
-	snapshotMagic        = "AFPROJ01"
-	snapshotFileName     = "projection-snapshot.v1.bin"
-	coldSeenFileName     = "seen-cold.v1.bin"
+	snapshotVersion      = 2
+	snapshotMagic        = "AFPROJ02"
+	snapshotSubdir       = "v2"
+	snapshotFileName     = "projection-snapshot.v2.bin"
+	coldSeenFileName     = "seen-cold.v2.bin"
 	hotClosedDayWindow   = 2
 	parallelChunkEvents  = 256
 	maxParallelScanConcr = 8
 	activeFileGuard      = 5 * time.Minute
 	agedSpoolThreshold   = 10 * time.Minute
+	fileSampleBytes      = 4096
 )
 
 type cachedFileMeta struct {
-	Name        string
-	Size        int64
-	ModTimeNano int64
+	Name           string
+	Size           int64
+	ModTimeNano    int64
+	HeadTailSHA256 [32]byte
 }
 
 type snapTitleState struct {
@@ -43,14 +47,14 @@ type snapTitleState struct {
 type snapSession struct {
 	Session      Session
 	Title        snapTitleState
-	Days         []uint16
+	Days         []uint32
 	LastActivity time.Time
 	OpenTools    int
 }
 
 type snapTrace struct {
 	Trace Trace
-	Days  []uint16
+	Days  []uint32
 }
 
 type snapWorktree struct {
@@ -98,7 +102,7 @@ type snapWarning struct {
 
 type snapIdentityDays struct {
 	Key  string
-	Days []uint16
+	Days []uint32
 }
 
 type cachedSnapshot struct {
@@ -120,12 +124,12 @@ type cachedSnapshot struct {
 	HadScanGap     bool
 	GapReset       bool
 	IdentityDays   []snapIdentityDays
-	AllDays        []uint16
+	AllDays        []uint32
 	Activity       []compactActivity
 	ActivityPaths  []uint32
 	ActivityByRepo map[uint32][]int
 	HotSeen        []coldSeenRecord
-	OtherSeen      map[string]uint16
+	OtherSeen      map[string]uint32
 	ColdSeenCount  uint32
 	ColdSeenSHA256 [32]byte
 	ActSeenHex     [][16]byte
@@ -155,7 +159,7 @@ func BuildWithCache(dir, cacheDir string) (*Projection, error) {
 
 	versionedCache := ""
 	if cacheDir != "" {
-		versionedCache = filepath.Join(cacheDir, "v1")
+		versionedCache = filepath.Join(cacheDir, snapshotSubdir)
 	}
 
 	if versionedCache != "" && len(files) >= 2 {
@@ -235,15 +239,48 @@ func BuildWithCache(dir, cacheDir string) (*Projection, error) {
 
 func statSpoolFiles(paths []string) ([]cachedFileMeta, error) {
 	out := make([]cachedFileMeta, len(paths))
+	var headBuf, tailBuf [fileSampleBytes]byte
 	for i, p := range paths {
-		fi, err := os.Stat(p)
+		f, err := os.Open(p)
 		if err != nil {
 			return nil, err
 		}
+		fi, err := f.Stat()
+		if err != nil {
+			_ = f.Close()
+			return nil, err
+		}
+		size := fi.Size()
+		h := sha256.New()
+		headLen := min(size, int64(len(headBuf)))
+		if headLen > 0 {
+			n, rerr := f.ReadAt(headBuf[:headLen], 0)
+			if rerr != nil && rerr != io.EOF {
+				_ = f.Close()
+				return nil, rerr
+			}
+			_, _ = h.Write(headBuf[:n])
+		}
+		if size > int64(len(headBuf)) {
+			tailOff := size - int64(len(tailBuf))
+			if tailOff < headLen {
+				tailOff = headLen
+			}
+			n, rerr := f.ReadAt(tailBuf[:size-tailOff], tailOff)
+			if rerr != nil && rerr != io.EOF {
+				_ = f.Close()
+				return nil, rerr
+			}
+			_, _ = h.Write(tailBuf[:n])
+		}
+		_ = f.Close()
+		var sum [32]byte
+		copy(sum[:], h.Sum(nil))
 		out[i] = cachedFileMeta{
-			Name:        filepath.Base(p),
-			Size:        fi.Size(),
-			ModTimeNano: fi.ModTime().UnixNano(),
+			Name:           filepath.Base(p),
+			Size:           size,
+			ModTimeNano:    fi.ModTime().UnixNano(),
+			HeadTailSHA256: sum,
 		}
 	}
 	return out, nil
@@ -403,8 +440,8 @@ func saveSnapshot(cacheDir, spoolDir string, manifest []cachedFileMeta, ix *Proj
 		return err
 	}
 	// Keep the most recent hotClosedDayWindow day indices in hotHex; spill older
-	// closed days to seen-cold.v1.bin so RAM stays bounded on multi-month spools.
-	keepDays := map[uint16]bool{}
+	// closed days to seen-cold.v2.bin so RAM stays bounded on multi-month spools.
+	keepDays := map[uint32]bool{}
 	dayNames := ix.sortedDayNames(ix.allDays)
 	if len(dayNames) <= hotClosedDayWindow {
 		for _, name := range dayNames {
@@ -621,10 +658,10 @@ func tryLoadSnapshot(cacheDir, spoolDir string, current []cachedFileMeta) (*Proj
 	ix := New()
 	if len(snap.Days) > 0 {
 		ix.days.days = snap.Days
-		ix.days.byDay = make(map[string]uint16, len(snap.Days))
+		ix.days.byDay = make(map[string]uint32, len(snap.Days))
 		for i, name := range snap.Days {
 			if i > 0 && name != "" {
-				ix.days.byDay[name] = uint16(i)
+				ix.days.byDay[name] = uint32(i)
 			}
 		}
 	}
@@ -644,7 +681,7 @@ func tryLoadSnapshot(cacheDir, spoolDir string, current []cachedFileMeta) (*Proj
 			return nil, false, false, 0, false
 		}
 	}
-	ix.seen.hotHex = make(map[[16]byte]uint16, len(snap.HotSeen))
+	ix.seen.hotHex = make(map[[16]byte]uint32, len(snap.HotSeen))
 	for _, r := range snap.HotSeen {
 		ix.seen.hotHex[r.ID] = r.Day
 	}

@@ -11,9 +11,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -521,31 +523,85 @@ var (
 )
 
 // checkedRawObject validates every occurrence of the "payload" key (including
-// duplicate keys in one JSON object) as a JSON object or null without
+// duplicate keys and overflowing JSON numbers) as a JSON object or null without
 // allocating map[string]any.
 type checkedRawObject struct {
-	raw json.RawMessage
+	raw   json.RawMessage
+	count int
 }
 
 func (c *checkedRawObject) UnmarshalJSON(b []byte) error {
 	trimmed := bytes.TrimSpace(b)
-	if len(trimmed) > 0 && !bytes.Equal(trimmed, []byte("null")) && trimmed[0] != '{' {
-		return errInvalidFieldTyp
+	if len(trimmed) > 0 && !bytes.Equal(trimmed, []byte("null")) {
+		if trimmed[0] != '{' || hasOverflowJSONNumber(trimmed) {
+			return errInvalidFieldTyp
+		}
 	}
+	c.count++
 	c.raw = b
 	return nil
 }
 
+// hasOverflowJSONNumber scans a valid JSON object without allocating and
+// reports whether any unquoted JSON number overflows float64 (e.g. 1e999),
+// matching encoding/json's map[string]any decode validation.
+func hasOverflowJSONNumber(b []byte) bool {
+	inString := false
+	for i := 0; i < len(b); i++ {
+		c := b[i]
+		if inString {
+			if c == '\\' {
+				i++
+			} else if c == '"' {
+				inString = false
+			}
+			continue
+		}
+		if c == '"' {
+			inString = true
+			continue
+		}
+		if (c >= '0' && c <= '9') || c == '-' {
+			start := i
+			hasExp := false
+			for i+1 < len(b) {
+				nc := b[i+1]
+				if (nc >= '0' && nc <= '9') || nc == '.' || nc == '+' || nc == '-' {
+					i++
+					continue
+				}
+				if nc == 'e' || nc == 'E' {
+					hasExp = true
+					i++
+					continue
+				}
+				break
+			}
+			if hasExp || i-start >= 300 {
+				f, err := strconv.ParseFloat(string(b[start:i+1]), 64)
+				if err != nil && math.IsInf(f, 0) {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
 // checkedRawString validates every occurrence of the "raw" key (including
 // duplicate keys in one JSON object) as a JSON string or null without
-// allocating a decoded Go string unless required.
+// allocating a decoded Go string unless required. Matches Go's encoding/json
+// string decoding where JSON null preserves any prior string value.
 type checkedRawString struct {
 	raw json.RawMessage
 }
 
 func (c *checkedRawString) UnmarshalJSON(b []byte) error {
 	trimmed := bytes.TrimSpace(b)
-	if len(trimmed) > 0 && !bytes.Equal(trimmed, []byte("null")) && trimmed[0] != '"' {
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		return nil
+	}
+	if trimmed[0] != '"' {
 		return errInvalidFieldTyp
 	}
 	c.raw = b
@@ -613,6 +669,19 @@ func ScanFileForProjectionSlim(path string, scratch []byte, onGap func(), yield 
 		var slim slimProjectionEvent
 		if json.Unmarshal(line, &slim) != nil {
 			onGap()
+			continue
+		}
+		// Duplicate "payload" keys in one JSON object merge fields (or clear on
+		// later null) under encoding/json; fall back to full decoding for exact parity.
+		if slim.Payload.count > 1 {
+			var ev event.Event
+			if json.Unmarshal(line, &ev) != nil || ev.Validate() != nil {
+				onGap()
+				continue
+			}
+			if !yield(ev) {
+				return scratch, nil
+			}
 			continue
 		}
 		ev := event.Event{

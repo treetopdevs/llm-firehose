@@ -110,7 +110,7 @@ func (ix *Projection) materializeActivity(c compactActivity) ActivityRecord {
 // foldActivity indexes one file or error observation under its repository
 // identities. Caller holds ix.mu. canonicalIdx is the UTC day index already
 // recorded in ix.seen, or 0 when ev.ID is new.
-func (ix *Projection) foldActivity(ev event.Event, dayIdx, canonicalIdx uint16) {
+func (ix *Projection) foldActivity(ev event.Event, dayIdx, canonicalIdx uint32) {
 	signature, isError := ErrorObservationKey(ev)
 	isFile := ev.Category == event.CategoryFile
 	if !isFile && !isError {

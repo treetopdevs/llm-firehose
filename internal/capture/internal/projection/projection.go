@@ -76,8 +76,8 @@ type Projection struct {
 	// on a Captured Event to the UTC day indices that contain it. allDays is
 	// every day index with at least one projected event. readGap records that
 	// some spool record could not be read.
-	identityDays map[string][]uint16
-	allDays      []uint16
+	identityDays map[string][]uint32
+	allDays      []uint32
 	readGap      bool
 
 	activity       []compactActivity
@@ -92,14 +92,14 @@ type Projection struct {
 type sessionEntry struct {
 	Session
 	title        titleState
-	days         []uint16
+	days         []uint32
 	lastActivity time.Time
 	openTools    int // tool calls begun (PreToolUse) but not yet finished
 }
 
 type traceEntry struct {
 	Trace
-	days []uint16
+	days []uint32
 }
 
 type fileEntry struct {
@@ -120,7 +120,7 @@ func New() *Projection {
 		inbox:        map[inboxKey]*InboxSession{},
 		warnings:     map[inboxKey]Evidence{},
 
-		identityDays: map[string][]uint16{},
+		identityDays: map[string][]uint32{},
 
 		activityByRepo: map[uint32][]int{},
 		actSeenHex:     map[[16]byte]struct{}{},
@@ -557,7 +557,7 @@ func (ix *Projection) Files() []FileArtifact {
 	return out
 }
 
-func (ix *Projection) sortedDayNames(idxs []uint16) []string {
+func (ix *Projection) sortedDayNames(idxs []uint32) []string {
 	out := make([]string, 0, len(idxs))
 	for _, idx := range idxs {
 		if name := ix.days.name(idx); name != "" {
@@ -568,7 +568,7 @@ func (ix *Projection) sortedDayNames(idxs []uint16) []string {
 	return out
 }
 
-func (ix *Projection) sortedDaySetNames(days map[uint16]bool) []string {
+func (ix *Projection) sortedDaySetNames(days map[uint32]bool) []string {
 	out := make([]string, 0, len(days))
 	for idx := range days {
 		if name := ix.days.name(idx); name != "" {
@@ -581,7 +581,7 @@ func (ix *Projection) sortedDaySetNames(days map[uint16]bool) []string {
 
 // indexDay records which day index holds the event under each identity value it
 // carries. Runs under the write lock, after exact-ID deduplication.
-func (ix *Projection) indexDay(ev event.Event, dayIdx uint16) {
+func (ix *Projection) indexDay(ev event.Event, dayIdx uint32) {
 	ix.allDays = addDayIdx(ix.allDays, dayIdx)
 	for _, id := range [...]string{ev.RepoID, ev.JJRepoID, ev.WorktreeID, ev.JJWorkspaceID} {
 		if id == "" {
@@ -605,8 +605,8 @@ func (ix *Projection) IdentityDays(values []string) []string {
 	return ix.sortedDaySetNames(ix.unionDays(values))
 }
 
-func (ix *Projection) unionDays(values []string) map[uint16]bool {
-	out := map[uint16]bool{}
+func (ix *Projection) unionDays(values []string) map[uint32]bool {
+	out := map[uint32]bool{}
 	for _, v := range values {
 		for _, day := range ix.identityDays[v] {
 			out[day] = true
@@ -624,8 +624,8 @@ func (ix *Projection) unionDays(values []string) map[uint16]bool {
 func (ix *Projection) TimelineDays(groups [][]string, sessionID string) []string {
 	ix.mu.RLock()
 	defer ix.mu.RUnlock()
-	var days map[uint16]bool
-	narrow := func(next map[uint16]bool) {
+	var days map[uint32]bool
+	narrow := func(next map[uint32]bool) {
 		if days == nil {
 			days = next
 			return
@@ -644,7 +644,7 @@ func (ix *Projection) TimelineDays(groups [][]string, sessionID string) []string
 		if !ok {
 			return nil
 		}
-		next := make(map[uint16]bool, len(s.days))
+		next := make(map[uint32]bool, len(s.days))
 		for _, day := range s.days {
 			next[day] = true
 		}

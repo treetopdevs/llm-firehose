@@ -48,15 +48,30 @@ func validateLoopbackPprofAddr(addr string) error {
 	if err != nil {
 		return fmt.Errorf("invalid pprof address %q: %w", addr, err)
 	}
+	return validateLoopbackHost(host, addr)
+}
+
+func validateLoopbackPprofHost(hostHeader string) error {
+	if hostHeader == "" {
+		return fmt.Errorf("pprof Host header is required")
+	}
+	if host, _, err := net.SplitHostPort(hostHeader); err == nil {
+		return validateLoopbackHost(host, hostHeader)
+	}
+	host := strings.TrimPrefix(strings.TrimSuffix(hostHeader, "]"), "[")
+	return validateLoopbackHost(host, hostHeader)
+}
+
+func validateLoopbackHost(host, raw string) error {
 	if host == "" {
-		return fmt.Errorf("pprof address %q must bind a loopback host, not all interfaces", addr)
+		return fmt.Errorf("pprof address %q must bind a loopback host, not all interfaces", raw)
 	}
 	if strings.EqualFold(host, "localhost") {
 		return nil
 	}
 	ip := net.ParseIP(host)
 	if ip == nil || !ip.IsLoopback() {
-		return fmt.Errorf("pprof address %q must bind loopback (127.0.0.1, ::1, or localhost)", addr)
+		return fmt.Errorf("pprof address %q must bind loopback (127.0.0.1, ::1, or localhost)", raw)
 	}
 	return nil
 }
@@ -88,12 +103,17 @@ func startPprofServer(ctx context.Context, addr string) (string, error) {
 			http.Error(w, "cross-origin pprof requests are forbidden", http.StatusForbidden)
 			return
 		}
+		if validateLoopbackPprofHost(r.Host) != nil {
+			http.Error(w, "pprof requests must use a loopback Host", http.StatusForbidden)
+			return
+		}
 		mux.ServeHTTP(w, r)
 	})
 
 	srv := &http.Server{
 		Handler:           handler,
 		ReadHeaderTimeout: 5 * time.Second,
+		ReadTimeout:       15 * time.Second,
 		IdleTimeout:       60 * time.Second,
 	}
 	go func() {

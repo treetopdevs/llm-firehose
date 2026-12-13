@@ -90,7 +90,7 @@ func ifNoneMatchMatches(headers []string, etag string) bool {
 	}
 	target := stripWeakPrefix(strings.TrimSpace(etag))
 	for _, header := range headers {
-		for _, part := range strings.Split(header, ",") {
+		for _, part := range splitETagList(header) {
 			cand := strings.TrimSpace(part)
 			if cand == "*" {
 				return true
@@ -101,6 +101,37 @@ func ifNoneMatchMatches(headers []string, etag string) bool {
 		}
 	}
 	return false
+}
+
+// splitETagList splits an If-None-Match header on commas outside quoted entity
+// tags (RFC 9110 §13.1.2) so commas inside an entity tag like "a,*,b" never
+// split into a false wildcard match.
+func splitETagList(header string) []string {
+	var parts []string
+	inQuote := false
+	escaped := false
+	start := 0
+	for i := 0; i < len(header); i++ {
+		c := header[i]
+		if escaped {
+			escaped = false
+			continue
+		}
+		if c == '\\' && inQuote {
+			escaped = true
+			continue
+		}
+		if c == '"' {
+			inQuote = !inQuote
+			continue
+		}
+		if c == ',' && !inQuote {
+			parts = append(parts, header[start:i])
+			start = i + 1
+		}
+	}
+	parts = append(parts, header[start:])
+	return parts
 }
 
 func stripWeakPrefix(tag string) string {
