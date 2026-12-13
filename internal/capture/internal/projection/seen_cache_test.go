@@ -563,3 +563,29 @@ func TestWorktreeAddPathDoesNotInternRejectedPaths(t *testing.T) {
 		t.Fatalf("rejected worktree path %q should not be retained in projection interner", rejected)
 	}
 }
+
+func TestSeenIndexColdReadFailureDoesNotClassifyAsNew(t *testing.T) {
+	dir := t.TempDir()
+	coldPath := filepath.Join(dir, coldSeenFileName)
+	s := newSeenIndex()
+	id1 := fmt.Sprintf("%032x", 1)
+	if _, _, err := s.add(id1, 1); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.spillCold(coldPath, map[uint32]bool{}); err != nil {
+		t.Fatal(err)
+	}
+	// Simulate I/O failure on coldFile by closing the underlying descriptor while
+	// coldCount stays non-zero.
+	_ = s.close()
+	_, added, err := s.add(id1, 2)
+	if err == nil {
+		t.Fatal("expected cold-index read error, got nil")
+	}
+	if added {
+		t.Fatal("cold-index read error must not classify ID as newly added")
+	}
+	if _, exists := s.hotHex[func() [16]byte { b, _ := parseHexID16(id1); return b }()]; exists {
+		t.Fatal("cold-index read error must not insert ID into hotHex")
+	}
+}

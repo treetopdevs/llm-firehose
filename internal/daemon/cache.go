@@ -104,30 +104,21 @@ func ifNoneMatchMatches(headers []string, etag string) bool {
 }
 
 // splitETagList splits an If-None-Match header on commas outside quoted entity
-// tags (RFC 9110 §13.1.2) so commas inside an entity tag like "a,*,b" never
-// split into a false wildcard match.
+// tags (RFC 9110 §8.8.3 / §13.1.2). Entity-tags have no backslash escape
+// mechanism, so every '"' toggles quote state cleanly.
 func splitETagList(header string) []string {
 	var parts []string
 	inQuote := false
-	escaped := false
 	start := 0
 	for i := 0; i < len(header); i++ {
-		c := header[i]
-		if escaped {
-			escaped = false
-			continue
-		}
-		if c == '\\' && inQuote {
-			escaped = true
-			continue
-		}
-		if c == '"' {
+		switch header[i] {
+		case '"':
 			inQuote = !inQuote
-			continue
-		}
-		if c == ',' && !inQuote {
-			parts = append(parts, header[start:i])
-			start = i + 1
+		case ',':
+			if !inQuote {
+				parts = append(parts, header[start:i])
+				start = i + 1
+			}
 		}
 	}
 	parts = append(parts, header[start:])

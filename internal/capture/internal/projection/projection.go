@@ -182,23 +182,33 @@ func (ix *Projection) Apply(ev event.Event) *event.Event {
 // seen set spans the lifetime of the Projection so an old replay can never be
 // counted twice.
 func (ix *Projection) ApplyResult(ev event.Event) ([]*event.Event, bool) {
+	transitions, applied, _ := ix.ApplyChecked(ev)
+	return transitions, applied
+}
+
+// ApplyChecked behaves like ApplyResult but surfaces any cold-index I/O error
+// instead of misclassifying an unreadable cold ID as newly seen.
+func (ix *Projection) ApplyChecked(ev event.Event) ([]*event.Event, bool, error) {
 	ix.mu.Lock()
 	defer ix.mu.Unlock()
 	return ix.applyLocked(ev)
 }
 
-func (ix *Projection) applyLocked(ev event.Event) ([]*event.Event, bool) {
+func (ix *Projection) applyLocked(ev event.Event) ([]*event.Event, bool, error) {
 	if ev.Source == SourceFirehose && ev.Name == NameStateTransition {
-		return nil, false
+		return nil, false, nil
 	}
 
 	dayStr := ev.Time.UTC().Format("2006-01-02")
 	dayIdx := ix.days.intern(dayStr)
 	if ev.ID != "" {
-		canonicalIdx, added := ix.seen.add(ev.ID, dayIdx)
+		canonicalIdx, added, err := ix.seen.add(ev.ID, dayIdx)
+		if err != nil {
+			return nil, false, err
+		}
 		if !added {
 			ix.foldActivity(ev, dayIdx, canonicalIdx)
-			return nil, false
+			return nil, false, nil
 		}
 	}
 	ix.foldActivity(ev, dayIdx, 0)
@@ -376,7 +386,7 @@ func (ix *Projection) applyLocked(ev event.Event) ([]*event.Event, bool) {
 	ix.foldWorktree(ev)
 	ix.foldErrorSignature(ev)
 	ix.gen.Add(1)
-	return transitions, true
+	return transitions, true, nil
 }
 
 // Generation returns a monotonic counter incremented whenever the Projection

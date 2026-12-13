@@ -208,6 +208,9 @@ func TestIfNoneMatchSplitsOnlyOutsideQuotes(t *testing.T) {
 	if ifNoneMatchMatches([]string{`"a,*,b"`}, `W/"live-etag"`) {
 		t.Fatal(`quoted comma-wildcard "a,*,b" must not match wildcard *`)
 	}
+	if ifNoneMatchMatches([]string{`"a\", "x,*,y"`}, `W/"live-etag"`) {
+		t.Fatal(`backslash in RFC 9110 entity-tag is not an escape and must not expose *`)
+	}
 	if !ifNoneMatchMatches([]string{`"a,*,b", *`}, `W/"live-etag"`) {
 		t.Fatal(`unquoted wildcard after quoted tag must match`)
 	}

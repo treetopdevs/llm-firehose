@@ -1203,3 +1203,65 @@ func TestWatcherRestartDoesNotSkipLogCreatedBetweenFullScans(t *testing.T) {
 		t.Fatalf("restart skipped log created between full scans: got %+v, want [must-deliver]", got2)
 	}
 }
+
+func TestWatcherSkippedCheckpointRetriesOnIdlePollAndRecoversAtomically(t *testing.T) {
+	root := t.TempDir()
+	state := filepath.Join(t.TempDir(), "state.json")
+	path := filepath.Join(root, "skip.jsonl")
+	if err := os.WriteFile(path, []byte(`{"type":"skip","session":"s-skip"}`+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	failSnap := true
+	opts := testOptions(t, root, state, func(ev event.Event) error { return nil })
+	opts.NewParser = func(snapshot json.RawMessage) (Parser, error) {
+		base, err := newTestParser(snapshot)
+		if err != nil {
+			return nil, err
+		}
+		return &flakySnapshotParser{
+			base: base,
+			fail: func() bool { return failSnap },
+		}, nil
+	}
+	w := New(opts)
+	defer w.Close()
+	if err := w.Initialize(); err != nil {
+		t.Fatal(err)
+	}
+	// Overwrite with a fresh skipped line after baseline so Poll consumes it and fails on flushSkipped.
+	if err := appendLine(path, `{"type":"skip","session":"s-skip-2"}`); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.Poll(context.Background()); err == nil {
+		t.Fatal("expected snapshot failure during flushSkipped")
+	}
+	// On the next idle poll (no new bytes appended), flushSkipped must retry and persist the offset.
+	failSnap = false
+	if err := w.Poll(context.Background()); err != nil {
+		t.Fatalf("idle retry poll failed: %v", err)
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := w.state.Files[path].Offset; got != info.Size() {
+		t.Fatalf("persisted offset after idle retry = %d, want %d", got, info.Size())
+	}
+}
+
+type flakySnapshotParser struct {
+	base Parser
+	fail func() bool
+}
+
+func (p *flakySnapshotParser) ParseLine(line []byte) (*event.Event, error) {
+	return p.base.ParseLine(line)
+}
+
+func (p *flakySnapshotParser) Snapshot() (json.RawMessage, error) {
+	if p.fail() {
+		return nil, errors.New("injected snapshot error")
+	}
+	return p.base.Snapshot()
+}

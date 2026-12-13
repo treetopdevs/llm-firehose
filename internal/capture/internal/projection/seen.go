@@ -146,36 +146,43 @@ func (s *seenIndex) lookup(id string) uint32 {
 			return d
 		}
 		if s.coldCount > 0 && s.bloomMayContain(id16) {
-			return s.lookupCold(id16)
+			if d, err := s.lookupCold(id16); err == nil {
+				return d
+			}
 		}
 		return 0
 	}
 	return s.other[id]
 }
 
-// add records id -> dayIdx if absent and returns the canonical dayIdx and
-// whether id was newly added.
-func (s *seenIndex) add(id string, dayIdx uint32) (uint32, bool) {
+// add records id -> dayIdx if absent and returns the canonical dayIdx,
+// whether id was newly added, and any cold-index I/O error. On a cold-index
+// read failure, id is left unclassified and hotHex is NOT modified.
+func (s *seenIndex) add(id string, dayIdx uint32) (uint32, bool, error) {
 	if id == "" {
-		return 0, true
+		return 0, true, nil
 	}
 	if id16, ok := parseHexID16(id); ok {
 		if d := s.hotHex[id16]; d != 0 {
-			return d, false
+			return d, false, nil
 		}
 		if s.coldCount > 0 && s.bloomMayContain(id16) {
-			if d := s.lookupCold(id16); d != 0 {
-				return d, false
+			d, err := s.lookupCold(id16)
+			if err != nil {
+				return 0, false, err
+			}
+			if d != 0 {
+				return d, false, nil
 			}
 		}
 		s.hotHex[id16] = dayIdx
-		return dayIdx, true
+		return dayIdx, true, nil
 	}
 	if d := s.other[id]; d != 0 {
-		return d, false
+		return d, false, nil
 	}
 	s.other[id] = dayIdx
-	return dayIdx, true
+	return dayIdx, true, nil
 }
 
 func (s *seenIndex) bloomHashes(id [16]byte) (uint64, uint64, uint64) {
@@ -203,14 +210,17 @@ func (s *seenIndex) bloomMayContain(id [16]byte) bool {
 		(s.coldBloom[b3>>6]&(1<<(b3&63))) != 0
 }
 
-func (s *seenIndex) lookupCold(target [16]byte) uint32 {
-	if s.coldFile == nil || s.coldCount == 0 {
-		return 0
+func (s *seenIndex) lookupCold(target [16]byte) (uint32, error) {
+	if s.coldCount == 0 {
+		return 0, nil
+	}
+	if s.coldFile == nil {
+		return 0, errors.New("seen cold index: file closed")
 	}
 	lo := s.coldPrefix[target[0]]
 	hi := s.coldPrefix[int(target[0])+1]
 	if lo >= hi {
-		return 0
+		return 0, nil
 	}
 	var recBuf [seenColdRecordSize]byte
 	// Binary search until the remaining range fits inside one 4 KiB page read.
@@ -219,11 +229,11 @@ func (s *seenIndex) lookupCold(target [16]byte) uint32 {
 		mid := lo + (hi-lo)/2
 		off := s.coldDataOffset + int64(mid)*seenColdRecordSize
 		if _, err := s.coldFile.ReadAt(recBuf[:], off); err != nil {
-			return 0
+			return 0, err
 		}
 		cmp := bytes.Compare(recBuf[:16], target[:])
 		if cmp == 0 {
-			return binary.LittleEndian.Uint32(recBuf[16:20])
+			return binary.LittleEndian.Uint32(recBuf[16:20]), nil
 		}
 		if cmp < 0 {
 			lo = mid + 1
@@ -235,7 +245,7 @@ func (s *seenIndex) lookupCold(target [16]byte) uint32 {
 	var window [pageRecords * seenColdRecordSize]byte
 	slice := window[:count*seenColdRecordSize]
 	if _, err := s.coldFile.ReadAt(slice, s.coldDataOffset+int64(lo)*seenColdRecordSize); err != nil {
-		return 0
+		return 0, err
 	}
 	l, r := 0, count
 	for l < r {
@@ -243,7 +253,7 @@ func (s *seenIndex) lookupCold(target [16]byte) uint32 {
 		off := m * seenColdRecordSize
 		cmp := bytes.Compare(slice[off:off+16], target[:])
 		if cmp == 0 {
-			return binary.LittleEndian.Uint32(slice[off+16 : off+20])
+			return binary.LittleEndian.Uint32(slice[off+16 : off+20]), nil
 		}
 		if cmp < 0 {
 			l = m + 1
@@ -251,7 +261,7 @@ func (s *seenIndex) lookupCold(target [16]byte) uint32 {
 			r = m
 		}
 	}
-	return 0
+	return 0, nil
 }
 
 // spillCold writes all hex IDs whose day index is not in keepDays to a sorted

@@ -31,7 +31,10 @@ type (
 )
 
 func (e *Engine) applyProjection(ev event.Event) error {
-	transitions, applied := e.projection.ApplyResult(ev)
+	transitions, applied, err := e.projection.ApplyChecked(ev)
+	if err != nil {
+		return err
+	}
 	if !applied {
 		return nil
 	}

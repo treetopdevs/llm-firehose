@@ -17,11 +17,11 @@ import (
 )
 
 const (
-	snapshotVersion      = 2
-	snapshotMagic        = "AFPROJ02"
-	snapshotSubdir       = "v2"
-	snapshotFileName     = "projection-snapshot.v2.bin"
-	coldSeenFileName     = "seen-cold.v2.bin"
+	snapshotVersion      = 3
+	snapshotMagic        = "AFPROJ03"
+	snapshotSubdir       = "v3"
+	snapshotFileName     = "projection-snapshot.v3.bin"
+	coldSeenFileName     = "seen-cold.v3.bin"
 	hotClosedDayWindow   = 2
 	parallelChunkEvents  = 256
 	maxParallelScanConcr = 8
@@ -34,6 +34,8 @@ type cachedFileMeta struct {
 	Name           string
 	Size           int64
 	ModTimeNano    int64
+	Inode          uint64
+	CTimeNano      int64
 	HeadTailSHA256 [32]byte
 }
 
@@ -156,6 +158,7 @@ func BuildWithCache(dir, cacheDir string) (*Projection, error) {
 	var ix *Projection
 	var gaps, reset bool
 	startIdx := 0
+	loadedCovered := 0
 
 	versionedCache := ""
 	if cacheDir != "" {
@@ -164,10 +167,18 @@ func BuildWithCache(dir, cacheDir string) (*Projection, error) {
 
 	if versionedCache != "" && len(files) >= 2 {
 		if loaded, loadedGaps, loadedReset, covered, ok := tryLoadSnapshot(versionedCache, dir, meta); ok {
-			ix = loaded
-			gaps = loadedGaps
-			reset = loadedReset
-			startIdx = covered
+			// Re-verify the covered historical prefix immediately after loading
+			// so a late append or edit between the initial stat and snapshot
+			// load cannot be omitted.
+			if afterLoadMeta, statErr := statSpoolFiles(files[:covered]); statErr == nil && sameFileMeta(meta[:covered], afterLoadMeta) {
+				ix = loaded
+				gaps = loadedGaps
+				reset = loadedReset
+				startIdx = covered
+				loadedCovered = covered
+			} else {
+				_ = loaded.Close()
+			}
 		}
 	}
 
@@ -193,14 +204,24 @@ func BuildWithCache(dir, cacheDir string) (*Projection, error) {
 			}
 		}
 	}
+	var applyErr error
 	if startIdx < closedCount {
 		if err := scanFilesParallel(files[startIdx:closedCount], func() { gaps = true }, func(ev event.Event) {
-			if _, applied := ix.applyLocked(ev); applied && resetsGap(ev) {
+			if applyErr != nil {
+				return
+			}
+			if _, applied, err := ix.applyLocked(ev); err != nil {
+				applyErr = err
+			} else if applied && resetsGap(ev) {
 				reset = true
 			}
 		}); err != nil {
 			_ = ix.Close()
 			return nil, err
+		}
+		if applyErr != nil {
+			_ = ix.Close()
+			return BuildWithCache(dir, "")
 		}
 		startIdx = closedCount
 		if versionedCache != "" && closedCount > 0 {
@@ -214,12 +235,30 @@ func BuildWithCache(dir, cacheDir string) (*Projection, error) {
 
 	if startIdx < len(files) {
 		if err := scanFilesParallel(files[startIdx:], func() { gaps = true }, func(ev event.Event) {
-			if _, applied := ix.applyLocked(ev); applied && resetsGap(ev) {
+			if applyErr != nil {
+				return
+			}
+			if _, applied, err := ix.applyLocked(ev); err != nil {
+				applyErr = err
+			} else if applied && resetsGap(ev) {
 				reset = true
 			}
 		}); err != nil {
 			_ = ix.Close()
 			return nil, err
+		}
+		if applyErr != nil {
+			_ = ix.Close()
+			return BuildWithCache(dir, "")
+		}
+	}
+
+	// Final check for warm-loaded prefixes: if any covered file mutated while
+	// open days were being scanned, discard the cached view and rebuild cleanly.
+	if loadedCovered > 0 {
+		if finalMeta, statErr := statSpoolFiles(files[:loadedCovered]); statErr != nil || !sameFileMeta(meta[:loadedCovered], finalMeta) {
+			_ = ix.Close()
+			return BuildWithCache(dir, "")
 		}
 	}
 
@@ -276,10 +315,13 @@ func statSpoolFiles(paths []string) ([]cachedFileMeta, error) {
 		_ = f.Close()
 		var sum [32]byte
 		copy(sum[:], h.Sum(nil))
+		inode, ctimeNano := fileIdentityMeta(fi)
 		out[i] = cachedFileMeta{
 			Name:           filepath.Base(p),
 			Size:           size,
 			ModTimeNano:    fi.ModTime().UnixNano(),
+			Inode:          inode,
+			CTimeNano:      ctimeNano,
 			HeadTailSHA256: sum,
 		}
 	}

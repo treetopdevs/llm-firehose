@@ -84,10 +84,12 @@ type walEntry struct {
 }
 
 type fileState struct {
-	offset       int64
-	parser       Parser
-	identity     string
-	lastLineHash string
+	offset        int64
+	parser        Parser
+	identity      string
+	lastLineHash  string
+	dirtySkipped  bool
+	needsRecovery bool
 }
 
 type fileStamp struct {
@@ -112,6 +114,7 @@ type Watcher struct {
 	walRecords        int
 	walUnsynced       int
 	walNeedsNewline   bool
+	walDirSynced      bool
 	walCompactBytes   int64
 	walCompactRecords int
 
@@ -338,6 +341,7 @@ func (w *Watcher) initializeBaseline() error {
 	}
 	w.walBytes, w.walRecords, w.walUnsynced = 0, 0, 0
 	w.walNeedsNewline = false
+	w.walDirSynced = false
 	w.state = cursorState{Files: map[string]cursorFile{}}
 	w.files = map[string]*fileState{}
 	w.observed = map[string]fileStamp{}
@@ -368,6 +372,7 @@ func (w *Watcher) quarantineCorruptState() (string, error) {
 		_ = os.Remove(wp)
 	}
 	w.walBytes, w.walRecords, w.walUnsynced = 0, 0, 0
+	w.walDirSynced = false
 	suffix := time.Now().UTC().Format("20060102T150405.000000000Z")
 	path := w.options.StatePath + ".corrupt-" + suffix
 	return path, os.Rename(w.options.StatePath, path)
@@ -405,13 +410,16 @@ func (w *Watcher) Poll(ctx context.Context) error {
 	if err := w.Initialize(); err != nil {
 		return err
 	}
-	for _, path := range w.scanForPoll() {
+	paths, pendingDiscovery := w.scanForPoll()
+	allProcessed := true
+	for _, path := range paths {
 		state, ok := w.files[path]
 		if !ok {
 			info, err := os.Stat(path)
 			if err != nil {
 				// A single undiscoverable file must not starve the rest of
 				// the scan; it is retried on the next poll.
+				allProcessed = false
 				w.Report(fmt.Errorf("discover %s: %w", filepath.Base(path), err))
 				continue
 			}
@@ -427,6 +435,7 @@ func (w *Watcher) Poll(ctx context.Context) error {
 				info.ModTime().Before(w.discoveryWatermark.Add(-discoveryClockTolerance)) {
 				state, cursor, err := w.baseline(path)
 				if err != nil {
+					allProcessed = false
 					w.Report(fmt.Errorf("baseline %s: %w", filepath.Base(path), err))
 					continue
 				}
@@ -445,11 +454,15 @@ func (w *Watcher) Poll(ctx context.Context) error {
 			}
 			parser, err := w.options.NewParser(nil)
 			if err != nil {
+				allProcessed = false
 				w.Report(fmt.Errorf("parser for %s: %w", filepath.Base(path), err))
 				continue
 			}
 			state = &fileState{parser: parser}
 			w.files[path] = state
+		}
+		if err := w.ensureRecovered(path, state); err != nil {
+			return err
 		}
 		if err := w.resetIfChanged(path, state); err != nil {
 			return err
@@ -457,6 +470,9 @@ func (w *Watcher) Poll(ctx context.Context) error {
 		if err := w.readAppends(ctx, path, state); err != nil {
 			return err
 		}
+	}
+	if allProcessed && !pendingDiscovery.IsZero() && pendingDiscovery.After(w.state.DiscoveryAt) {
+		w.state.DiscoveryAt = pendingDiscovery
 	}
 	if w.walUnsynced > 0 {
 		if err := w.syncWAL(); err != nil {
@@ -466,6 +482,24 @@ func (w *Watcher) Poll(ctx context.Context) error {
 			return err
 		}
 	}
+	return nil
+}
+
+func (w *Watcher) ensureRecovered(path string, state *fileState) error {
+	if !state.needsRecovery {
+		return nil
+	}
+	ckpt := w.state.Files[path]
+	parser, err := w.options.NewParser(ckpt.Parser)
+	if err != nil {
+		return err
+	}
+	state.parser = parser
+	state.offset = ckpt.Offset
+	state.identity = ckpt.Identity
+	state.lastLineHash = ckpt.LastLineHash
+	state.dirtySkipped = false
+	state.needsRecovery = false
 	return nil
 }
 
@@ -505,6 +539,8 @@ func (w *Watcher) resetIfChanged(path string, state *fileState) error {
 	state.parser = parser
 	state.identity = ""
 	state.lastLineHash = ""
+	state.dirtySkipped = false
+	state.needsRecovery = false
 	w.observed[path] = stamp
 	w.state.Files[path] = cursorFile{}
 	if err := w.appendWAL(path, cursorFile{}, true); err != nil {
@@ -524,10 +560,9 @@ func (w *Watcher) readAppends(ctx context.Context, path string, state *fileState
 	}
 	reader := bufio.NewReader(file)
 	read := state.offset
-	dirtySkipped := false
 	wroteWAL := false
 	flushSkipped := func() error {
-		if !dirtySkipped || w.state.Files[path].PendingID != "" {
+		if !state.dirtySkipped || state.needsRecovery || w.state.Files[path].PendingID != "" {
 			return nil
 		}
 		after, snapErr := state.parser.Snapshot()
@@ -544,7 +579,7 @@ func (w *Watcher) readAppends(ctx context.Context, path string, state *fileState
 			return err
 		}
 		w.state.Files[path] = cursor
-		dirtySkipped = false
+		state.dirtySkipped = false
 		wroteWAL = true
 		return nil
 	}
@@ -589,17 +624,21 @@ func (w *Watcher) readAppends(ctx context.Context, path string, state *fileState
 		if parseErr != nil {
 			restored, restoreErr := w.options.NewParser(before)
 			if restoreErr != nil {
-				// Keep state.parser non-nil and skip flushing through a mutated
-				// parser; reset to the last durable checkpoint for next poll.
-				if ckpt, ok := w.state.Files[path]; ok {
+				// Restore parser and cursor atomically from the last durable
+				// checkpoint only if reconstruction succeeds; otherwise mark
+				// needsRecovery so the next poll reconstructs before reading.
+				ckpt := w.state.Files[path]
+				if p, pErr := w.options.NewParser(ckpt.Parser); pErr == nil {
+					state.parser = p
 					state.offset = ckpt.Offset
 					state.identity = ckpt.Identity
 					state.lastLineHash = ckpt.LastLineHash
-					if p, pErr := w.options.NewParser(ckpt.Parser); pErr == nil {
-						state.parser = p
-					}
+					state.dirtySkipped = false
+					state.needsRecovery = false
+				} else {
+					state.dirtySkipped = false
+					state.needsRecovery = true
 				}
-				dirtySkipped = false
 				return finish(restoreErr)
 			}
 			state.parser = restored
@@ -618,7 +657,7 @@ func (w *Watcher) readAppends(ctx context.Context, path string, state *fileState
 			state.offset = next
 			state.lastLineHash = hashLine(line)
 			read = next
-			dirtySkipped = true
+			state.dirtySkipped = true
 			continue
 		}
 
@@ -632,7 +671,7 @@ func (w *Watcher) readAppends(ctx context.Context, path string, state *fileState
 		if current.PendingID != "" && current.PendingNext == next {
 			mapped.ID = current.PendingID
 			pending = current
-			dirtySkipped = false
+			state.dirtySkipped = false
 		} else {
 			pending.PendingID = mapped.ID
 			pending.PendingNext = next
@@ -644,7 +683,7 @@ func (w *Watcher) readAppends(ctx context.Context, path string, state *fileState
 			}
 			w.state.Files[path] = pending
 			wroteWAL = true
-			dirtySkipped = false
+			state.dirtySkipped = false
 		}
 		if w.options.Sink != nil {
 			if err := w.options.Sink(*mapped); err != nil {
@@ -675,7 +714,7 @@ func (w *Watcher) readAppends(ctx context.Context, path string, state *fileState
 			return finish(err)
 		}
 		wroteWAL = true
-		dirtySkipped = false
+		state.dirtySkipped = false
 		state.offset = next
 		state.identity = identity
 		state.lastLineHash = cursor.LastLineHash
@@ -737,11 +776,16 @@ func (w *Watcher) appendWAL(path string, cursor cursorFile, forceSync bool) erro
 		if err := os.MkdirAll(filepath.Dir(walPath), 0o700); err != nil {
 			return err
 		}
+		_, statErr := os.Stat(walPath)
+		created := errors.Is(statErr, fs.ErrNotExist)
 		f, err := os.OpenFile(walPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
 		if err != nil {
 			return err
 		}
 		w.walFile = f
+		if created {
+			w.walDirSynced = false
+		}
 	}
 	now := time.Now().UTC()
 	w.state.SavedAt = now
@@ -784,6 +828,12 @@ func (w *Watcher) syncWAL() error {
 	if err := w.walFile.Sync(); err != nil {
 		return err
 	}
+	if !w.walDirSynced {
+		if err := syncParentDir(filepath.Dir(w.walPath())); err != nil {
+			return err
+		}
+		w.walDirSynced = true
+	}
 	w.walUnsynced = 0
 	return nil
 }
@@ -822,6 +872,7 @@ func (w *Watcher) compact() error {
 	}
 	w.walBytes, w.walRecords, w.walUnsynced = 0, 0, 0
 	w.walNeedsNewline = false
+	w.walDirSynced = false
 	return nil
 }
 
@@ -940,7 +991,9 @@ func (w *Watcher) scan() []string {
 // scanForPoll returns hot files on fast ticks without walking hundreds of cold
 // date directories, falling back to a full WalkDir periodically or whenever a
 // watched directory's mtime changes (or is within discoveryClockTolerance of now).
-func (w *Watcher) scanForPoll() []string {
+// When a full WalkDir runs, it also returns the discoveryStart timestamp so the
+// caller advances w.state.DiscoveryAt only after processing every discovered file.
+func (w *Watcher) scanForPoll() ([]string, time.Time) {
 	now := w.clock()
 	root := filepath.Clean(w.options.Root)
 	fullInterval := w.options.FullScanInterval
@@ -986,7 +1039,7 @@ func (w *Watcher) scanForPoll() []string {
 		}
 	}
 	if !needFull {
-		return w.hotPaths
+		return w.hotPaths, time.Time{}
 	}
 
 	var all []string
@@ -1037,11 +1090,8 @@ func (w *Watcher) scanForPoll() []string {
 	w.hotPaths = hot
 	w.watchedDirs = dirs
 	w.lastFullScan = now
-	if discoveryStart.After(w.state.DiscoveryAt) {
-		w.state.DiscoveryAt = discoveryStart
-	}
 	w.fullScans++
-	return all
+	return all, discoveryStart
 }
 
 func firstLineHash(path string) (string, error) {
