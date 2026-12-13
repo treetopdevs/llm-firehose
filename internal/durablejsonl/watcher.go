@@ -470,6 +470,9 @@ func (w *Watcher) Poll(ctx context.Context) error {
 		if err := w.readAppends(ctx, path, state); err != nil {
 			return err
 		}
+		if _, checkpointed := w.state.Files[path]; !checkpointed {
+			allProcessed = false
+		}
 	}
 	if allProcessed && !pendingDiscovery.IsZero() && pendingDiscovery.After(w.state.DiscoveryAt) {
 		w.state.DiscoveryAt = pendingDiscovery
@@ -1058,9 +1061,14 @@ func (w *Watcher) scanForPoll() ([]string, time.Time) {
 	}
 	addDir(root)
 	discoveryStart := time.Now().UTC()
+	walkHadErr := false
 	hotCutoff := now.Add(-defaultHotFileWindow)
 	_ = filepath.WalkDir(root, func(path string, entry os.DirEntry, err error) error {
-		if err != nil || !w.options.Match(path, entry) {
+		if err != nil {
+			walkHadErr = true
+			return nil
+		}
+		if !w.options.Match(path, entry) {
 			return nil
 		}
 		all = append(all, path)
@@ -1091,6 +1099,9 @@ func (w *Watcher) scanForPoll() ([]string, time.Time) {
 	w.watchedDirs = dirs
 	w.lastFullScan = now
 	w.fullScans++
+	if walkHadErr {
+		return all, time.Time{}
+	}
 	return all, discoveryStart
 }
 

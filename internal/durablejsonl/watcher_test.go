@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -1212,7 +1213,8 @@ func TestWatcherSkippedCheckpointRetriesOnIdlePollAndRecoversAtomically(t *testi
 		t.Fatal(err)
 	}
 
-	failSnap := true
+	failAfterParse := false
+	parsedLines := 0
 	opts := testOptions(t, root, state, func(ev event.Event) error { return nil })
 	opts.NewParser = func(snapshot json.RawMessage) (Parser, error) {
 		base, err := newTestParser(snapshot)
@@ -1221,7 +1223,15 @@ func TestWatcherSkippedCheckpointRetriesOnIdlePollAndRecoversAtomically(t *testi
 		}
 		return &flakySnapshotParser{
 			base: base,
-			fail: func() bool { return failSnap },
+			onParse: func() {
+				parsedLines++
+			},
+			fail: func() bool {
+				// Fail specifically on flushSkipped() after the appended skipped
+				// line has been consumed (letting Initialize and pre-line before
+				// Snapshot succeed).
+				return failAfterParse && parsedLines >= 2
+			},
 		}, nil
 	}
 	w := New(opts)
@@ -1229,15 +1239,18 @@ func TestWatcherSkippedCheckpointRetriesOnIdlePollAndRecoversAtomically(t *testi
 	if err := w.Initialize(); err != nil {
 		t.Fatal(err)
 	}
-	// Overwrite with a fresh skipped line after baseline so Poll consumes it and fails on flushSkipped.
 	if err := appendLine(path, `{"type":"skip","session":"s-skip-2"}`); err != nil {
 		t.Fatal(err)
 	}
+	failAfterParse = true
 	if err := w.Poll(context.Background()); err == nil {
 		t.Fatal("expected snapshot failure during flushSkipped")
 	}
+	if !w.files[path].dirtySkipped {
+		t.Fatal("expected dirtySkipped to remain pending after flushSkipped error")
+	}
 	// On the next idle poll (no new bytes appended), flushSkipped must retry and persist the offset.
-	failSnap = false
+	failAfterParse = false
 	if err := w.Poll(context.Background()); err != nil {
 		t.Fatalf("idle retry poll failed: %v", err)
 	}
@@ -1251,12 +1264,17 @@ func TestWatcherSkippedCheckpointRetriesOnIdlePollAndRecoversAtomically(t *testi
 }
 
 type flakySnapshotParser struct {
-	base Parser
-	fail func() bool
+	base    Parser
+	onParse func()
+	fail    func() bool
 }
 
 func (p *flakySnapshotParser) ParseLine(line []byte) (*event.Event, error) {
-	return p.base.ParseLine(line)
+	ev, err := p.base.ParseLine(line)
+	if p.onParse != nil {
+		p.onParse()
+	}
+	return ev, err
 }
 
 func (p *flakySnapshotParser) Snapshot() (json.RawMessage, error) {
@@ -1264,4 +1282,65 @@ func (p *flakySnapshotParser) Snapshot() (json.RawMessage, error) {
 		return nil, errors.New("injected snapshot error")
 	}
 	return p.base.Snapshot()
+}
+
+func TestWatcherDiscoveryAtDoesNotAdvancePastUnreadableFile(t *testing.T) {
+	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+		t.Skip("chmod 000 does not block reads on windows or as root")
+	}
+	root := t.TempDir()
+	state := filepath.Join(t.TempDir(), "state.json")
+
+	// Start watcher cleanly so discoveryWatermark is initialized.
+	w1 := New(testOptions(t, root, state, func(ev event.Event) error { return nil }))
+	if err := w1.Initialize(); err != nil {
+		t.Fatal(err)
+	}
+	if err := w1.Poll(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	prevDiscovery := w1.state.DiscoveryAt
+
+	// Create a newly discovered file that is temporarily unreadable.
+	unreadable := filepath.Join(root, "unreadable.jsonl")
+	if err := os.WriteFile(unreadable, []byte(`{"session":"s1","text":"must-not-baseline"}`+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(unreadable, 0o000); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(unreadable, 0o600) })
+
+	// Force a full scan while the file is unreadable.
+	w1.lastFullScan = time.Time{}
+	if err := w1.Poll(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if !w1.state.DiscoveryAt.Equal(prevDiscovery) {
+		t.Fatalf("DiscoveryAt advanced past unreadable file: prev=%v got=%v", prevDiscovery, w1.state.DiscoveryAt)
+	}
+	if err := w1.compact(); err != nil {
+		t.Fatal(err)
+	}
+	_ = w1.Close()
+
+	// Restore read permissions and restart; the file must be read from byte 0.
+	if err := os.Chmod(unreadable, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var got []event.Event
+	w2 := New(testOptions(t, root, state, func(ev event.Event) error {
+		got = append(got, ev)
+		return nil
+	}))
+	defer w2.Close()
+	if err := w2.Initialize(); err != nil {
+		t.Fatal(err)
+	}
+	if err := w2.Poll(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 1 || got[0].Summary != "must-not-baseline" {
+		t.Fatalf("restart missed previously unreadable file: got %+v", got)
+	}
 }

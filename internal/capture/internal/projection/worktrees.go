@@ -141,7 +141,7 @@ func (ix *Projection) foldWorktree(ev event.Event) {
 		}
 	}
 	for _, p := range EventActivityPaths(ev) {
-		w.addPath(p, ix.intern)
+		w.addPath(p)
 	}
 	// An interrupted command did not run to its end, so neither its raw text nor
 	// its summary proves anything.
@@ -195,15 +195,16 @@ func (h *pathMaxHeap) Pop() any {
 	return x
 }
 
-// addPath keeps the lexically smallest maxWorktreePathGuard distinct paths,
-// interning only paths that are actually retained in w.paths.
-func (w *worktreeEntry) addPath(p string, intern func(string) string) {
+// addPath keeps the lexically smallest maxWorktreePathGuard distinct paths.
+// Retained paths are cloned directly rather than placed in the shared
+// projection interner so evicted paths are released by GC.
+func (w *worktreeEntry) addPath(p string) {
 	if _, ok := w.paths[p]; ok {
 		return
 	}
 	if len(w.paths) < maxWorktreePathGuard {
-		ip := intern(p)
-		w.paths[ip] = struct{}{}
+		cp := strings.Clone(p)
+		w.paths[cp] = struct{}{}
 		if len(w.paths) == maxWorktreePathGuard {
 			w.pathHeap = make(pathMaxHeap, 0, len(w.paths))
 			for k := range w.paths {
@@ -217,11 +218,11 @@ func (w *worktreeEntry) addPath(p string, intern func(string) string) {
 	if p >= w.pathHeap[0] {
 		return
 	}
-	ip := intern(p)
+	cp := strings.Clone(p)
 	delete(w.paths, w.pathHeap[0])
-	w.pathHeap[0] = ip
+	w.pathHeap[0] = cp
 	heap.Fix(&w.pathHeap, 0)
-	w.paths[ip] = struct{}{}
+	w.paths[cp] = struct{}{}
 }
 
 func (w *worktreeEntry) addMark(m WorktreeMark) {

@@ -552,15 +552,21 @@ func TestWorktreeAddPathDoesNotInternRejectedPaths(t *testing.T) {
 		paths:    map[string]struct{}{},
 	}
 	for i := range maxWorktreePathGuard {
-		w.addPath(fmt.Sprintf("a/%05d.go", i), ix.intern)
+		w.addPath(fmt.Sprintf("b/%05d.go", i))
 	}
 	rejected := "z/rejected-beyond-guard.go"
-	w.addPath(rejected, ix.intern)
+	w.addPath(rejected)
+	// Descending smaller path evicts a retained path; neither should pollute ix.strToID.
+	evictor := "a/00000-smaller.go"
+	w.addPath(evictor)
 	if !w.saturated {
 		t.Fatal("expected worktree path set to be marked saturated")
 	}
 	if _, interned := ix.strToID[rejected]; interned {
 		t.Fatalf("rejected worktree path %q should not be retained in projection interner", rejected)
+	}
+	if _, interned := ix.strToID[evictor]; interned {
+		t.Fatalf("worktree path %q should not pollute shared projection interner", evictor)
 	}
 }
 
@@ -587,5 +593,56 @@ func TestSeenIndexColdReadFailureDoesNotClassifyAsNew(t *testing.T) {
 	}
 	if _, exists := s.hotHex[func() [16]byte { b, _ := parseHexID16(id1); return b }()]; exists {
 		t.Fatal("cold-index read error must not insert ID into hotHex")
+	}
+}
+
+func TestBuildWithCacheInvalidatesMiddleEditWithRestoredMtime(t *testing.T) {
+	dir := t.TempDir()
+	cacheDir := t.TempDir()
+	// Build a >20 KiB historical day file so the middle lies outside both 8 KiB
+	// head and tail windows.
+	var buf strings.Builder
+	for i := range 250 {
+		fmt.Fprintf(&buf, `{"schema_version":1,"id":"%032x","time":"2026-10-01T08:00:00Z","source":"generic","category":"meta","summary":"item-%03d-original"}`+"\n", i+1, i)
+	}
+	day1 := filepath.Join(dir, "2026-10-01.ndjson")
+	if err := os.WriteFile(day1, []byte(buf.String()), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	old := time.Now().Add(-2 * time.Hour).Truncate(time.Second)
+	if err := os.Chtimes(day1, old, old); err != nil {
+		t.Fatal(err)
+	}
+	writeDayFile(t, dir, "2026-10-02", []byte(`{"schema_version":1,"id":"0000000000000000000000000000ffff","time":"2026-10-02T08:00:00Z","source":"generic","category":"meta","summary":"latest"}`+"\n"))
+
+	ix1, err := BuildWithCache(dir, cacheDir)
+	if err != nil {
+		t.Fatalf("cold BuildWithCache: %v", err)
+	}
+	_ = ix1.Close()
+
+	// Edit a middle line (same byte length!) and restore the exact mtime.
+	orig := buf.String()
+	edited := strings.Replace(orig, `"id":"0000000000000000000000000000007d"`, `"id":"0000000000000000000000000000eeee"`, 1)
+	if len(edited) != len(orig) {
+		t.Fatalf("edited length %d != original %d", len(edited), len(orig))
+	}
+	if err := os.WriteFile(day1, []byte(edited), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(day1, old, old); err != nil {
+		t.Fatal(err)
+	}
+
+	ix2, err := BuildWithCache(dir, cacheDir)
+	if err != nil {
+		t.Fatalf("warm BuildWithCache after middle edit: %v", err)
+	}
+	defer ix2.Close()
+	if ix2.EventDay("0000000000000000000000000000eeee") != "2026-10-01" {
+		t.Fatal("cache did not invalidate on equal-length middle edit with restored mtime")
+	}
+	if ix2.EventDay("0000000000000000000000000000007d") != "" {
+		t.Fatal("stale ID from pre-edit snapshot survived middle edit")
 	}
 }

@@ -290,32 +290,42 @@ func statSpoolFiles(paths []string) ([]cachedFileMeta, error) {
 			return nil, err
 		}
 		size := fi.Size()
+		inode, ctimeNano := fileIdentityMeta(fi)
 		h := sha256.New()
-		headLen := min(size, int64(len(headBuf)))
-		if headLen > 0 {
-			n, rerr := f.ReadAt(headBuf[:headLen], 0)
-			if rerr != nil && rerr != io.EOF {
+		if inode == 0 && ctimeNano == 0 {
+			// Platform lacks a kernel change token (inode + ctime): hash full
+			// file contents so in-place middle edits with restored mtime still
+			// invalidate the cached snapshot.
+			if _, cerr := io.Copy(h, f); cerr != nil {
 				_ = f.Close()
-				return nil, rerr
+				return nil, cerr
 			}
-			_, _ = h.Write(headBuf[:n])
-		}
-		if size > int64(len(headBuf)) {
-			tailOff := size - int64(len(tailBuf))
-			if tailOff < headLen {
-				tailOff = headLen
+		} else {
+			headLen := min(size, int64(len(headBuf)))
+			if headLen > 0 {
+				n, rerr := f.ReadAt(headBuf[:headLen], 0)
+				if rerr != nil && rerr != io.EOF {
+					_ = f.Close()
+					return nil, rerr
+				}
+				_, _ = h.Write(headBuf[:n])
 			}
-			n, rerr := f.ReadAt(tailBuf[:size-tailOff], tailOff)
-			if rerr != nil && rerr != io.EOF {
-				_ = f.Close()
-				return nil, rerr
+			if size > int64(len(headBuf)) {
+				tailOff := size - int64(len(tailBuf))
+				if tailOff < headLen {
+					tailOff = headLen
+				}
+				n, rerr := f.ReadAt(tailBuf[:size-tailOff], tailOff)
+				if rerr != nil && rerr != io.EOF {
+					_ = f.Close()
+					return nil, rerr
+				}
+				_, _ = h.Write(tailBuf[:n])
 			}
-			_, _ = h.Write(tailBuf[:n])
 		}
 		_ = f.Close()
 		var sum [32]byte
 		copy(sum[:], h.Sum(nil))
-		inode, ctimeNano := fileIdentityMeta(fi)
 		out[i] = cachedFileMeta{
 			Name:           filepath.Base(p),
 			Size:           size,
