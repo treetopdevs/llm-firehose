@@ -1438,8 +1438,13 @@ span.agent-dot.big { width: 14px; height: 14px; }
   /* No `to`: the flash settles on whatever fill the row has, selected included. */
   from { background: var(--bg-hover); box-shadow: 0 0 0 2px var(--text-dim); }
 }
+.fleet-failure-mark { color: var(--err); font-weight: 700; padding-inline: 3px; border-radius: var(--radius-sm); }
+.fleet .fleet-failure-mark.changed { animation: fleet-failure-pulse 1.6s ease-out 1; }
+@keyframes fleet-failure-pulse {
+  from { box-shadow: 0 0 0 2px var(--err); }
+}
 @media (prefers-reduced-motion: reduce) {
-  .fleet .changed { animation: none; }
+  .fleet .changed, .fleet .fleet-failure-mark.changed { animation: none; }
 }
 
 /* Session altitude: six lenses as tabs over one session. */
