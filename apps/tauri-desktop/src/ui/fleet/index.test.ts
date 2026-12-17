@@ -2298,3 +2298,57 @@ describe("select and open (MS-8)", () => {
     expect(panel.root.querySelector(".fleet-showall")!.getAttribute("aria-label")).toBe("Show fewer of the 20 other worktrees");
   });
 });
+
+describe("Fleet Map failure marker", () => {
+  test("pulses only the marker for the same session failing without pending evidence", async () => {
+    const { panel, data, q, byKey } = setup();
+    data.sessions = [S.workA()];
+    await panel.activate();
+    data.sessions = [{ ...S.workA(), state: "failed" }];
+    await panel.refresh();
+    const repo = byKey(key("row", "repoA"));
+    expect(repo.classList.contains("failed")).toBe(true);
+    expect(repo.querySelector(".fleet-row-head")?.getAttribute("aria-label")).toContain("failed session");
+    expect(repo.querySelector(".fleet-needs-count")?.textContent).toBe("");
+    expect(repo.querySelector(".fleet-counts")?.textContent).toBe("2 idle · 1 unknown · 1 landed · 1 never diverged · 1 gone");
+    expect(q(".changed")).toEqual([repo.querySelector(".fleet-failure-mark")]);
+    await vi.advanceTimersByTimeAsync(1600);
+    await panel.refresh();
+    expect(q(".changed")).toHaveLength(0);
+    expect(repo.querySelector(".fleet-failure-mark")?.hasAttribute("hidden")).toBe(false);
+  });
+
+  test.each(["initial failure", "working to idle", "different source", "missing snapshot", "request only", "failed refresh"])("%s does not pulse the failure marker", async (which) => {
+    const { panel, api, data, q } = setup();
+    const working = S.workA();
+    const failed = { ...working, state: "failed" as const };
+    data.sessions = [which === "initial failure" ? failed : working];
+    await panel.activate();
+    expect(q(".fleet-failure-mark.changed")).toHaveLength(0);
+    if (which === "missing snapshot") {
+      data.sessions = [];
+      await panel.refresh();
+    }
+    if (which === "failed refresh") {
+      api.attention.mockRejectedValueOnce(new Error("offline"));
+      await panel.refresh();
+    }
+    data.sessions = [which === "request only" ? { ...working, pending: S.needA().pending } :
+      which === "working to idle" ? { ...working, state: "idle" } :
+      which === "different source" ? { ...failed, source: "codex" } : failed];
+    await panel.refresh();
+    expect(q(".fleet-failure-mark.changed")).toHaveLength(0);
+  });
+
+  test("another failed session cannot mask a same-session transition", async () => {
+    const { panel, data, q } = setup();
+    const alreadyFailed = att({ id: "f0", repo_id: "repoA", state: "failed" });
+    const working = att({ id: "f1", repo_id: "repoA" });
+    data.sessions = [alreadyFailed, working, att({ ...working, id: "idle", state: "idle" })];
+    await panel.activate();
+    expect(q(".fleet-failure-mark.changed")).toHaveLength(0);
+    data.sessions = [alreadyFailed, { ...working, state: "failed" }, att({ ...working, id: "replacement" })];
+    await panel.refresh();
+    expect(q(".fleet-failure-mark.changed")).toHaveLength(1);
+  });
+});
