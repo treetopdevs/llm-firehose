@@ -23,31 +23,27 @@ import {
 } from "./canvas";
 import {
   createInspector,
-  type AgentRow,
   type InspectorContext,
 } from "./inspector";
 import { timelineView } from "../events/model";
 import { createEventList } from "../events";
 import { TimelineState, eventWorkspace, orderBy, type GraphNode } from "./model";
 import {
-  aggregateState,
   branchName,
   displayText,
   fullPath,
   isDigest,
   relativeAge,
   repoNames,
-  sessionState,
-  sessionStateWord,
   shortDigest,
-  stateRank,
   truncateName,
   workspaceName,
   workspacePath,
 } from "./names";
 import { createToolbar, type SearchResult, type WorkspaceTab } from "./toolbar";
 import { createActivityMap } from "../activity";
-import { createScope, formatRange, formatSpan, liveSpanOf, scopeRange, sessionRefKey, touchesRange, type Scope, type ScopePatch, type ScopeStore } from "../../scope";
+import { createScope, formatRange, formatSpan, liveSpanOf, scopeRange, sessionRefKey, type Scope, type ScopePatch, type ScopeStore } from "../../scope";
+import { agentRows, deriveAgents, memberKeys, scopedSessions } from "./agents";
 import { claimEscape, isEscapeEligible } from "../../escape";
 import { LOCAL, registerKeys } from "../../keys";
 
@@ -167,7 +163,7 @@ export function createWorkspaceGraph(
       Array.from(
         new Set([
           ...timeline.all().map((e) => e.source),
-          ...scopedSessions().map((s) => s.source),
+          ...scopedSessions(agentContext(), workspace, windowRange()).map((s) => s.source),
           ...(source ? [source] : []),
         ]),
       ).sort(),
@@ -195,7 +191,7 @@ export function createWorkspaceGraph(
   function sessionRefs(): string[] {
     return Array.from(
       new Set([
-        ...scopedSessions().map((s) => sessionRefKey(s.source, s.id)),
+        ...scopedSessions(agentContext(), workspace, windowRange()).map((s) => sessionRefKey(s.source, s.id)),
         ...timeline
           .all()
           .filter(
@@ -259,29 +255,10 @@ export function createWorkspaceGraph(
   function windowRange(): { from?: number; to?: number } | undefined {
     return hosted ? scopeRange(store.get(), nowMs(), { defaultSpan: true }) : undefined;
   }
-  /** Hosted: whether the session's last activity falls in the window (halo, counts). Standalone: always. */
-  function inWindow(s: AttentionSession, range = windowRange()): boolean {
-    const t = Date.parse(s.last?.source_time ?? s.last?.time ?? s.last_observed_at ?? "");
-    return touchesRange(t, t, range);
-  }
   /** Snapshot workspaces in the host's shared order. Canvas tip order is NOT shared: its layout sorts by id. */
   const orderedWorkspaces = (): Workspace[] =>
     orderBy(worktreeOrder, snapshot?.workspaces ?? [], (w) => w.id);
-  function sessionAssociation(s: AttentionSession) {
-    const last = s.last?.event_id ? timeline.event(s.last.event_id) : undefined;
-    if (last && (last.repo_id || last.jj_repo_id))
-      return timeline.association(last, repo);
-    const observed = snapshot?.attention_associations?.[sessionRefKey(s.source, s.id)];
-    return (
-      (observed?.event_id === s.last?.event_id ? observed : undefined) ?? {
-        repo_id: snapshot?.repository.vcs === "git" ? s.repo_id : s.jj_repo_id,
-        workspace_id:
-          snapshot?.repository.vcs === "git"
-            ? s.worktree_id
-            : s.jj_workspace_id,
-      }
-    );
-  }
+  const agentContext = () => ({ repo, snapshot, timeline, sessions });
   /**
    * The human name for a `source\0id` key: the attention entry's name, else the
    * agent seen on its events and a short id. Memoized per render (the cache is
@@ -311,13 +288,6 @@ export function createWorkspaceGraph(
     labelCache.set(key, label);
     return label;
   }
-  const scopedSessions = () =>
-    sessions.filter(
-      (s) =>
-        inWindow(s) &&
-        sessionAssociation(s).repo_id === repo &&
-        (!workspace || sessionAssociation(s).workspace_id === workspace),
-    );
 
   // ---- derived data ------------------------------------------------------
 
@@ -327,29 +297,7 @@ export function createWorkspaceGraph(
     nodesByKey = new Map((snapshot?.nodes ?? []).map((n) => [n.key, n]));
   }
   function computeAgents() {
-    const now = nowMs();
-    const range = windowRange();
-    const known = new Set((snapshot?.workspaces ?? []).map((w) => w.id));
-    agentSessions = new Map();
-    unassigned = 0;
-    for (const s of sessions) {
-      if (!inWindow(s, range)) continue;
-      const a = sessionAssociation(s);
-      if (a.repo_id !== repo) continue;
-      if (!a.workspace_id || !known.has(a.workspace_id)) {
-        unassigned++;
-        continue;
-      }
-      const list = agentSessions.get(a.workspace_id);
-      if (list) list.push(s);
-      else agentSessions.set(a.workspace_id, [s]);
-    }
-    agentInfo = new Map();
-    for (const [id, list] of agentSessions)
-      agentInfo.set(id, {
-        state: aggregateState(list.map((s) => sessionState(s, now))),
-        count: list.length,
-      });
+    ({ agentInfo, agentSessions, unassigned } = deriveAgents(agentContext(), nowMs(), windowRange()));
   }
   const vcs = () => snapshot?.repository.vcs ?? "git";
   function displayName(w: Workspace): string {
@@ -743,25 +691,9 @@ export function createWorkspaceGraph(
     }
   }
   function sessionIdsFor(sc: Scope): Set<string> | undefined {
-    const keys = memberKeys(sc);
+    const keys = memberKeys(agentContext(), sc);
     if (!keys) return undefined;
     return new Set([...keys].map((k) => k.slice(k.indexOf("\0") + 1)));
-  }
-  function memberKeys(sc: Scope): Set<string> | undefined {
-    if (!sc.project && !sc.worktree) return undefined;
-    if ((sc.project ?? repo) !== repo || !repo) return undefined;
-    const known = snapshot ? new Set(snapshot.workspaces.map((w) => w.id)) : undefined;
-    const out = new Set<string>();
-    for (const s of sessions) {
-      const a = sessionAssociation(s);
-      if (a.repo_id !== repo) continue;
-      if (sc.worktree) {
-        if (a.workspace_id !== sc.worktree) continue;
-        if (known && !known.has(a.workspace_id)) continue;
-      }
-      out.add(sessionRefKey(s.source, s.id));
-    }
-    return out;
   }
   // While a hosted graph is hidden it answers nothing, so the host's fallback resolver
   // (lifetime rows, removed worktrees included) decides membership and labels.
@@ -769,7 +701,7 @@ export function createWorkspaceGraph(
     sessions: (sc) => (hidden() ? undefined : sessionIdsFor(sc)),
     matcher(sc) {
       if (hidden()) return undefined;
-      const keys = memberKeys(sc);
+      const keys = memberKeys(agentContext(), sc);
       if (!keys) return undefined;
       const ids = new Set([...keys].map((k) => k.slice(k.indexOf("\0") + 1)));
       return (ref) => (ref.source !== undefined ? keys.has(sessionRefKey(ref.source, ref.id)) : ids.has(ref.id));
@@ -1000,23 +932,7 @@ export function createWorkspaceGraph(
         copyValue = id;
       }
     }
-    const rows: AgentRow[] = w
-      ? (agentSessions.get(w.id) ?? [])
-          .map((s) => ({
-            source: s.source,
-            id: s.id,
-            name: sessionName(s),
-            state: sessionState(s, now),
-            word: sessionStateWord(s, now),
-            uncertainty: s.uncertainty,
-          }))
-          .sort(
-            (a, b) =>
-              stateRank(b.state) - stateRank(a.state) ||
-              a.source.localeCompare(b.source) ||
-              a.id.localeCompare(b.id),
-          )
-      : [];
+    const rows = w ? agentRows(agentSessions.get(w.id) ?? [], now) : [];
     const activity = w
       ? timeline
           .rows({ repo, workspace: w.id })
