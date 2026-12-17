@@ -1,5 +1,5 @@
 import { attention, sessionEvents, sessions } from "../api";
-import type { AttentionSession, AttentionSnapshot, FirehoseEvent, SessionSummary, WorktreeLifetimeView, WorktreeSessionRef } from "../api";
+import type { AttentionSession, AttentionSnapshot, FirehoseEvent, SessionSummary, WorktreeLifetimeView } from "../api";
 import { clear, el } from "../dom";
 import { onSelectOpen } from "../select-open";
 import { claimEscape, isEscapeEligible } from "../escape";
@@ -7,17 +7,17 @@ import { LOCAL } from "../keys";
 import type { Inspected } from "./inspector";
 import { actionsForSession } from "./actions/model";
 import { failureMessage } from "../errors";
-import { formatClock, projectName, sessionName, sessionRefLabel, sessionWhere, shortId, workspaceKey, worktreeName } from "../format";
+import { formatClock, projectName, sessionName, sessionRefLabel, sessionWhere, shortId, worktreeName } from "../format";
 import type { SessionLike } from "../format";
 import type { SessionDirectory } from "../session-directory";
 import { ERROR_MARK, FORK_GLYPH, NEEDS_MARK, SESSION_STATE_MARKS } from "../glyphs";
 import { idChip } from "./session-id";
-import { evidenceTime, needsLabel, pendingNow, stateWord } from "../needs";
-import { bucketCountsByKey, formatAge, sessionHue, sparkline } from "../spark";
+import { deriveSessions, rowsInScope, sessionActivity, type Status } from "./sessions/model";
+import { formatAge, sessionHue, sparkline } from "../spark";
 import { renderEventRows } from "./events";
 import { scopeEvents } from "./events/model";
 import type { CellScope } from "./workspace/model";
-import { createScope, membership, sameSession, scopeRange, sessionRefKey, touchesRange } from "../scope";
+import { createScope, membership, sameSession, sessionRefKey } from "../scope";
 import type { Scope, ScopeStore, SessionRef } from "../scope";
 import { describeWorktree, orderWorktrees } from "./worktree-list";
 import type { WorktreeRow } from "./worktree-list";
@@ -80,31 +80,9 @@ function bounded<T>(p: Promise<T> | undefined, signal: AbortSignal): Promise<T |
 // session, same encoding every row), drill-down via /sessions/{id}. Who needs
 // you comes from /attention, so this list agrees with the strip and dwell.
 
-type Status = {
-  label: string;
-  /** No evidence of its state was captured: drawn as unknown, with a reason (MS-10). */
-  unknown?: boolean;
-  needs: boolean;
-  /** When the oldest live pending episode was captured. */
-  since: number;
-  text?: string;
-};
-
 const UNKNOWN_STATE_REASON = "not in the needs-you snapshot, so no state was captured for it";
 const NO_TIME_REASON = "no readable activity time was captured";
 
-/**
- * A row joins only its own source's /attention entry. /sessions keys rows by native id
- * alone with the first event's source (projection ix.sessions), while /attention keys by
- * (source, id): another agent sharing the id has no row of its own and shows in the Needs
- * you inbox only, never on this row. An entry /attention does not know (legacy history,
- * or /attention down) is "unknown", never "needs you".
- */
-function statusOf(entry: AttentionSession | undefined, nowMs: number): Status {
-  if (!entry) return { label: "unknown", unknown: true, needs: false, since: NaN };
-  if (pendingNow(entry, nowMs)) return { label: needsLabel(entry, nowMs), needs: true, since: evidenceTime(entry.pending), text: entry.pending?.summary };
-  return { label: stateWord(entry.state), needs: false, since: NaN };
-}
 export function createSessions(
   onSelect: (ev: FirehoseEvent) => void,
   recentEvents: () => readonly FirehoseEvent[],
@@ -206,10 +184,6 @@ export function createSessions(
 
   function setScope(next: CellScope | null) {
     store.narrow({ cell: next ?? undefined });
-  }
-
-  function inCell(s: SessionSummary, cell: CellScope | undefined): boolean {
-    return !cell || (workspaceKey(s.repo, s.cwd) === cell.where && (s.agent || s.source) === cell.agent);
   }
 
   /** Invalidates any load in flight and empties the history area. */
@@ -330,45 +304,6 @@ export function createSessions(
     if (back === undefined || (a && a !== document.body && !(a === focusAtWiden && root.contains(a)))) return;
     const target = [...listBox.querySelectorAll<HTMLElement>(".worktree-item")].find((n) => n.getAttribute("data-wt") === back);
     if (target) willClear(() => target.focus());
-  }
-
-  /**
-   * The rows of a selected worktree. /sessions holds one row per native id, aggregated over every
-   * source. A row is proven to be one source's only when that source's attention entry accounts for
-   * all its events (both count the same stream). Otherwise, including when /attention is down or
-   * another project holds the other source, a member's row is rebuilt from its lifetime reference,
-   * and a member with no row at all gets one the same way. Only the title is bound to the row's
-   * source in the projection, so agent, repo and cwd come from the member's attention entry.
-   * Elsewhere rows stay as /sessions has them.
-   */
-  function rowsInScope(sc: Scope, listed: readonly SessionSummary[], attended: ReadonlyMap<string, AttentionSession>): readonly SessionSummary[] {
-    if (!sc.worktree) return listed;
-    const refs = store.resolver()?.lifetimes?.(sc)?.find((r) => r.worktree_id === sc.worktree)?.sessions;
-    if (!refs) return listed;
-    const fromRef = (r: WorktreeSessionRef, s: SessionSummary | undefined): SessionSummary => {
-      const own = attended.get(sessionRefKey(r.source, r.session_id));
-      const title = s?.title ?? own?.title;
-      return {
-        id: r.session_id,
-        source: r.source,
-        first_time: r.first_time,
-        last_time: r.last_time,
-        events: r.events,
-        ...(own?.agent ? { agent: own.agent } : {}),
-        ...(own?.repo ? { repo: own.repo } : {}),
-        ...(own?.cwd ? { cwd: own.cwd } : {}),
-        ...(title ? { title } : {}),
-      };
-    };
-    const member = new Map(refs.map((r) => [sessionRefKey(r.source, r.session_id), r]));
-    const have = new Set<string>();
-    const kept = listed.map((s) => {
-      const key = sessionRefKey(s.source, s.id);
-      have.add(key);
-      const r = member.get(key);
-      return r && attended.get(key)?.events !== s.events ? fromRef(r, s) : s;
-    });
-    return [...kept, ...refs.filter((r) => !have.has(sessionRefKey(r.source, r.session_id))).map((r) => fromRef(r, undefined))];
   }
 
   function scopeChip(active: CellScope): HTMLElement {
@@ -679,7 +614,10 @@ export function createSessions(
       }
       // The scope may have moved while the requests were in flight: read it now.
       const sc = store.get();
-      const scopedRows = list.status === "fulfilled" ? rowsInScope(sc, list.value, attended) : [];
+      const refs = sc.worktree && list.status === "fulfilled"
+        ? store.resolver()?.lifetimes?.(sc)?.find((r) => r.worktree_id === sc.worktree)?.sessions
+        : undefined;
+      const scopedRows = list.status === "fulfilled" ? rowsInScope(refs, list.value, attended) : [];
       if (list.status === "fulfilled") {
         if (sc.worktree) rebuiltRows = new Map(scopedRows.filter((s) => !list.value.includes(s)).map((s) => [sessionRefKey(s.source, s.id), s]));
         known = new Map(list.value.map((s) => [s.id, s]));
@@ -697,22 +635,7 @@ export function createSessions(
       if (list.status === "rejected") throw list.reason;
       const scope = sc.cell ?? null;
       const members = sc.worktree || sc.project ? membership(store, sc) : undefined;
-      const scopedAll = scopedRows
-        .filter((s) => inCell(s, sc.cell) && (!members || members({ id: s.id, source: s.source })))
-        .map((s) => ({ s, status: statusOf(attended.get(sessionRefKey(s.source, s.id)), now) }));
-      // A session waiting on you is never hidden by the range.
-      // Outside a worktree a row stands for every source of its native id, so any of them waiting keeps it.
-      const waitingIds = new Set(sc.worktree ? [] : [...attended.values()].filter((a) => statusOf(a, now).needs).map((a) => a.id));
-      const range = scopeRange(sc, now, { defaultSpan: false });
-      const all = scopedAll
-        .filter(({ s, status }) => status.needs || waitingIds.has(s.id) || touchesRange(Date.parse(s.first_time), Date.parse(s.last_time), range))
-        .sort((a, b) => {
-          if (a.status.needs !== b.status.needs) return a.status.needs ? -1 : 1;
-          // Longest wait first, then most recent activity, then id.
-          const d = a.status.needs ? a.status.since - b.status.since : Date.parse(b.s.last_time) - Date.parse(a.s.last_time);
-          if (Number.isFinite(d) && d !== 0) return d;
-          return a.s.id < b.s.id ? -1 : a.s.id > b.s.id ? 1 : 0;
-        });
+      const { scopedAll, all } = deriveSessions(sc, scopedRows, attended, members, now);
       willClear(captureFocus());
       clear(listBox);
       pickables = new Map();
@@ -741,15 +664,9 @@ export function createSessions(
         listBox.append(el("p", { class: "dim sessions-scope-note" }, sc.worktree ? "This worktree's membership is unknown: showing sessions from all projects." : "No worktree rows for this project, so its membership is unknown: showing sessions from all projects."));
       }
       listBox.append(el("p", { class: "dim sessions-count" }, all.length > cap ? `Showing ${cap} of ${all.length} sessions${all.length < scopedAll.length ? " in range" : ""}` : all.length < scopedAll.length ? `${all.length} of ${scopedAll.length} sessions in range` : `${all.length} session${all.length === 1 ? "" : "s"}`));
-      // Rows in a worktree are one source's, so their activity is too; elsewhere a row aggregates the native id, as its history does.
-      const sparkKey = sc.worktree ? (source: string, id: string) => sessionRefKey(source, id) : (_source: string, id: string) => id;
-      const counts = bucketCountsByKey(recentEvents(), (ev) => sparkKey(ev.source, ev.session_id!), now);
-      let scale = 0;
-      for (const c of counts.values()) {
-        for (const n of c) scale = Math.max(scale, n);
-      }
+      const activity = sessionActivity(recentEvents(), !!sc.worktree, now);
       for (const { s, status } of all.slice(0, cap)) {
-        listBox.append(sessionItem(s, status, counts.get(sparkKey(s.source, s.id)) ?? [], scale, now));
+        listBox.append(sessionItem(s, status, activity.buckets(s), activity.scale, now));
       }
       if (all.length > cap) {
         const more = el("button", { type: "button", class: "sessions-more" }, `Show ${Math.min(all.length - cap, SESSION_PAGE)} more`);
