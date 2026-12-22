@@ -218,8 +218,12 @@ func flatten(value any) string {
 
 func failed(tool string, value any) bool {
 	if text, ok := value.(string); ok {
-		// The Bash hook returns bare stdout; a header there is command output.
-		if code, ok := exitCode(text); ok && tool != "Bash" {
+		// The Bash hook returns the command's bare output, with no exit status.
+		// Searches and file reads print "error:" too often to guess from it.
+		if tool == "Bash" {
+			return false
+		}
+		if code, ok := exitCode(text); ok {
 			return code != 0
 		}
 		return strings.Contains(strings.ToLower(text), "error:")
