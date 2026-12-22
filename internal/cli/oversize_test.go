@@ -233,11 +233,13 @@ func TestEmitOversizePayloadUsesDaemonPrivacyMode(t *testing.T) {
 			if (big.Raw != "") != (small.Raw != "") {
 				t.Errorf("raw kept = %t for oversize, %t for small", big.Raw != "", small.Raw != "")
 			}
-			if big.CWD != small.CWD {
-				t.Errorf("cwd = %q for oversize, %q for small", big.CWD, small.CWD)
+			// Everything but identity and content must be stored alike.
+			for _, ev := range []*event.Event{&small, &big} {
+				ev.ID, ev.CallID, ev.Raw = "", "", ""
+				ev.Time, ev.CaptureTime = time.Time{}, nil
 			}
-			if !reflect.DeepEqual(big.Payload, small.Payload) {
-				t.Errorf("payload = %v for oversize, %v for small", big.Payload, small.Payload)
+			if !reflect.DeepEqual(big, small) {
+				t.Errorf("oversize record = %+v\nsmall record = %+v", big, small)
 			}
 		})
 	}
