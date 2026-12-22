@@ -161,7 +161,7 @@ func toolEvent(ev *event.Event, p payload) {
 	if p.HookEventName == "PostToolUse" {
 		phase, verb = "end", "completed"
 		ev.Payload["output"] = flatten(p.ToolResponse)
-		if failed(p.ToolResponse) {
+		if failed(p.ToolName, p.ToolResponse) {
 			ev.Severity = event.SeverityError
 			ev.Payload["status"] = "error"
 			verb = "failed"
@@ -216,9 +216,10 @@ func flatten(value any) string {
 	}
 }
 
-func failed(value any) bool {
+func failed(tool string, value any) bool {
 	if text, ok := value.(string); ok {
-		if code, ok := exitCode(text); ok {
+		// The Bash hook returns bare stdout; a header there is command output.
+		if code, ok := exitCode(text); ok && tool != "Bash" {
 			return code != 0
 		}
 		return strings.Contains(strings.ToLower(text), "error:")

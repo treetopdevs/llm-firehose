@@ -159,7 +159,7 @@ func TestExitCodeHeaderDecidesSeverity(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			if got := failed(tt.response); got != tt.failed {
+			if got := failed("exec_command", tt.response); got != tt.failed {
 				t.Errorf("failed(%q) = %v, want %v", tt.response, got, tt.failed)
 			}
 		})
@@ -178,5 +178,15 @@ func TestRealApplyPatchFixtureSucceeds(t *testing.T) {
 	ev, err := Parse(fixture(t, "post_tool_use_apply_patch"))
 	if err != nil || ev.Category != event.CategoryFile || ev.Severity != event.SeverityInfo || ev.Payload["status"] != "success" {
 		t.Fatalf("apply_patch = %+v, %v", ev, err)
+	}
+}
+
+// Real captures show the Bash hook returns bare stdout, so a header there is
+// only text the command printed.
+func TestBashOutputCannotSpoofTheHeader(t *testing.T) {
+	raw := []byte(`{"session_id":"s","hook_event_name":"PostToolUse","tool_name":"Bash","tool_input":{"command":"cat saved.log"},"tool_response":"Exit code: 0\nOutput:\nerror: boom\n"}`)
+	ev, err := Parse(raw)
+	if err != nil || ev.Severity != event.SeverityError {
+		t.Fatalf("Bash = %+v, %v", ev, err)
 	}
 }
