@@ -153,7 +153,7 @@ func TestBuildWithCacheWarmAppendInvalidateAndCorruptRecovery(t *testing.T) {
 	_ = cold.Close()
 
 	v2Dir := filepath.Join(cacheDir, snapshotSubdir)
-	snapPath := filepath.Join(v2Dir, snapshotFileName)
+	snapPath := checkpointFile(t, v2Dir, 3, snapshotExt)
 	snapInfoBefore, err := os.Stat(snapPath)
 	if err != nil {
 		t.Fatalf("expected snapshot after cold build: %v", err)
@@ -306,7 +306,7 @@ func TestBuildWithCacheWarmAppendInvalidateAndCorruptRecovery(t *testing.T) {
 	}
 
 	// Corrupt cold seen index alone first: SHA-256 verification must fail open.
-	coldPath := filepath.Join(v2Dir, coldSeenFileName)
+	coldPath := checkpointFile(t, v2Dir, 4, coldSeenExt)
 	if _, err := os.Stat(coldPath); err != nil {
 		t.Fatalf("expected cold seen index at %s: %v", coldPath, err)
 	}
@@ -395,8 +395,8 @@ func TestBuildWithCacheSkipsSingleOpenDay(t *testing.T) {
 	}
 	defer ix.Close()
 
-	if _, err := os.Stat(filepath.Join(cacheDir, snapshotSubdir, snapshotFileName)); !os.IsNotExist(err) {
-		t.Fatalf("single open day should not write closed-day snapshot, stat err=%v", err)
+	if entries, err := os.ReadDir(filepath.Join(cacheDir, snapshotSubdir)); !os.IsNotExist(err) {
+		t.Fatalf("single open day should not write closed-day snapshot, entries=%v err=%v", entries, err)
 	}
 	if ix.EventDay("000000000000000000000000000000b1") != "2026-10-01" {
 		t.Fatalf("EventDay missing for single open day")
@@ -405,7 +405,7 @@ func TestBuildWithCacheSkipsSingleOpenDay(t *testing.T) {
 
 func TestSeenIndexSpillColdFailureRetainsColdIDs(t *testing.T) {
 	dir := t.TempDir()
-	coldPath := filepath.Join(dir, coldSeenFileName)
+	coldPath := filepath.Join(dir, "seen-cold.bin")
 	s := newSeenIndex()
 	defer s.close()
 
@@ -572,7 +572,7 @@ func TestWorktreeAddPathDoesNotInternRejectedPaths(t *testing.T) {
 
 func TestSeenIndexColdReadFailureDoesNotClassifyAsNew(t *testing.T) {
 	dir := t.TempDir()
-	coldPath := filepath.Join(dir, coldSeenFileName)
+	coldPath := filepath.Join(dir, "seen-cold.bin")
 	s := newSeenIndex()
 	id1 := fmt.Sprintf("%032x", 1)
 	if _, _, err := s.add(id1, 1); err != nil {
@@ -645,4 +645,14 @@ func TestBuildWithCacheInvalidatesMiddleEditWithRestoredMtime(t *testing.T) {
 	if ix2.EventDay("0000000000000000000000000000007d") != "" {
 		t.Fatal("stale ID from pre-edit snapshot survived middle edit")
 	}
+}
+
+// checkpointFile finds the one file of the checkpoint covering covered days.
+func checkpointFile(t *testing.T, root string, covered int, ext string) string {
+	t.Helper()
+	found, err := filepath.Glob(filepath.Join(root, fmt.Sprintf("%s%06d-*%s", checkpointPrefix, covered, ext)))
+	if err != nil || len(found) != 1 {
+		t.Fatalf("checkpoint covering %d days: found %v err=%v", covered, found, err)
+	}
+	return found[0]
 }

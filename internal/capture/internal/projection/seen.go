@@ -264,46 +264,36 @@ func (s *seenIndex) lookupCold(target [16]byte) (uint32, error) {
 	return 0, nil
 }
 
-// spillCold writes all hex IDs whose day index is not in keepDays to a sorted
-// on-disk binary index file, returns its SHA-256 digest computed inline while
-// writing (avoiding save-side TOCTOU), and frees spilled IDs from hotHex. On
-// any error or concurrent path replacement after closing an existing coldFile,
-// existing cold records are restored into hotHex so lookups and exact-ID dedupe
-// never lose or mismatch cold IDs.
+// spillCold merges the existing cold index with every hex ID whose day index is
+// not in keepDays into a sorted on-disk binary index at path, returns its
+// SHA-256 digest computed inline while writing (avoiding save-side TOCTOU), and
+// frees spilled IDs from hotHex. The existing cold file is streamed, not loaded.
+// On any error or concurrent path replacement the index is left as it was, so
+// lookups and exact-ID dedupe never lose or mismatch cold IDs.
 func (s *seenIndex) spillCold(path string, keepDays map[uint32]bool) ([32]byte, error) {
 	var zero [32]byte
-	var existing []coldSeenRecord
-	var records []coldSeenRecord
-	if s.coldCount > 0 && s.coldFile != nil {
-		var err error
-		existing, err = s.readAllCold()
-		if err != nil {
-			return zero, err
-		}
-		records = append(records, existing...)
-	}
+	var fresh []coldSeenRecord
 	hotNext := make(map[[16]byte]uint32, 1024)
 	for id, day := range s.hotHex {
 		if keepDays[day] {
 			hotNext[id] = day
 		} else {
-			records = append(records, coldSeenRecord{ID: id, Day: day})
+			fresh = append(fresh, coldSeenRecord{ID: id, Day: day})
 		}
 	}
-	if len(records) == 0 {
+	count := s.coldCount + uint32(len(fresh))
+	if count == 0 {
 		_ = s.close()
 		_ = os.Remove(path)
-		s.coldCount = 0
 		s.coldBloom = nil
 		s.coldBloomBits = 0
 		s.coldPath = ""
 		return zero, nil
 	}
-	slices.SortFunc(records, func(a, b coldSeenRecord) int {
+	slices.SortFunc(fresh, func(a, b coldSeenRecord) int {
 		return bytes.Compare(a.ID[:], b.ID[:])
 	})
 
-	count := uint32(len(records))
 	bloomBits := uint64(count) * seenBloomBitsPerID
 	if bloomBits < 64 {
 		bloomBits = 64
@@ -314,9 +304,17 @@ func (s *seenIndex) spillCold(path string, keepDays map[uint32]bool) ([32]byte, 
 
 	tmpSeen := seenIndex{coldBloom: bloom, coldBloomBits: bloomBits}
 	var prefix [257]uint32
-	for _, r := range records {
+	// The header precedes the records, so walk them once to build it.
+	tally := func(r coldSeenRecord) error {
 		prefix[int(r.ID[0])+1]++
 		tmpSeen.bloomAdd(r.ID)
+		return nil
+	}
+	for _, r := range fresh {
+		_ = tally(r)
+	}
+	if err := s.eachCold(tally); err != nil {
+		return zero, err
 	}
 	for i := 1; i < len(prefix); i++ {
 		prefix[i] += prefix[i-1]
@@ -330,10 +328,11 @@ func (s *seenIndex) spillCold(path string, keepDays map[uint32]bool) ([32]byte, 
 		return zero, err
 	}
 	tmpPath := tmp.Name()
-	cleanup := func() { _ = os.Remove(tmpPath) }
-	if err := tmp.Chmod(0o600); err != nil {
+	defer func() {
 		_ = tmp.Close()
-		cleanup()
+		_ = os.Remove(tmpPath) // already renamed away on success
+	}()
+	if err := tmp.Chmod(0o600); err != nil {
 		return zero, err
 	}
 	bw := bufio.NewWriterSize(tmp, 256<<10)
@@ -347,73 +346,61 @@ func (s *seenIndex) spillCold(path string, keepDays map[uint32]bool) ([32]byte, 
 		binary.LittleEndian.PutUint32(hdr[16+i*4:20+i*4], prefix[i])
 	}
 	if _, err := mw.Write(hdr[:]); err != nil {
-		_ = tmp.Close()
-		cleanup()
 		return zero, err
 	}
 	var wordBuf [8]byte
 	for _, w := range bloom {
 		binary.LittleEndian.PutUint64(wordBuf[:], w)
 		if _, err := mw.Write(wordBuf[:]); err != nil {
-			_ = tmp.Close()
-			cleanup()
 			return zero, err
 		}
 	}
 	var recBuf [seenColdRecordSize]byte
-	for _, r := range records {
+	emit := func(r coldSeenRecord) error {
 		copy(recBuf[0:16], r.ID[:])
 		binary.LittleEndian.PutUint32(recBuf[16:20], r.Day)
-		if _, err := mw.Write(recBuf[:]); err != nil {
-			_ = tmp.Close()
-			cleanup()
+		_, err := mw.Write(recBuf[:])
+		return err
+	}
+	next := 0
+	if err := s.eachCold(func(old coldSeenRecord) error {
+		for ; next < len(fresh) && bytes.Compare(fresh[next].ID[:], old.ID[:]) < 0; next++ {
+			if err := emit(fresh[next]); err != nil {
+				return err
+			}
+		}
+		return emit(old)
+	}); err != nil {
+		return zero, err
+	}
+	for _, r := range fresh[next:] {
+		if err := emit(r); err != nil {
 			return zero, err
 		}
 	}
 	if err := bw.Flush(); err != nil {
-		_ = tmp.Close()
-		cleanup()
 		return zero, err
 	}
 	if err := tmp.Sync(); err != nil {
-		_ = tmp.Close()
-		cleanup()
 		return zero, err
 	}
 	tmpInfo, err := tmp.Stat()
 	if err != nil {
-		_ = tmp.Close()
-		cleanup()
 		return zero, err
 	}
 	if err := tmp.Close(); err != nil {
-		cleanup()
 		return zero, err
 	}
-	restoreInMemory := func() {
-		for _, r := range existing {
-			s.hotHex[r.ID] = r.Day
-		}
-		s.coldCount = 0
-		s.coldBloom = nil
-		s.coldBloomBits = 0
-		s.coldPath = ""
-	}
-	_ = s.close()
 	if err := os.Rename(tmpPath, path); err != nil {
-		cleanup()
-		restoreInMemory()
 		return zero, err
 	}
 	f, err := os.Open(path)
 	if err != nil {
-		restoreInMemory()
 		return zero, err
 	}
 	openedInfo, err := f.Stat()
 	if err != nil || !os.SameFile(tmpInfo, openedInfo) {
 		_ = f.Close()
-		restoreInMemory()
 		if err != nil {
 			return zero, err
 		}
@@ -421,6 +408,7 @@ func (s *seenIndex) spillCold(path string, keepDays map[uint32]bool) ([32]byte, 
 	}
 	var sum [32]byte
 	copy(sum[:], h.Sum(nil))
+	_ = s.close()
 	s.hotHex = hotNext
 	s.coldPath = path
 	s.coldFile = f
@@ -430,6 +418,29 @@ func (s *seenIndex) spillCold(path string, keepDays map[uint32]bool) ([32]byte, 
 	s.coldBloom = bloom
 	s.coldBloomBits = bloomBits
 	return sum, nil
+}
+
+// eachCold streams the cold records in ID order.
+func (s *seenIndex) eachCold(yield func(coldSeenRecord) error) error {
+	if s.coldCount == 0 {
+		return nil
+	}
+	if s.coldFile == nil {
+		return errors.New("seen cold index: file closed")
+	}
+	r := bufio.NewReaderSize(io.NewSectionReader(s.coldFile, s.coldDataOffset, int64(s.coldCount)*seenColdRecordSize), 256<<10)
+	var buf [seenColdRecordSize]byte
+	for range s.coldCount {
+		if _, err := io.ReadFull(r, buf[:]); err != nil {
+			return err
+		}
+		rec := coldSeenRecord{Day: binary.LittleEndian.Uint32(buf[16:20])}
+		copy(rec.ID[:], buf[:16])
+		if err := yield(rec); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // loadCold opens path once, verifies its header, size, Bloom table, and exact

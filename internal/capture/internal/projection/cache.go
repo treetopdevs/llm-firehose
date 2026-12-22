@@ -1,14 +1,20 @@
 package projection
 
 import (
+	"bufio"
 	"bytes"
 	"container/heap"
+	"context"
 	"crypto/sha256"
 	"encoding/gob"
+	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -17,16 +23,20 @@ import (
 )
 
 const (
-	snapshotVersion      = 3
-	snapshotMagic        = "AFPROJ03"
-	snapshotSubdir       = "v3"
-	snapshotFileName     = "projection-snapshot.v3.bin"
-	coldSeenFileName     = "seen-cold.v3.bin"
+	snapshotVersion      = 4
+	snapshotMagic        = "AFPROJ04"
+	snapshotSubdir       = "v4"
+	checkpointPrefix     = "ckpt-"
+	snapshotExt          = ".bin"
+	coldSeenExt          = ".seen"
+	checkpointSpacing    = 4
+	rebuildRetries       = 2
 	hotClosedDayWindow   = 2
 	parallelChunkEvents  = 256
 	maxParallelScanConcr = 8
 	activeFileGuard      = 5 * time.Minute
 	agedSpoolThreshold   = 10 * time.Minute
+	staleTempAge         = time.Hour
 	fileSampleBytes      = 4096
 )
 
@@ -138,11 +148,50 @@ type cachedSnapshot struct {
 	ActSeenOther   []string
 }
 
+// A checkpoint is the Projection as it stood after folding the first N day
+// files. Much of the fold depends on order (attention state and open tool
+// calls, a session's first-seen source, agent, repo and cwd, ties on
+// LastSummary, file source order, activity order, the canonical day of an id,
+// warning and capture-gap precedence), so a record added to day D cannot be
+// folded onto a later state. A checkpoint is only ever resumed: its manifest
+// must still match the first N files exactly, and every later file is folded on
+// top in file order, which is the same sequence a full rebuild applies.
+//
+// A change to what the fold computes must bump snapshotVersion, or old
+// checkpoints would carry the old answers.
+
+// folder applies spool records in file order and carries the read-gap flags a
+// checkpoint has to remember.
+type folder struct {
+	ix    *Projection
+	gaps  bool
+	reset bool
+	err   error
+}
+
+func (f *folder) gap() { f.gaps = true }
+
+func (f *folder) apply(ev event.Event) {
+	if f.err != nil {
+		return
+	}
+	if _, applied, err := f.ix.applyLocked(ev); err != nil {
+		f.err = err
+	} else if applied && resetsGap(ev) {
+		f.reset = true
+	}
+}
+
 // BuildWithCache rebuilds the Projection from dir using parallel slim decoding
-// and, when cacheDir is non-empty, a strictly disposable versioned snapshot +
-// cold on-disk seen index covering immutable closed past UTC days. Any cache
-// mismatch or corruption silently falls back to a full rebuild from the spool.
+// and, when cacheDir is non-empty, strictly disposable versioned checkpoints of
+// closed past days, each with its own cold on-disk seen index. Any cache
+// mismatch or corruption silently falls back to an older checkpoint or to a
+// full rebuild from the spool.
 func BuildWithCache(dir, cacheDir string) (*Projection, error) {
+	return buildWithCache(dir, cacheDir, rebuildRetries)
+}
+
+func buildWithCache(dir, cacheDir string, retries int) (*Projection, error) {
 	files, err := spool.SpoolDayFiles(dir)
 	if err != nil {
 		return nil, err
@@ -155,117 +204,71 @@ func BuildWithCache(dir, cacheDir string) (*Projection, error) {
 		return nil, err
 	}
 
-	var ix *Projection
-	var gaps, reset bool
-	startIdx := 0
-	loadedCovered := 0
-
-	versionedCache := ""
+	var f folder
+	covered := 0
+	root := ""
 	if cacheDir != "" {
-		versionedCache = filepath.Join(cacheDir, snapshotSubdir)
-	}
-
-	if versionedCache != "" && len(files) >= 2 {
-		if loaded, loadedGaps, loadedReset, covered, ok := tryLoadSnapshot(versionedCache, dir, meta); ok {
+		root = filepath.Join(cacheDir, snapshotSubdir)
+		if loaded, gaps, reset, n, ok := tryLoadSnapshot(root, dir, meta); ok {
 			// Re-verify the covered historical prefix immediately after loading
 			// so a late append or edit between the initial stat and snapshot
 			// load cannot be omitted.
-			if afterLoadMeta, statErr := statSpoolFiles(files[:covered]); statErr == nil && sameFileMeta(meta[:covered], afterLoadMeta) {
-				ix = loaded
-				gaps = loadedGaps
-				reset = loadedReset
-				startIdx = covered
-				loadedCovered = covered
+			if after, statErr := statSpoolFiles(files[:n]); statErr == nil && sameFileMeta(meta[:n], after) {
+				f = folder{ix: loaded, gaps: gaps, reset: reset}
+				covered = n
 			} else {
 				_ = loaded.Close()
 			}
 		}
 	}
-
-	if ix == nil {
-		ix = New()
+	if f.ix == nil {
+		f.ix = New()
 	}
 
-	closedCount := len(files)
-	if versionedCache != "" {
-		closedCount = len(files) - 1
-		// On aged real-world spools (oldest file > 10m old), stop the closed-day
-		// snapshot before any historical file modified within the last 5 minutes
-		// (e.g. late Codex rollout catch-up writing past UTC days) so warm
-		// restarts still hit the cache for all immutable older days.
-		now := buildNow()
-		if closedCount > 0 && now.Sub(time.Unix(0, meta[0].ModTimeNano)) > agedSpoolThreshold {
-			cutoff := now.Add(-activeFileGuard)
-			for i := 0; i < closedCount; i++ {
-				if time.Unix(0, meta[i].ModTimeNano).After(cutoff) {
-					closedCount = i
-					break
-				}
-			}
+	// retry discards a view that cannot be trusted. A checkpoint older than the
+	// change is still good, so only repeated trouble gives up on the cache.
+	retry := func() (*Projection, error) {
+		_ = f.ix.Close()
+		if retries > 0 && f.err == nil {
+			return buildWithCache(dir, cacheDir, retries-1)
 		}
+		return buildWithCache(dir, "", 0)
 	}
-	var applyErr error
-	if startIdx < closedCount {
-		if err := scanFilesParallel(files[startIdx:closedCount], func() { gaps = true }, func(ev event.Event) {
-			if applyErr != nil {
-				return
-			}
-			if _, applied, err := ix.applyLocked(ev); err != nil {
-				applyErr = err
-			} else if applied && resetsGap(ev) {
-				reset = true
-			}
-		}); err != nil {
-			_ = ix.Close()
-			return nil, err
+	scan := func(paths []string) error {
+		if err := scanFilesParallel(paths, f.gap, f.apply); err != nil {
+			return err
 		}
-		if applyErr != nil {
-			_ = ix.Close()
-			return BuildWithCache(dir, "")
-		}
-		startIdx = closedCount
-		if versionedCache != "" && closedCount > 0 {
-			// Re-verify none of the snapshotted files changed mid-scan before
-			// publishing the manifest; failure never aborts startup.
-			if afterMeta, statErr := statSpoolFiles(files[:closedCount]); statErr == nil && sameFileMeta(meta[:closedCount], afterMeta) {
-				_ = saveSnapshot(versionedCache, dir, meta[:closedCount], ix, gaps, reset)
-			}
-		}
+		return f.err
 	}
 
-	if startIdx < len(files) {
-		if err := scanFilesParallel(files[startIdx:], func() { gaps = true }, func(ev event.Event) {
-			if applyErr != nil {
-				return
-			}
-			if _, applied, err := ix.applyLocked(ev); err != nil {
-				applyErr = err
-			} else if applied && resetsGap(ev) {
-				reset = true
-			}
-		}); err != nil {
-			_ = ix.Close()
-			return nil, err
-		}
-		if applyErr != nil {
-			_ = ix.Close()
-			return BuildWithCache(dir, "")
-		}
+	from := covered
+	if root != "" {
+		from, _, err = publishCheckpoints(&f, root, dir, files, meta, covered, closedDayCount(meta), scan)
+	}
+	if err == nil {
+		err = scan(files[from:])
+	}
+	if f.err != nil {
+		return retry()
+	}
+	if err != nil {
+		_ = f.ix.Close()
+		return nil, err
 	}
 
 	// Final check for warm-loaded prefixes: if any covered file mutated while
-	// open days were being scanned, discard the cached view and rebuild cleanly.
-	if loadedCovered > 0 {
-		if finalMeta, statErr := statSpoolFiles(files[:loadedCovered]); statErr != nil || !sameFileMeta(meta[:loadedCovered], finalMeta) {
-			_ = ix.Close()
-			return BuildWithCache(dir, "")
+	// later days were being scanned, discard the cached view.
+	if covered > 0 {
+		if final, statErr := statSpoolFiles(files[:covered]); statErr != nil || !sameFileMeta(meta[:covered], final) {
+			return retry()
 		}
 	}
 
 	// Preserve exact read-gap seed precedence: sample buildNow() after scanning
 	// all files so legacy ID-less records compare against the post-scan instant.
-	if gaps {
-		if !reset {
+	ix := f.ix
+	if f.gaps {
+		if !f.reset {
 			seed := &CaptureGap{Source: "firehose", Time: buildNow().UTC(), Summary: "Some spool records could not be read while rebuilding history."}
 			if g := ix.gap; g == nil || !(g.Time.After(seed.Time) || g.Time.Equal(seed.Time) && g.Source > seed.Source) {
 				ix.gap = seed
@@ -274,6 +277,184 @@ func BuildWithCache(dir, cacheDir string) (*Projection, error) {
 		ix.readGap = true
 	}
 	return ix, nil
+}
+
+// Advance brings the checkpoints in cacheDir up to date with the closed, quiet
+// days, so the next start does not refold what arrived while this process was
+// running. It folds a private Projection from the spool (never the live one,
+// which holds open days in arrival order), one file at a time, and reports
+// whether it published a checkpoint.
+func Advance(ctx context.Context, dir, cacheDir string) (bool, error) {
+	if cacheDir == "" || ctx.Err() != nil {
+		return false, ctx.Err()
+	}
+	files, err := spool.SpoolDayFiles(dir)
+	if err != nil || len(files) == 0 {
+		return false, err
+	}
+	meta, err := statSpoolFiles(files)
+	if err != nil {
+		return false, err
+	}
+	closed := closedDayCount(meta)
+	if closed == 0 {
+		return false, nil
+	}
+	root := filepath.Join(cacheDir, snapshotSubdir)
+	if _, err := os.Stat(filepath.Join(root, checkpointStems(dir, meta[:closed])[closed]+snapshotExt)); err == nil {
+		return false, nil
+	}
+
+	var f folder
+	covered := 0
+	if loaded, gaps, reset, n, ok := tryLoadSnapshot(root, dir, meta[:closed]); ok {
+		f = folder{ix: loaded, gaps: gaps, reset: reset}
+		covered = n
+	} else {
+		f.ix = New()
+	}
+	defer func() { _ = f.ix.Close() }()
+
+	var scratch []byte
+	scan := func(paths []string) error {
+		for _, path := range paths {
+			records := 0
+			var scanErr error
+			scratch, scanErr = spool.ScanFileForProjectionSlim(path, scratch, f.gap, func(ev event.Event) bool {
+				if records%parallelChunkEvents == 0 && ctx.Err() != nil {
+					return false
+				}
+				records++
+				f.apply(ev)
+				return f.err == nil
+			})
+			observeScan(path, records)
+			if err := errors.Join(ctx.Err(), scanErr, f.err); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	_, saved, err := publishCheckpoints(&f, root, dir, files, meta, covered, closed, scan)
+	return saved > 0, err
+}
+
+// closedDayCount is how many leading day files may be checkpointed: all but the
+// newest, stopping before one still being written.
+func closedDayCount(meta []cachedFileMeta) int {
+	closed := len(meta) - 1
+	// On aged real-world spools (oldest file > 10m old), stop before any
+	// historical file modified within the last 5 minutes (e.g. late Codex
+	// rollout catch-up writing past UTC days) so warm restarts still hit the
+	// cache for all immutable older days.
+	now := buildNow()
+	if closed > 0 && now.Sub(time.Unix(0, meta[0].ModTimeNano)) > agedSpoolThreshold {
+		cutoff := now.Add(-activeFileGuard)
+		for i := range closed {
+			if time.Unix(0, meta[i].ModTimeNano).After(cutoff) {
+				return i
+			}
+		}
+	}
+	return closed
+}
+
+// checkpointCuts lists the prefix lengths to keep when closed day files are
+// checkpointable: the newest, one three to six days behind it for late records,
+// and the next such anchor while it ages into that place.
+func checkpointCuts(closed int) []int {
+	round := func(n int) int { return max(0, n) / checkpointSpacing * checkpointSpacing }
+	cuts := []int{round(closed - 3), round(closed), closed}
+	cuts = slices.Compact(cuts)
+	return slices.DeleteFunc(cuts, func(n int) bool { return n <= 0 })
+}
+
+// publishCheckpoints folds files[from:closed] into f, publishing a checkpoint
+// at every cut passed. It returns how far it folded and how many it wrote.
+// A file that changed under the scan stops publication, not the build.
+func publishCheckpoints(f *folder, root, dir string, files []string, meta []cachedFileMeta, from, closed int, scan func([]string) error) (int, int, error) {
+	saved := 0
+	for _, cut := range checkpointCuts(closed) {
+		if cut <= from {
+			continue
+		}
+		if err := scan(files[from:cut]); err != nil {
+			return from, saved, err
+		}
+		from = cut
+		// Re-verify none of the checkpointed files changed mid-scan before
+		// publishing the manifest; failure never aborts startup.
+		after, err := statSpoolFiles(files[:cut])
+		if err != nil || !sameFileMeta(meta[:cut], after) {
+			break
+		}
+		if saveSnapshot(root, dir, meta[:cut], f.ix, f.gaps, f.reset) == nil {
+			saved++
+		}
+	}
+	if saved > 0 {
+		pruneCheckpoints(root, checkpointStems(dir, meta), closed)
+		removeV3Snapshot(filepath.Dir(root))
+	}
+	return from, saved, nil
+}
+
+// checkpointStems names the checkpoint of every prefix of manifest; element n
+// covers its first n files. The name binds the spool directory and the exact
+// file identities, so finding a usable checkpoint needs no file contents.
+func checkpointStems(dir string, manifest []cachedFileMeta) []string {
+	h := sha256.New()
+	dirHash := spoolDirDigest(dir)
+	_, _ = h.Write(dirHash[:])
+	stems := make([]string, len(manifest)+1)
+	for i, m := range manifest {
+		fmt.Fprintf(h, "%q %d %d %d %d %x\n", m.Name, m.Size, m.ModTimeNano, m.Inode, m.CTimeNano, m.HeadTailSHA256)
+		stems[i+1] = fmt.Sprintf("%s%06d-%x", checkpointPrefix, i+1, h.Sum(nil)[:8])
+	}
+	return stems
+}
+
+// pruneCheckpoints drops checkpoints that no longer match the spool or are no
+// longer wanted, and temporary files a crash left behind. Removal is best
+// effort: another process losing a file only costs it a refold.
+func pruneCheckpoints(root string, stems []string, closed int) {
+	keep := map[string]bool{}
+	for _, cut := range checkpointCuts(closed) {
+		keep[stems[cut]] = true
+	}
+	for _, stem := range stems[closed+1:] {
+		keep[stem] = true
+	}
+	entries, err := os.ReadDir(root)
+	if err != nil {
+		return
+	}
+	for _, e := range entries {
+		name := e.Name()
+		ext := filepath.Ext(name)
+		switch {
+		case strings.HasPrefix(name, checkpointPrefix) && (ext == snapshotExt || ext == coldSeenExt):
+			if keep[strings.TrimSuffix(name, ext)] {
+				continue
+			}
+		case ext == ".tmp":
+			if info, err := e.Info(); err != nil || time.Since(info.ModTime()) < staleTempAge {
+				continue
+			}
+		default:
+			continue
+		}
+		_ = os.Remove(filepath.Join(root, name))
+	}
+}
+
+// removeV3Snapshot deletes the single-snapshot files this format replaces. A
+// downgraded binary finds nothing there and rebuilds from the spool.
+func removeV3Snapshot(cacheDir string) {
+	old := filepath.Join(cacheDir, "v3")
+	_ = os.Remove(filepath.Join(old, "projection-snapshot.v3.bin"))
+	_ = os.Remove(filepath.Join(old, "seen-cold.v3.bin"))
+	_ = os.Remove(old) // only succeeds once empty
 }
 
 func statSpoolFiles(paths []string) ([]cachedFileMeta, error) {
@@ -350,6 +531,16 @@ func sameFileMeta(a, b []cachedFileMeta) bool {
 	return true
 }
 
+// onFileScanned observes how many records each day file yielded; a seam for
+// tests that must prove a checkpoint was actually used.
+var onFileScanned func(path string, records int)
+
+func observeScan(path string, records int) {
+	if onFileScanned != nil {
+		onFileScanned(path, records)
+	}
+}
+
 type scanChunk struct {
 	events []event.Event
 	gaps   bool
@@ -363,10 +554,13 @@ func scanFilesParallel(paths []string, onGap func(), yield func(event.Event)) er
 		return nil
 	}
 	if len(paths) == 1 {
+		records := 0
 		_, err := spool.ScanFileForProjectionSlim(paths[0], nil, onGap, func(ev event.Event) bool {
+			records++
 			yield(ev)
 			return true
 		})
+		observeScan(paths[0], records)
 		return err
 	}
 	workers := runtime.GOMAXPROCS(0)
@@ -459,8 +653,10 @@ func scanFilesParallel(paths []string, onGap func(), yield func(event.Event)) er
 	}()
 
 	var firstErr error
-	for _, ch := range fileChans {
+	for i, ch := range fileChans {
+		records := 0
 		for chunk := range ch {
+			records += len(chunk.events)
 			if chunk.gaps {
 				onGap()
 			}
@@ -474,6 +670,7 @@ func scanFilesParallel(paths []string, onGap func(), yield func(event.Event)) er
 				return firstErr
 			}
 		}
+		observeScan(paths[i], records)
 	}
 	wg.Wait()
 	return nil
@@ -487,12 +684,13 @@ func spoolDirDigest(dir string) [32]byte {
 	return sha256.Sum256([]byte(clean))
 }
 
-func saveSnapshot(cacheDir, spoolDir string, manifest []cachedFileMeta, ix *Projection, hadScanGap, gapReset bool) error {
-	if err := os.MkdirAll(cacheDir, 0o700); err != nil {
+func saveSnapshot(root, spoolDir string, manifest []cachedFileMeta, ix *Projection, hadScanGap, gapReset bool) error {
+	if err := os.MkdirAll(root, 0o700); err != nil {
 		return err
 	}
+	stem := checkpointStems(spoolDir, manifest)[len(manifest)]
 	// Keep the most recent hotClosedDayWindow day indices in hotHex; spill older
-	// closed days to seen-cold.v2.bin so RAM stays bounded on multi-month spools.
+	// closed days to the cold index so RAM stays bounded on multi-month spools.
 	keepDays := map[uint32]bool{}
 	dayNames := ix.sortedDayNames(ix.allDays)
 	if len(dayNames) <= hotClosedDayWindow {
@@ -505,8 +703,7 @@ func saveSnapshot(cacheDir, spoolDir string, manifest []cachedFileMeta, ix *Proj
 		}
 	}
 
-	coldPath := filepath.Join(cacheDir, coldSeenFileName)
-	coldSum, err := ix.seen.spillCold(coldPath, keepDays)
+	coldSum, err := ix.seen.spillCold(filepath.Join(root, stem+coldSeenExt), keepDays)
 	if err != nil {
 		return err
 	}
@@ -636,75 +833,102 @@ func saveSnapshot(cacheDir, spoolDir string, manifest []cachedFileMeta, ix *Proj
 		snap.ActSeenOther = append(snap.ActSeenOther, id)
 	}
 
-	var buf bytes.Buffer
-	buf.WriteString(snapshotMagic)
-	if err := gob.NewEncoder(&buf).Encode(&snap); err != nil {
-		return err
-	}
-	sum := sha256.Sum256(buf.Bytes())
-	buf.Write(sum[:])
-
-	snapPath := filepath.Join(cacheDir, snapshotFileName)
-	tmp, err := os.CreateTemp(cacheDir, ".proj-snap-*.tmp")
+	tmp, err := os.CreateTemp(root, ".proj-snap-*.tmp")
 	if err != nil {
 		return err
 	}
 	tmpPath := tmp.Name()
-	cleanup := func() { _ = os.Remove(tmpPath) }
-	if err := tmp.Chmod(0o600); err != nil {
+	published := false
+	defer func() {
 		_ = tmp.Close()
-		cleanup()
+		if !published {
+			_ = os.Remove(tmpPath)
+		}
+	}()
+	if err := tmp.Chmod(0o600); err != nil {
 		return err
 	}
-	if _, err := tmp.Write(buf.Bytes()); err != nil {
-		_ = tmp.Close()
-		cleanup()
+	// Hash and write as gob emits, so the encoded snapshot is not also collected
+	// into our own buffer. gob still assembles the message in memory.
+	sum := sha256.New()
+	bw := bufio.NewWriterSize(tmp, 256<<10)
+	w := io.MultiWriter(bw, sum)
+	if _, err := io.WriteString(w, snapshotMagic); err != nil {
+		return err
+	}
+	if err := gob.NewEncoder(w).Encode(&snap); err != nil {
+		return err
+	}
+	if _, err := bw.Write(sum.Sum(nil)); err != nil {
+		return err
+	}
+	if err := bw.Flush(); err != nil {
 		return err
 	}
 	if err := tmp.Sync(); err != nil {
-		_ = tmp.Close()
-		cleanup()
 		return err
 	}
 	if err := tmp.Close(); err != nil {
-		cleanup()
 		return err
 	}
-	if err := os.Rename(tmpPath, snapPath); err != nil {
-		cleanup()
+	if err := os.Rename(tmpPath, filepath.Join(root, stem+snapshotExt)); err != nil {
 		return err
 	}
+	published = true
 	return nil
 }
 
-func tryLoadSnapshot(cacheDir, spoolDir string, current []cachedFileMeta) (*Projection, bool, bool, int, bool) {
-	snapPath := filepath.Join(cacheDir, snapshotFileName)
-	raw, err := os.ReadFile(snapPath)
-	if err != nil || len(raw) < len(snapshotMagic)+sha256.Size {
-		return nil, false, false, 0, false
+// readSnapshot verifies magic and checksum over one open handle, then decodes
+// from the same handle, so the encoded file is never also held in memory.
+func readSnapshot(path string, snap *cachedSnapshot) error {
+	f, err := os.Open(path)
+	if err != nil {
+		return err
 	}
-	payload := raw[:len(raw)-sha256.Size]
-	if string(payload[:len(snapshotMagic)]) != snapshotMagic {
-		return nil, false, false, 0, false
+	defer f.Close()
+	fi, err := f.Stat()
+	if err != nil {
+		return err
 	}
-	wantSum := sha256.Sum256(payload)
-	if !bytes.Equal(wantSum[:], raw[len(raw)-sha256.Size:]) {
-		return nil, false, false, 0, false
+	size := fi.Size() - sha256.Size
+	if size < int64(len(snapshotMagic)) {
+		return errors.New("snapshot: too short")
 	}
-	var snap cachedSnapshot
-	if err := gob.NewDecoder(bytes.NewReader(payload[len(snapshotMagic):])).Decode(&snap); err != nil {
-		return nil, false, false, 0, false
+	var magic [len(snapshotMagic)]byte
+	if _, err := f.ReadAt(magic[:], 0); err != nil || string(magic[:]) != snapshotMagic {
+		return errors.New("snapshot: bad magic")
 	}
-	if snap.Version != snapshotVersion || snap.SpoolDirHash != spoolDirDigest(spoolDir) {
-		return nil, false, false, 0, false
+	sum := sha256.New()
+	if _, err := io.Copy(sum, io.NewSectionReader(f, 0, size)); err != nil {
+		return err
 	}
-	if len(snap.Manifest) == 0 || len(snap.Manifest) > len(current) {
-		return nil, false, false, 0, false
+	var want [sha256.Size]byte
+	if _, err := f.ReadAt(want[:], size); err != nil || !bytes.Equal(sum.Sum(nil), want[:]) {
+		return errors.New("snapshot: checksum mismatch")
 	}
-	for i, m := range snap.Manifest {
-		if current[i] != m {
-			return nil, false, false, 0, false
+	body := io.NewSectionReader(f, int64(len(magic)), size-int64(len(magic)))
+	return gob.NewDecoder(bufio.NewReader(body)).Decode(snap)
+}
+
+// tryLoadSnapshot loads the checkpoint covering the longest prefix of current
+// that is present and intact.
+func tryLoadSnapshot(root, spoolDir string, current []cachedFileMeta) (*Projection, bool, bool, int, bool) {
+	stems := checkpointStems(spoolDir, current)
+	for n := len(current); n > 0; n-- {
+		if ix, gaps, reset, ok := loadCheckpoint(root, stems[n], spoolDir, current[:n]); ok {
+			return ix, gaps, reset, n, true
 		}
+	}
+	return nil, false, false, 0, false
+}
+
+func loadCheckpoint(root, stem, spoolDir string, covered []cachedFileMeta) (*Projection, bool, bool, bool) {
+	var snap cachedSnapshot
+	if err := readSnapshot(filepath.Join(root, stem+snapshotExt), &snap); err != nil {
+		return nil, false, false, false
+	}
+	if snap.Version != snapshotVersion || snap.SpoolDirHash != spoolDirDigest(spoolDir) || !sameFileMeta(snap.Manifest, covered) {
+		return nil, false, false, false
 	}
 
 	ix := New()
@@ -728,9 +952,8 @@ func tryLoadSnapshot(cacheDir, spoolDir string, current []cachedFileMeta) (*Proj
 	}
 
 	if snap.ColdSeenCount > 0 {
-		coldPath := filepath.Join(cacheDir, coldSeenFileName)
-		if err := ix.seen.loadCold(coldPath, snap.ColdSeenCount, snap.ColdSeenSHA256); err != nil {
-			return nil, false, false, 0, false
+		if err := ix.seen.loadCold(filepath.Join(root, stem+coldSeenExt), snap.ColdSeenCount, snap.ColdSeenSHA256); err != nil {
+			return nil, false, false, false
 		}
 	}
 	ix.seen.hotHex = make(map[[16]byte]uint32, len(snap.HotSeen))
@@ -886,5 +1109,5 @@ func tryLoadSnapshot(cacheDir, spoolDir string, current []cachedFileMeta) (*Proj
 	for _, id := range snap.ActSeenOther {
 		ix.actSeenOther[id] = struct{}{}
 	}
-	return ix, snap.HadScanGap, snap.GapReset, len(snap.Manifest), true
+	return ix, snap.HadScanGap, snap.GapReset, true
 }
