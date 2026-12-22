@@ -39,7 +39,7 @@ func mkEvent(i int, ts time.Time) event.Event {
 
 func TestAppendReadRoundTrip(t *testing.T) {
 	dir := t.TempDir()
-	w := NewWriter(dir)
+	w := openWriter(t, dir)
 	base := time.Date(2026, 7, 2, 10, 0, 0, 0, time.UTC)
 	for i := range 3 {
 		if _, err := w.Append(mkEvent(i, base.Add(time.Duration(i)*time.Second))); err != nil {
@@ -65,7 +65,7 @@ func TestAppendReturnsExactStoredEvent(t *testing.T) {
 	observation := mkEvent(0, time.Date(2026, 7, 2, 10, 0, 0, 0, time.UTC))
 	observation.ID = ""
 
-	stored, err := NewWriter(dir).Append(observation)
+	stored, err := openWriter(t, dir).Append(observation)
 	if err != nil {
 		t.Fatalf("append: %v", err)
 	}
@@ -90,7 +90,7 @@ func TestAppendReturnsExactStoredEvent(t *testing.T) {
 
 func TestConcurrentAppendReturnsWholeOrderedRecords(t *testing.T) {
 	dir := t.TempDir()
-	writer := NewWriter(dir)
+	writer := openWriter(t, dir)
 	base := time.Date(2026, 7, 2, 10, 0, 0, 0, time.UTC)
 	const count = 64
 
@@ -143,11 +143,11 @@ func TestAppendReadRoundTripLargerThanScannerLimit(t *testing.T) {
 	dir := t.TempDir()
 	ev := mkEvent(1, time.Date(2026, 7, 2, 10, 0, 0, 0, time.UTC))
 	ev.Payload = map[string]any{"output": strings.Repeat("x", 5*1024*1024)}
-	if _, err := NewWriter(dir).Append(ev); err != nil {
+	if _, err := openWriter(t, dir).Append(ev); err != nil {
 		t.Fatalf("append large event: %v", err)
 	}
 	after := mkEvent(2, ev.Time.Add(time.Second))
-	if _, err := NewWriter(dir).Append(after); err != nil {
+	if _, err := openWriter(t, dir).Append(after); err != nil {
 		t.Fatalf("append event after large record: %v", err)
 	}
 
@@ -186,7 +186,7 @@ func TestReadLastNAcrossFilesAndLimit(t *testing.T) {
 func TestReadLastDistinctNExpandsOnlyPastReplayDuplicates(t *testing.T) {
 	dir := t.TempDir()
 	base := time.Date(2026, 7, 2, 10, 0, 0, 0, time.UTC)
-	writer := NewWriter(dir)
+	writer := openWriter(t, dir)
 	for _, ev := range []event.Event{
 		mkEvent(1, base), mkEvent(2, base.Add(time.Second)),
 		mkEvent(2, base.Add(time.Second)), mkEvent(3, base.Add(2*time.Second)),
@@ -226,7 +226,7 @@ func TestReadLastDistinctNDoesNotOpenOlderFilesWhenNewestWindowIsEnough(t *testi
 
 func TestAppendStampsSchemaVersion(t *testing.T) {
 	dir := t.TempDir()
-	w := NewWriter(dir)
+	w := openWriter(t, dir)
 	ev := mkEvent(0, time.Date(2026, 7, 2, 10, 0, 0, 0, time.UTC))
 	if ev.SchemaVersion != 0 {
 		t.Fatalf("precondition: fresh event should have zero version")
@@ -247,7 +247,7 @@ func TestAppendStampsMissingCaptureTime(t *testing.T) {
 	dir := t.TempDir()
 	ev := mkEvent(0, time.Date(2026, 7, 2, 10, 0, 0, 0, time.UTC))
 	before := time.Now().UTC()
-	if _, err := NewWriter(dir).Append(ev); err != nil {
+	if _, err := openWriter(t, dir).Append(ev); err != nil {
 		t.Fatalf("append: %v", err)
 	}
 	after := time.Now().UTC()
@@ -283,7 +283,7 @@ func TestAppendObservesRepositoryAndWorktreeIdentity(t *testing.T) {
 	ev.RepoID = "unverified-source-repo"
 	ev.WorktreeID = "unverified-source-worktree"
 	dir := filepath.Join(root, "spool")
-	if _, err := NewWriter(dir).Append(workspace.Enrich(ev)); err != nil {
+	if _, err := openWriter(t, dir).Append(workspace.Enrich(ev)); err != nil {
 		t.Fatalf("append: %v", err)
 	}
 	evs, err := ReadLastN(dir, 1)
@@ -330,7 +330,7 @@ func TestAppendDistinguishesLinkedWorktreesInOneRepository(t *testing.T) {
 	ev := mkEvent(0, time.Date(2026, 7, 2, 10, 0, 0, 0, time.UTC))
 	ev.CWD = cwd
 	dir := filepath.Join(root, "spool")
-	if _, err := NewWriter(dir).Append(workspace.Enrich(ev)); err != nil {
+	if _, err := openWriter(t, dir).Append(workspace.Enrich(ev)); err != nil {
 		t.Fatalf("append: %v", err)
 	}
 	evs, err := ReadLastN(dir, 1)
@@ -375,7 +375,7 @@ func TestReadLegacyFinalRecordWithoutNewline(t *testing.T) {
 
 func TestReadDaysLimitsToNamedFiles(t *testing.T) {
 	dir := t.TempDir()
-	w := NewWriter(dir)
+	w := openWriter(t, dir)
 	day1 := time.Date(2026, 7, 2, 10, 0, 0, 0, time.UTC)
 	day2 := time.Date(2026, 7, 3, 10, 0, 0, 0, time.UTC)
 	for i, ts := range []time.Time{day1, day1.Add(time.Minute), day2} {
@@ -410,7 +410,7 @@ func TestReadDaysLimitsToNamedFiles(t *testing.T) {
 
 func TestTailerPrimeFixesSnapshotBoundary(t *testing.T) {
 	dir := t.TempDir()
-	w := NewWriter(dir)
+	w := openWriter(t, dir)
 	if _, err := w.Append(mkEvent(0, time.Now().UTC())); err != nil {
 		t.Fatalf("append existing: %v", err)
 	}
@@ -440,7 +440,7 @@ func TestTailerPrimeFixesSnapshotBoundary(t *testing.T) {
 
 func TestTailerSeesNewLines(t *testing.T) {
 	dir := t.TempDir()
-	w := NewWriter(dir)
+	w := openWriter(t, dir)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
@@ -497,7 +497,7 @@ func TestTailerProjectionFailureDoesNotStarveNewerFiles(t *testing.T) {
 	dir := t.TempDir()
 	tail := NewTailer(dir, time.Second)
 	tail.Prime()
-	writer := NewWriter(dir)
+	writer := openWriter(t, dir)
 	older := mkEvent(1, time.Date(2026, 7, 1, 10, 0, 0, 0, time.UTC))
 	newer := mkEvent(2, time.Date(2026, 7, 2, 10, 0, 0, 0, time.UTC))
 	if _, err := writer.Append(older); err != nil {
@@ -582,7 +582,7 @@ func TestTailerAdvancesPastLargeRecord(t *testing.T) {
 	large := mkEvent(8, time.Date(2026, 7, 2, 10, 0, 0, 0, time.UTC))
 	large.Payload = map[string]any{"output": strings.Repeat("x", 5*1024*1024)}
 	after := mkEvent(9, large.Time.Add(time.Second))
-	writer := NewWriter(dir)
+	writer := openWriter(t, dir)
 	if _, err := writer.Append(large); err != nil {
 		t.Fatal(err)
 	}
@@ -602,7 +602,7 @@ func TestAppendAssignsMissingEventID(t *testing.T) {
 	dir := t.TempDir()
 	ev := mkEvent(0, time.Date(2026, 7, 2, 10, 0, 0, 0, time.UTC))
 	ev.ID = ""
-	if _, err := NewWriter(dir).Append(ev); err != nil {
+	if _, err := openWriter(t, dir).Append(ev); err != nil {
 		t.Fatalf("append: %v", err)
 	}
 	evs, err := ReadLastN(dir, 1)
@@ -624,7 +624,7 @@ func TestAppendPreservesProducerEventID(t *testing.T) {
 	dir := t.TempDir()
 	ev := mkEvent(0, time.Date(2026, 7, 2, 10, 0, 0, 0, time.UTC))
 	ev.ID = "producer-supplied-id"
-	if _, err := NewWriter(dir).Append(ev); err != nil {
+	if _, err := openWriter(t, dir).Append(ev); err != nil {
 		t.Fatalf("append: %v", err)
 	}
 	evs, err := ReadLastN(dir, 1)
