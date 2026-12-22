@@ -98,7 +98,8 @@ func startCountingDaemon(t *testing.T, mode string) (addr, spoolDir string, post
 // waits for callID, then reports how many events carried it.
 func streamCalls(t *testing.T, addr string) func(callID string) int {
 	t.Helper()
-	ctx, cancel := context.WithCancel(context.Background())
+	// Covers subscribing as well as the wait below.
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	t.Cleanup(cancel)
 	events, err := client.New("http://" + addr).Stream(ctx)
 	if err != nil {
@@ -322,7 +323,7 @@ func TestEmitLimitMatchesDaemon(t *testing.T) {
 		cli.MaxDaemonEmitBytes:     http.StatusNoContent,
 		cli.MaxDaemonEmitBytes + 1: http.StatusBadRequest,
 	} {
-		resp, err := http.Post("http://"+addr+"/emit?source=claude-code", "application/json",
+		resp, err := (&http.Client{Timeout: 30 * time.Second}).Post("http://"+addr+"/emit?source=claude-code", "application/json",
 			bytes.NewReader(bashHook(t, "call-limit", size)))
 		if err != nil {
 			t.Fatal(err)
