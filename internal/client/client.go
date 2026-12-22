@@ -147,9 +147,18 @@ func (c *Client) Emit(ctx context.Context, source string, r io.Reader) error {
 // additive `event` query parameter for sources whose payloads do not name
 // their own event (antigravity). An empty eventName omits the parameter.
 func (c *Client) EmitNamed(ctx context.Context, source, eventName string, r io.Reader) error {
+	return c.EmitAs(ctx, source, eventName, "", r)
+}
+
+// EmitAs is EmitNamed with the id the daemon should give the record, carried
+// in the additive `id` query parameter. An empty id omits the parameter.
+func (c *Client) EmitAs(ctx context.Context, source, eventName, id string, r io.Reader) error {
 	u := c.BaseURL + "/emit?source=" + url.QueryEscape(source)
 	if eventName != "" {
 		u += "&event=" + url.QueryEscape(eventName)
+	}
+	if id != "" {
+		u += "&id=" + url.QueryEscape(id)
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, u, r)
 	if err != nil {

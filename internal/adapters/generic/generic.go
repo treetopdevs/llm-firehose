@@ -16,9 +16,18 @@ const Source = "generic"
 
 // Parse converts one NDJSON line into a normalized event.
 func Parse(raw []byte) (event.Event, error) {
+	return ParseAs("", raw)
+}
+
+// ParseAs is Parse giving a line that carries no id of its own the supplied one
+// instead of a random one.
+func ParseAs(id string, raw []byte) (event.Event, error) {
+	if id == "" {
+		id = event.NewID()
+	}
 	var ev event.Event
 	if err := json.Unmarshal(raw, &ev); err == nil {
-		fill(&ev, !ev.Time.IsZero())
+		fill(&ev, id, !ev.Time.IsZero())
 		if ev.Validate() == nil {
 			return ev, nil
 		}
@@ -30,7 +39,7 @@ func Parse(raw []byte) (event.Event, error) {
 	}
 	captured := time.Now().UTC()
 	ev = event.Event{
-		ID:          event.NewID(),
+		ID:          id,
 		Time:        captured,
 		CaptureTime: &captured,
 		Source:      Source,
@@ -44,9 +53,9 @@ func Parse(raw []byte) (event.Event, error) {
 	return ev, nil
 }
 
-func fill(ev *event.Event, suppliedTime bool) {
+func fill(ev *event.Event, id string, suppliedTime bool) {
 	if ev.ID == "" {
-		ev.ID = event.NewID()
+		ev.ID = id
 	}
 	if suppliedTime && ev.SourceTime == nil && ev.CaptureTime == nil {
 		sourceTime := ev.Time
