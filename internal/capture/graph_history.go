@@ -100,17 +100,19 @@ func (e *Engine) Timeline(ctx context.Context, q TimelineQuery) (TimelinePage, e
 			if search != "" && !strings.Contains(strings.ToLower(ev.Summary+" "+ev.Name+" "+ev.Agent+" "+ev.Source+" "+ev.SessionID), search) {
 				return
 			}
-			if !cursor.Time.IsZero() && (ev.Time.After(cursor.Time) || ev.Time.Equal(cursor.Time) && ev.ID >= cursor.ID) {
-				return
-			}
+			// A stable ID replayed into a different day file keeps its first
+			// (canonical) record, exactly as a full read in file order would;
+			// replays within one file collapse here too. This comes before the
+			// cursor: copies can carry different times, and one already served
+			// must still hide the rest.
 			if ev.ID != "" {
-				// A stable ID replayed into a different day file keeps its
-				// first (canonical) record, exactly as a full read in file
-				// order would; replays within one file collapse here too.
 				if canonical := e.projection.EventDay(ev.ID); (canonical != "" && canonical != day) || seen[ev.ID] {
 					return
 				}
 				seen[ev.ID] = true
+			}
+			if !cursor.Time.IsZero() && (ev.Time.After(cursor.Time) || ev.Time.Equal(cursor.Time) && ev.ID >= cursor.ID) {
+				return
 			}
 			matched = append(matched, ev)
 		})
