@@ -2352,7 +2352,7 @@ describe("Fleet Map failure marker", () => {
     expect(q(".fleet-failure-mark.changed")).toHaveLength(1);
   });
 
-  const pendingFailure = () => ({ ...S.workA(), state: "needs_input" as const, pending: { ...S.needA().pending!, event_id: "e-sw-failure", kind: "failure" } });
+  const pendingFailure = () => ({ ...S.workA(), state: "failed" as const, pending: { ...S.needA().pending!, event_id: "e-sw-failure", kind: "failure" } });
   const otherNeed = () => att({ id: "sb2", repo_id: "repoA", worktree_id: "wt-open", waitMs: 3 * MIN });
 
   test("changes the failure does not explain still flash beside the pulse", async () => {
@@ -2408,7 +2408,7 @@ describe("Fleet Map failure marker", () => {
     panel.root.dispatchEvent(new Event("pointerdown", { bubbles: true }));
     data.sessions = [alreadyFailed, { ...S.workA(), state: "failed" }];
     await panel.refresh();
-    data.sessions = [alreadyFailed, att({ ...S.workA(), waitMs: MIN })];
+    data.sessions = [alreadyFailed, att({ ...S.workA(), state: "needs_input", waitMs: MIN })];
     await panel.refresh();
     await vi.advanceTimersByTimeAsync(700);
     expect(q(".fleet-failure-mark.changed")).toHaveLength(0);
@@ -2421,7 +2421,7 @@ describe("Fleet Map failure marker", () => {
     const working = att({ id: "sn" });
     data.sessions = [working];
     await panel.activate();
-    data.sessions = [{ ...working, state: "needs_input", pending: { ...S.noRepo().pending!, kind: "failure" } }];
+    data.sessions = [{ ...working, state: "failed", pending: { ...S.noRepo().pending!, kind: "failure" } }];
     await panel.refresh();
     expect(q(".changed")).toEqual([byKey(key("row", "__no_repo__")).querySelector(".fleet-failure-mark")]);
   });
@@ -2490,5 +2490,24 @@ describe("Fleet Map failure marker", () => {
     expect([...changes, ...classChanges.takeRecords()]).toHaveLength(2); // removed, then added: CSS starts the animation over
     expect(mark.classList.contains("changed")).toBe(true);
     classChanges.disconnect();
+  });
+
+  test("a failure in another worktree after a held redraw discounts that worktree, not the old one", async () => {
+    const { panel, data, q, byKey } = setup();
+    const idleWorktree = { worktree_id: "wt-idle" };
+    data.sessions = [att({ ...S.workA(), state: "needs_input", waitMs: MIN })];
+    await panel.activate();
+    showEverything(panel);
+    panel.root.dispatchEvent(new Event("pointerdown", { bubbles: true }));
+    data.sessions = [{ ...S.workA(), ...idleWorktree }];
+    await panel.refresh();
+    data.sessions = [{ ...pendingFailure(), ...idleWorktree }];
+    await panel.refresh();
+    await vi.advanceTimersByTimeAsync(700);
+    const moved = byKey(key("fork", "repoA", "wt-idle"));
+    expect(moved.classList.contains("changed")).toBe(false);
+    // The worktree it left did change: it no longer needs you.
+    expect(byKey(key("fork", "repoA", "wt-open")).classList.contains("changed")).toBe(true);
+    expect(q(".fleet-failure-mark.changed")).toHaveLength(1);
   });
 });

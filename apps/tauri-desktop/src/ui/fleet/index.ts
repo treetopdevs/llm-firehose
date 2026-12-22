@@ -244,6 +244,8 @@ export function createFleet(deps: FleetDeps): FleetPanel {
   let workingSessions = new Set<string>();
   /** Row id to the sessions seen failing since the last draw. */
   const failurePulses = new Map<string, Set<string>>();
+  /** Where each need was last drawn, "row|worktree"; only current while prevStates holds the need. */
+  const needPlaces = new Map<string, string>();
   const expiry = new Map<Element, ReturnType<typeof setTimeout>>();
   let mapEntries: Array<{ row: FleetRow; refs: RowRefs; needs: Array<{ need: FleetNeed; refs: NeedRefs; node: Element }>; kids: Array<{ fork: FleetFork; refs: ForkRefs }> }> = [];
 
@@ -752,8 +754,8 @@ export function createFleet(deps: FleetDeps): FleetPanel {
       void refs.failure.offsetWidth; // reflow, so a ring still showing starts over
       flash(refs.failure);
     } else if (!row.failed) setClass(refs.failure, "changed", false); // showing it again must not restart the ring
-    // Only needs this failure adds: one already drawn is part of the earlier signatures.
-    const pulseNeeds = row.needs.filter((n) => pulse?.has(n.key) && !prevStates.has("need:" + n.key));
+    // Only needs this failure adds here: one already drawn in the same place is part of the earlier signatures.
+    const addedByPulse = (place: string): FleetNeed[] => row.needs.filter((n) => pulse?.has(n.key) && !(prevStates.has("need:" + n.key) && needPlaces.get(n.key)?.startsWith(place)));
     setClass(node, "current", sc.project === row.id);
     setClass(node, "selected", selRow === row.id);
     setAttr(refs.head, "aria-disabled", navigable ? null : "true");
@@ -767,7 +769,7 @@ export function createFleet(deps: FleetDeps): FleetPanel {
     setText(refs.counts, summarize(row).text);
     setAttr(refs.counts, "title", "worktrees by status; unknown means no recent evidence was captured" + (row.goneUnknown > 0 ? `\n${row.goneUnknown} gone (age unknown)` : ""));
     updateTimes(row, refs, now);
-    const needsBefore = row.needsCount - pulseNeeds.length;
+    const needsBefore = row.needsCount - addedByPulse(row.id + "|").length;
     const before: Array<string | undefined> = [false, true].map((failed) => rowSig({ ...row, needsCount: needsBefore, failed }));
     // The no-project row holds only needs: with none before the failure, the failure is what created it.
     if (row.noRepo && needsBefore === 0) before.push(undefined);
@@ -823,7 +825,7 @@ export function createFleet(deps: FleetDeps): FleetPanel {
       setText(fr.label, f.short);
       setText(fr.doing, doingOf(row, f));
       setText(fr.age, ageOfFork(f, now));
-      track("fork:" + row.id + "|" + f.id, forkSig(f), k.node, [forkSig({ ...f, needs: f.needs - pulseNeeds.filter((n) => n.worktreeId === f.id).length })]);
+      track("fork:" + row.id + "|" + f.id, forkSig(f), k.node, [forkSig({ ...f, needs: f.needs - addedByPulse(row.id + "|" + f.id).filter((n) => n.worktreeId === f.id).length })]);
       kidEntries.push({ fork: f, refs: fr });
       return k.node;
     });
@@ -868,6 +870,7 @@ export function createFleet(deps: FleetDeps): FleetPanel {
       setText(nr.label, n.label);
       setText(nr.summary, n.summary);
       updateNeedTimes(n, nr, k.node);
+      needPlaces.set(n.key, row.id + "|" + (n.worktreeId ?? ""));
       if (pulse?.has(n.key)) prevStates.set("need:" + n.key, `need|${n.failed}`);
       else track("need:" + n.key, `need|${n.failed}`, k.node);
       return { need: n, refs: nr, node: k.node };
