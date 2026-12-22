@@ -130,6 +130,63 @@ func TestAdvanceCoversDaysClosedSinceStartup(t *testing.T) {
 	assertViewsEqual(t, got, referenceBuild(t, dir))
 }
 
+// The engine asks every few minutes. Until a closed day changes that must cost
+// one stat per file: where a file has no kernel change token its identity is a
+// hash of the whole file, so a full check would read the entire spool.
+func TestAdvancerSkipsUnchangedClosedDays(t *testing.T) {
+	pinClock(t)
+	dir, cacheDir := t.TempDir(), t.TempDir()
+	writeSyntheticSpool(t, dir, 6, 40)
+	a := NewAdvancer(dir, cacheDir)
+	advance := func(want bool, when string) {
+		t.Helper()
+		if got, err := a.Advance(context.Background()); err != nil || got != want {
+			t.Fatalf("%s: advanced=%v err=%v, want %v", when, got, err, want)
+		}
+	}
+	advance(true, "first check")
+	// Without its checkpoints a full check would have to fold again.
+	if err := os.RemoveAll(filepath.Join(cacheDir, snapshotSubdir)); err != nil {
+		t.Fatal(err)
+	}
+	advance(false, "nothing changed")
+	line := func(id, day string) string {
+		return `{"schema_version":1,"id":"` + id + `","time":"` + day + `T01:00:00Z","source":"generic","category":"meta","summary":"d"}` + "\n"
+	}
+	appendLine(t, dir, "2026-09-06", line("open", "2026-09-06"))
+	advance(false, "only the open day changed")
+	appendLine(t, dir, "2026-09-02", line("late", "2026-09-02"))
+	advance(true, "late record in a closed day")
+	appendLine(t, dir, "2026-09-07", line("roll", "2026-09-07"))
+	advance(true, "day rollover")
+}
+
+// A cache that cannot be written, such as on a full disk, is not refolded on
+// every check, and a cancelled check is not taken for a finished one.
+func TestAdvancerRetriesOnlyWhenItCanHelp(t *testing.T) {
+	pinClock(t)
+	dir := t.TempDir()
+	writeSyntheticSpool(t, dir, 4, 40)
+	blocked := filepath.Join(t.TempDir(), "file")
+	if err := os.WriteFile(blocked, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	a := NewAdvancer(dir, blocked)
+	cancelled, cancel := context.WithCancel(context.Background())
+	cancel()
+	if advanced, err := a.Advance(cancelled); advanced || err == nil {
+		t.Fatalf("cancelled: advanced=%v err=%v", advanced, err)
+	}
+	read := scans(t)
+	if advanced, _ := a.Advance(context.Background()); advanced || len(*read) == 0 {
+		t.Fatalf("after cancel: advanced=%v read=%v", advanced, *read)
+	}
+	*read = nil
+	if advanced, _ := a.Advance(context.Background()); advanced || len(*read) != 0 {
+		t.Fatalf("unwritable cache folded again: advanced=%v read=%v", advanced, *read)
+	}
+}
+
 func TestAdvanceStopsWhenCancelled(t *testing.T) {
 	pinClock(t)
 	dir, cacheDir := t.TempDir(), t.TempDir()

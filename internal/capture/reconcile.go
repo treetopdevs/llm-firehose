@@ -85,7 +85,7 @@ const (
 	sourceRetryMaximum = 5 * time.Second
 	idleInterval       = 5 * time.Second
 	// snapshotAdvanceInterval is how often closed days are checked for a new
-	// checkpoint; the check itself reads only the ends of each day file.
+	// checkpoint; an unchanged spool costs one stat per day file.
 	snapshotAdvanceInterval = 10 * time.Minute
 )
 
@@ -173,6 +173,7 @@ func (e *Engine) captureSourceWarning(ctx context.Context, source string, source
 // are ignored because the cache is disposable.
 func (e *Engine) advanceSnapshots(ctx context.Context) {
 	lock := &sourceLease{path: filepath.Join(e.cacheDir, "advance.lock")}
+	advancer := projection.NewAdvancer(e.spoolDir, e.cacheDir)
 	ticker := time.NewTicker(e.snapshotInterval)
 	defer ticker.Stop()
 	for {
@@ -183,7 +184,7 @@ func (e *Engine) advanceSnapshots(ctx context.Context) {
 			if claimed, err := lock.tryClaim(); err != nil || !claimed {
 				continue
 			}
-			advanced, _ := projection.Advance(ctx, e.spoolDir, e.cacheDir)
+			advanced, _ := advancer.Advance(ctx)
 			lock.release()
 			if advanced {
 				// Hand the transient second Projection back to the OS.

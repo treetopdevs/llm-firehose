@@ -339,6 +339,58 @@ func Advance(ctx context.Context, dir, cacheDir string) (bool, error) {
 	return saved > 0, err
 }
 
+// Advancer calls Advance for a long-running process, skipping the attempt while
+// the closed days look the same as at the last one. The comparison is a stat per
+// file, so it may miss an edit that restores size and mtime; that only delays a
+// checkpoint, because loading one verifies the files in full.
+type Advancer struct {
+	dir, cacheDir string
+	last          string
+}
+
+func NewAdvancer(dir, cacheDir string) *Advancer {
+	return &Advancer{dir: dir, cacheDir: cacheDir}
+}
+
+// Advance reports whether it published a checkpoint. An attempt that ran is not
+// repeated until a closed day changes, even if saving failed: a full disk is not
+// helped by folding the same days every few minutes.
+func (a *Advancer) Advance(ctx context.Context) (bool, error) {
+	state, err := closedDayState(a.dir)
+	if err != nil {
+		return false, err
+	}
+	if state == a.last {
+		return false, nil
+	}
+	advanced, err := Advance(ctx, a.dir, a.cacheDir)
+	if ctx.Err() == nil {
+		a.last = state
+	}
+	return advanced, err
+}
+
+// closedDayState describes the closed day files without reading them.
+func closedDayState(dir string) (string, error) {
+	files, err := spool.SpoolDayFiles(dir)
+	if err != nil || len(files) == 0 {
+		return "", err
+	}
+	meta := make([]cachedFileMeta, len(files))
+	for i, path := range files {
+		fi, err := os.Stat(path)
+		if err != nil {
+			return "", err
+		}
+		meta[i] = cachedFileMeta{Name: filepath.Base(path), Size: fi.Size(), ModTimeNano: fi.ModTime().UnixNano()}
+	}
+	var b strings.Builder
+	for _, m := range meta[:closedDayCount(meta)] {
+		fmt.Fprintf(&b, "%s %d %d\n", m.Name, m.Size, m.ModTimeNano)
+	}
+	return b.String(), nil
+}
+
 // closedDayCount is how many leading day files may be checkpointed: all but the
 // newest, stopping before one still being written.
 func closedDayCount(meta []cachedFileMeta) int {
