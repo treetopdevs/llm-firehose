@@ -36,7 +36,7 @@ type Writer struct {
 	curPath  string
 	curFile  *os.File
 	curInfo  os.FileInfo
-	prev     [1]byte // byte before the last append
+	readBuf  []byte // reused to read each append back
 }
 
 func NewWriter(dir string) *Writer {
@@ -133,8 +133,10 @@ func (w *Writer) Append(ev event.Event) (event.Event, error) {
 // appendAttempts bounds how often one record is written before giving up.
 const appendAttempts = 3
 
+const readBackBytes = 32 << 10
+
 // appendOwnLine appends line to the open day file and returns only once it
-// starts a line of its own. A write cut short in any process (disk full, crash,
+// reads back whole on a line of its own. A write cut short in any process (disk full, crash,
 // kill) leaves a fragment with no newline, which swallows whatever is appended
 // next; that copy is unreadable, so line is appended again. The check follows
 // the write, so no other process can slip in between, and the file is only ever
@@ -144,31 +146,48 @@ func (w *Writer) appendOwnLine(line []byte) error {
 		if _, err := w.write(w.curFile, line); err != nil {
 			return err
 		}
-		if ok, err := w.startsLine(len(line)); ok || err != nil {
+		if ok, err := w.onOwnLine(line); ok || err != nil {
 			return err
 		}
 	}
 	return fmt.Errorf("spool: record not on its own line after %d appends", appendAttempts)
 }
 
-// startsLine reports whether the n bytes just written begin the file or follow
-// a newline. With O_APPEND the file position after a write is the end of that
-// write, however many processes are appending. If os.File.Write retried a
-// short write and another process appended in between, n bytes back from the
-// end lands inside a line, so the record is appended again too.
-func (w *Writer) startsLine(n int) (bool, error) {
+// onOwnLine reports whether line, just written, is intact at the end of that
+// write and begins the file or follows a newline. With O_APPEND the file
+// position after a write is the end of that write, however many processes are
+// appending. The whole record is compared because os.File.Write retries a short
+// write: another process can append in between, and a newline of its own can
+// then sit exactly one record length before the end.
+func (w *Writer) onOwnLine(line []byte) (bool, error) {
 	end, err := w.curFile.Seek(0, io.SeekCurrent)
 	if err != nil {
 		return false, fmt.Errorf("spool: verify: %w", err)
 	}
-	start := end - int64(n)
-	if start <= 0 {
-		return start == 0, nil
+	start := end - int64(len(line))
+	if start < 0 {
+		return false, nil
 	}
-	if _, err := w.curFile.ReadAt(w.prev[:], start-1); err != nil {
-		return false, fmt.Errorf("spool: verify: %w", err)
+	if w.readBuf == nil {
+		w.readBuf = make([]byte, readBackBytes)
 	}
-	return w.prev[0] == '\n', nil
+	for off := max(start-1, 0); off < end; {
+		chunk := w.readBuf[:min(int64(len(w.readBuf)), end-off)]
+		if _, err := w.curFile.ReadAt(chunk, off); err != nil {
+			return false, fmt.Errorf("spool: verify: %w", err)
+		}
+		if off < start {
+			if chunk[0] != '\n' {
+				return false, nil
+			}
+			chunk, off = chunk[1:], start
+		}
+		if !bytes.HasPrefix(line[off-start:], chunk) {
+			return false, nil
+		}
+		off += int64(len(chunk))
+	}
+	return true, nil
 }
 
 // Close releases any cached open spool file descriptor. Subsequent Append calls

@@ -275,6 +275,43 @@ func TestAppendSplitByAnotherProcess(t *testing.T) {
 	}
 }
 
+// The interloper may itself append twice, having landed behind the first half.
+// The second half can then end a record length after one of its newlines, so
+// the preceding byte alone does not show that the record is whole.
+func TestAppendSplitByAnotherProcessThatRetries(t *testing.T) {
+	dir := t.TempDir()
+	path := fileFor(dir, tornBase)
+	w := NewWriter(dir)
+	split := true
+	w.write = func(f *os.File, line []byte) (int, error) {
+		if !split {
+			return f.Write(line)
+		}
+		split = false
+		// Both of the interloper's appends are as long as the first half, and
+		// only the newline is left for the second.
+		half := len(line) - 1
+		other := strings.Repeat("y", half-1) + "\n"
+		if _, err := f.Write(line[:half]); err != nil {
+			return 0, err
+		}
+		appendBytes(t, path, other)
+		appendBytes(t, path, other)
+		n, err := f.Write(line[half:])
+		return half + n, err
+	}
+
+	mustAppend(t, w, 1)
+
+	evs, err := ReadLastN(dir, 100)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := ids(evs); !slices.Equal(got, []string{"ev-1"}) {
+		t.Fatalf("ids = %v, want the acknowledged record", got)
+	}
+}
+
 // A record that can never be placed on its own line is not acknowledged, and
 // the writer does not retry forever.
 func TestAppendGivesUpWhenRecordNeverLandsCleanly(t *testing.T) {

@@ -3,6 +3,7 @@ package spool
 import (
 	"strings"
 	"testing"
+	"time"
 )
 
 func BenchmarkAppend(b *testing.B) {
@@ -13,7 +14,7 @@ func BenchmarkAppend(b *testing.B) {
 		b.Run(size.name, func(b *testing.B) {
 			w := NewWriter(b.TempDir())
 			defer w.Close()
-			ev := mkEvent(0, tornBase)
+			ev := mkEvent(0, time.Date(2026, 7, 2, 10, 0, 0, 0, time.UTC))
 			ev.Summary = strings.Repeat("x", size.bytes)
 			b.ReportAllocs()
 			for b.Loop() {
