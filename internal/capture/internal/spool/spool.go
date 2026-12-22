@@ -28,6 +28,7 @@ type Writer struct {
 	Dir   string
 	now   func() time.Time
 	newID func() string
+	write func(*os.File, []byte) (int, error)
 
 	mu       sync.Mutex
 	dirReady bool
@@ -35,6 +36,7 @@ type Writer struct {
 	curPath  string
 	curFile  *os.File
 	curInfo  os.FileInfo
+	prev     [1]byte // byte before the last append
 }
 
 func NewWriter(dir string) *Writer {
@@ -44,7 +46,7 @@ func NewWriter(dir string) *Writer {
 // NewWriterWithSeams constructs sealed deterministic persistence for Capture
 // Engine tests without exposing clocks or identifiers through the public API.
 func NewWriterWithSeams(dir string, now func() time.Time, newID func() string) *Writer {
-	return &Writer{Dir: dir, now: now, newID: newID}
+	return &Writer{Dir: dir, now: now, newID: newID, write: (*os.File).Write}
 }
 
 func fileFor(dir string, t time.Time) string {
@@ -102,13 +104,13 @@ func (w *Writer) Append(ev event.Event) (event.Event, error) {
 			w.dirReady = true
 		}
 		path := filepath.Join(w.Dir, day+".ndjson")
-		f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
+		f, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR|os.O_APPEND, 0o644)
 		if err != nil {
 			// Directory may have been removed; retry after MkdirAll once.
 			if mkErr := os.MkdirAll(w.Dir, 0o755); mkErr != nil {
 				return event.Event{}, fmt.Errorf("spool: mkdir: %w", mkErr)
 			}
-			f, err = os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
+			f, err = os.OpenFile(path, os.O_CREATE|os.O_RDWR|os.O_APPEND, 0o644)
 			if err != nil {
 				return event.Event{}, fmt.Errorf("spool: open: %w", err)
 			}
@@ -119,13 +121,54 @@ func (w *Writer) Append(ev event.Event) (event.Event, error) {
 		w.curPath = path
 		w.curInfo = fi
 	}
-	if _, err := w.curFile.Write(line); err != nil {
+	if err := w.appendOwnLine(line); err != nil {
 		_ = w.curFile.Close()
 		w.curFile = nil
 		w.curInfo = nil
 		return event.Event{}, err
 	}
 	return ev, nil
+}
+
+// appendAttempts bounds how often one record is written before giving up.
+const appendAttempts = 3
+
+// appendOwnLine appends line to the open day file and returns only once it
+// starts a line of its own. A write cut short in any process (disk full, crash,
+// kill) leaves a fragment with no newline, which swallows whatever is appended
+// next; that copy is unreadable, so line is appended again. The check follows
+// the write, so no other process can slip in between, and the file is only ever
+// appended to: no lock, no truncation, no blank lines.
+func (w *Writer) appendOwnLine(line []byte) error {
+	for range appendAttempts {
+		if _, err := w.write(w.curFile, line); err != nil {
+			return err
+		}
+		if ok, err := w.startsLine(len(line)); ok || err != nil {
+			return err
+		}
+	}
+	return fmt.Errorf("spool: record not on its own line after %d appends", appendAttempts)
+}
+
+// startsLine reports whether the n bytes just written begin the file or follow
+// a newline. With O_APPEND the file position after a write is the end of that
+// write, however many processes are appending. If os.File.Write retried a
+// short write and another process appended in between, n bytes back from the
+// end lands inside a line, so the record is appended again too.
+func (w *Writer) startsLine(n int) (bool, error) {
+	end, err := w.curFile.Seek(0, io.SeekCurrent)
+	if err != nil {
+		return false, fmt.Errorf("spool: verify: %w", err)
+	}
+	start := end - int64(n)
+	if start <= 0 {
+		return start == 0, nil
+	}
+	if _, err := w.curFile.ReadAt(w.prev[:], start-1); err != nil {
+		return false, fmt.Errorf("spool: verify: %w", err)
+	}
+	return w.prev[0] == '\n', nil
 }
 
 // Close releases any cached open spool file descriptor. Subsequent Append calls
