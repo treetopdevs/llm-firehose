@@ -38,6 +38,8 @@ Usage:
                                (--event NAME names the hook event for antigravity)
   firehose ingest              stream NDJSON events from stdin into the spool
   firehose export [-o FILE]    dump captured events as NDJSON (default stdout)
+  firehose autopsy [--source S] [--json] SESSION_ID
+                               report what one session was asked, did and left unknown
   firehose hook-forward        fail-silent adapter hook capture
   firehose install AGENT       wire an adapter (claude-code | claude-otel [--forward|--replace] | codex | opencode | antigravity)
   firehose uninstall claude-otel  remove the OTLP block (restores a forwarded collector)
@@ -105,6 +107,8 @@ func main() {
 		n, err := cli.Export(cfg, w)
 		fatalIf(err)
 		fmt.Fprintf(os.Stderr, "exported %d events\n", n)
+	case "autopsy":
+		fatalIf(cli.Autopsy(cfg, args, os.Stdout, os.Stderr))
 	case "install":
 		bin, err := os.Executable()
 		if err != nil {

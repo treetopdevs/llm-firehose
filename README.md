@@ -244,6 +244,17 @@ firehose export -o events.ndjson    # everything captured
 Or press `e` in the viewer to export exactly what you're looking at
 (filters applied).
 
+## Session autopsy
+
+```sh
+firehose autopsy SESSION_ID          # Markdown; --json for data, --source if two share the id
+```
+
+It reports what one session was asked, what happened in each turn, which files
+file tools touched, which errors recurred, how it ended, and what was not
+captured. It reads only captured events, so it never says a command worked, and
+Claude prompts and replies appear only for events captured in full mode.
+
 ## Docs
 
 - [Platform contract](docs/contracts.md) — frozen surfaces: envelope schema, spool/export formats, privacy semantics, local API
