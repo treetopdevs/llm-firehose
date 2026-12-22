@@ -2510,4 +2510,19 @@ describe("Fleet Map failure marker", () => {
     expect(byKey(key("fork", "repoA", "wt-open")).classList.contains("changed")).toBe(true);
     expect(q(".fleet-failure-mark.changed")).toHaveLength(1);
   });
+
+  test("a worktree whose id starts another id is not taken for it", async () => {
+    const { panel, data, q, byKey } = setup();
+    data.sessions = [att({ ...S.workA(), worktree_id: "wt-open-old", state: "needs_input", waitMs: MIN })];
+    await panel.activate();
+    showEverything(panel);
+    panel.root.dispatchEvent(new Event("pointerdown", { bubbles: true }));
+    data.sessions = [S.workA()];
+    await panel.refresh();
+    data.sessions = [pendingFailure()];
+    await panel.refresh();
+    await vi.advanceTimersByTimeAsync(700);
+    expect(byKey(key("fork", "repoA", "wt-open")).classList.contains("changed")).toBe(false);
+    expect(q(".fleet-failure-mark.changed")).toHaveLength(1);
+  });
 });

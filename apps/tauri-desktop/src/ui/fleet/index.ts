@@ -825,7 +825,7 @@ export function createFleet(deps: FleetDeps): FleetPanel {
       setText(fr.label, f.short);
       setText(fr.doing, doingOf(row, f));
       setText(fr.age, ageOfFork(f, now));
-      track("fork:" + row.id + "|" + f.id, forkSig(f), k.node, [forkSig({ ...f, needs: f.needs - addedByPulse(row.id + "|" + f.id).filter((n) => n.worktreeId === f.id).length })]);
+      track("fork:" + row.id + "|" + f.id, forkSig(f), k.node, [forkSig({ ...f, needs: f.needs - addedByPulse(row.id + "|" + f.id + "|").filter((n) => n.worktreeId === f.id).length })]);
       kidEntries.push({ fork: f, refs: fr });
       return k.node;
     });
@@ -870,7 +870,7 @@ export function createFleet(deps: FleetDeps): FleetPanel {
       setText(nr.label, n.label);
       setText(nr.summary, n.summary);
       updateNeedTimes(n, nr, k.node);
-      needPlaces.set(n.key, row.id + "|" + (n.worktreeId ?? ""));
+      needPlaces.set(n.key, row.id + "|" + (n.worktreeId ?? "") + "|");
       if (pulse?.has(n.key)) prevStates.set("need:" + n.key, `need|${n.failed}`);
       else track("need:" + n.key, `need|${n.failed}`, k.node);
       return { need: n, refs: nr, node: k.node };
@@ -914,6 +914,7 @@ export function createFleet(deps: FleetDeps): FleetPanel {
       if (!seen.has(k) && !k.startsWith("dwell:")) nodes.delete(k);
     }
     for (const k of [...prevStates.keys()]) if (!seen.has(k) && !sigSeen.has(k)) prevStates.delete(k);
+    for (const k of [...needPlaces.keys()]) if (!prevStates.has("need:" + k)) needPlaces.delete(k);
     for (const k of [...nodes.keys()]) if (k.startsWith("dwell:")) nodes.delete(k);
   }
 
