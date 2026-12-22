@@ -53,6 +53,7 @@ type engineSeams struct {
 	retryMaximum         time.Duration
 	idleInterval         time.Duration
 	scanDay              dayScanner
+	snapshotInterval     time.Duration
 }
 
 // dayScanner streams one spool day file; the production implementation is
@@ -64,6 +65,7 @@ type Engine struct {
 	rootsMu  sync.RWMutex
 	roots    map[string]struct{}
 	spoolDir string
+	cacheDir string
 	writer   appender
 	sources  []Source
 
@@ -85,6 +87,7 @@ type Engine struct {
 	retryMaximum         time.Duration
 	idleInterval         time.Duration
 	scanDay              dayScanner
+	snapshotInterval     time.Duration
 }
 
 // New constructs an engine over the configured canonical spool.
@@ -129,8 +132,12 @@ func newEngine(options Options, seams engineSeams) (*Engine, error) {
 	if seams.scanDay == nil {
 		seams.scanDay = spool.ScanDay
 	}
+	if seams.snapshotInterval <= 0 {
+		seams.snapshotInterval = snapshotAdvanceInterval
+	}
 	engine := &Engine{
 		spoolDir:             options.SpoolDir,
+		cacheDir:             options.CacheDir,
 		writer:               seams.writer,
 		sources:              append([]Source(nil), options.Sources...),
 		prepareErr:           make([]error, len(options.Sources)),
@@ -145,6 +152,7 @@ func newEngine(options Options, seams engineSeams) (*Engine, error) {
 		retryMaximum:         seams.retryMaximum,
 		idleInterval:         seams.idleInterval,
 		scanDay:              seams.scanDay,
+		snapshotInterval:     seams.snapshotInterval,
 	}
 	if seams.projector == nil {
 		engine.project = engine.applyProjection
