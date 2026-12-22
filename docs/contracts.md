@@ -738,6 +738,9 @@ session derived per request from its Captured Events. Never cached or spooled, n
 Same loopback and origin restrictions and cancellation behavior as
 `/sessions/{id}`. 404 (`no events for session`) for an unknown session or source;
 400 when two sources share the id and `source` is not named (the body lists them).
+Both answers come from the daemon's index, which follows other processes' spool
+writes within about a second: until then a new session can be 404, and a second
+source on a new day can be missing from the report instead of causing the 400.
 
 The body is `{session_id, sources, title?, first_time, last_time, events,
 grouping, turns, unassigned?, files, errors, end, unknowns}`; arrays are never

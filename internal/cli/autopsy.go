@@ -22,6 +22,11 @@ import (
 // autopsyTimeout bounds the daemon request, which reads whole day files.
 const autopsyTimeout = 2 * time.Minute
 
+// autopsyRetryDelay is how long to wait before asking the daemon again about a
+// session it does not know: several times the interval at which it indexes what
+// one-shot writers append.
+const autopsyRetryDelay = time.Second
+
 const autopsyUsage = "usage: firehose autopsy [--source S] [--json] SESSION_ID"
 
 // Autopsy prints one session's autopsy as Markdown, or as JSON with --json. A
@@ -50,7 +55,8 @@ func Autopsy(cfg config.Config, args []string, stdout, stderr io.Writer) error {
 		}
 	}
 	if err != nil {
-		return err
+		// The message can name captured sources.
+		return errors.New(autopsyLine(err.Error()))
 	}
 	if *asJSON {
 		enc := json.NewEncoder(stdout)
@@ -63,25 +69,36 @@ func Autopsy(cfg config.Config, args []string, stdout, stderr io.Writer) error {
 
 // daemonAutopsy asks the daemon. answered is false when the spool must be read
 // instead: no loopback daemon, a transport or server error, a redirect, or a
-// daemon that predates the route. The route's own 404 is an answer, so a mistyped id does
-// not start a full scan.
+// daemon that predates the route. The route's own 404 is an answer once it is
+// repeated, so a mistyped id does not start a full scan.
 func daemonAutopsy(cfg config.Config, id, source string) (report capture.Autopsy, answered bool, err error) {
 	if !daemonRouteAllowed(cfg.DaemonAddr) {
 		return report, false, nil
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), autopsyTimeout)
 	defer cancel()
-	raw, err := client.New("http://"+cfg.DaemonAddr).Autopsy(ctx, id, source)
+	daemon := client.New("http://" + cfg.DaemonAddr)
+	raw, err := daemon.Autopsy(ctx, id, source)
 	var status *client.HTTPError
+	if errors.As(err, &status) && unknownSession(status) {
+		time.Sleep(autopsyRetryDelay)
+		raw, err = daemon.Autopsy(ctx, id, source)
+	}
 	switch {
 	case err == nil:
 		return report, true, json.Unmarshal(raw, &report)
 	case !errors.As(err, &status), status.StatusCode >= http.StatusInternalServerError,
 		status.StatusCode >= http.StatusMultipleChoices && status.StatusCode < http.StatusBadRequest,
-		status.StatusCode == http.StatusNotFound && !strings.HasPrefix(status.Body, "no events for session"):
+		status.StatusCode == http.StatusNotFound && !unknownSession(status):
 		return report, false, nil
 	}
 	return report, true, errors.New(status.Body)
+}
+
+// unknownSession reports whether the autopsy route itself answered that it has
+// no such session, as opposed to a daemon without the route.
+func unknownSession(status *client.HTTPError) bool {
+	return status.StatusCode == http.StatusNotFound && strings.HasPrefix(status.Body, "no events for session")
 }
 
 var autopsyEscapes = regexp.MustCompile("\x1b\\[[0-?]*[ -/]*[@-~]|\x1b\\][^\x07\x1b]*(\x07|\x1b\\\\)?|\x1b.")

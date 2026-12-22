@@ -11,6 +11,7 @@ import (
 	"regexp"
 	"strings"
 	"testing"
+	"time"
 
 	"agentfirehose/internal/adapters/push"
 	"agentfirehose/internal/capture"
@@ -203,5 +204,62 @@ func TestAutopsyCommandDoesNotFollowRedirects(t *testing.T) {
 	out, _, err := autopsyRun(t, cfg, "--json", "session-fixture")
 	if err != nil || followed || !strings.Contains(out, `"claude-code"`) {
 		t.Errorf("followed %v, err %v, out %q", followed, err, out)
+	}
+}
+
+// The daemon indexes a one-shot writer's events a moment after they are written.
+func TestAutopsyCommandAsksAgainWhenSessionIsNotIndexedYet(t *testing.T) {
+	for name, tc := range map[string]struct {
+		misses, wantRequests int
+		wantErr              string
+	}{
+		"indexed by the second request": {1, 2, ""},
+		"never indexed":                 {99, 2, "no events for session"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			requests := 0
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				requests++
+				if requests <= tc.misses {
+					http.Error(w, "no events for session \"late\"", http.StatusNotFound)
+					return
+				}
+				_, _ = w.Write([]byte(`{"session_id":"late","sources":["codex"]}`))
+			}))
+			defer server.Close()
+			cfg := autopsyConfig(t)
+			cfg.DaemonAddr = strings.TrimPrefix(server.URL, "http://")
+			out, stderr, err := autopsyRun(t, cfg, "late")
+			if requests != tc.wantRequests || strings.Contains(stderr, "whole spool") {
+				t.Fatalf("requests = %d, want %d; stderr %q", requests, tc.wantRequests, stderr)
+			}
+			if tc.wantErr == "" && (err != nil || !strings.Contains(out, "Session: late")) || tc.wantErr != "" && (err == nil || !strings.Contains(err.Error(), tc.wantErr)) {
+				t.Fatalf("out %q, err %v", out, err)
+			}
+		})
+	}
+}
+
+// Source names are captured text and reach the terminal through this error.
+func TestAutopsyCommandStripsControlCharactersFromErrors(t *testing.T) {
+	const hostile = "evil\x1b]0;owned\x07\x1b[2J"
+	events := []event.Event{
+		{ID: "a", Time: time.Date(2026, 12, 22, 10, 0, 0, 0, time.UTC), Source: "codex", Category: event.CategoryPrompt, SessionID: "shared"},
+		{ID: "b", Time: time.Date(2026, 12, 22, 10, 0, 1, 0, time.UTC), Source: hostile, Category: event.CategoryPrompt, SessionID: "shared"},
+	}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, "several sources: codex, "+hostile, http.StatusBadRequest)
+	}))
+	defer server.Close()
+	for name, addr := range map[string]string{"spool": "", "daemon": strings.TrimPrefix(server.URL, "http://")} {
+		cfg := autopsyConfig(t, events...)
+		if addr != "" {
+			cfg.DaemonAddr = addr
+		}
+		_, _, err := autopsyRun(t, cfg, "shared")
+		if err == nil || !strings.Contains(err.Error(), "evil") || strings.ContainsAny(err.Error(), "\x1b\x07") {
+			t.Errorf("%s: err = %q", name, err)
+		}
 	}
 }
