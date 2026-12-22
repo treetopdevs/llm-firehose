@@ -101,6 +101,15 @@ func (c *Client) Health(ctx context.Context) (Health, error) {
 	return h, err
 }
 
+// PrivacyMode returns the privacy mode the daemon is applying right now.
+func (c *Client) PrivacyMode(ctx context.Context) (string, error) {
+	var cfg struct {
+		PrivacyMode string `json:"privacy_mode"`
+	}
+	err := c.getJSON(ctx, "/config", &cfg)
+	return cfg.PrivacyMode, err
+}
+
 // Recent returns up to limit most recent events, oldest first.
 func (c *Client) Recent(ctx context.Context, limit int) ([]event.Event, error) {
 	var evs []event.Event

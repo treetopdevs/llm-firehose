@@ -23,6 +23,11 @@ import (
 	"agentfirehose/internal/event"
 )
 
+// maxDaemonEmitBytes mirrors the daemon's POST /emit body limit. The daemon
+// package imports this one, so the value cannot be shared; a test holds the two
+// together.
+const maxDaemonEmitBytes = 1 << 20
+
 // Emit reads one raw payload from r and hands it to the running daemon so the
 // engine owns all spool writes. When no daemon is reachable it falls back to
 // appending locally, so capture never depends on the daemon being up.
@@ -38,7 +43,15 @@ func EmitNamed(cfg config.Config, source, eventName string, r io.Reader) error {
 	if err != nil {
 		return err
 	}
-	if daemonRouteAllowed(cfg.DaemonAddr) {
+	switch {
+	case !daemonRouteAllowed(cfg.DaemonAddr):
+	case len(raw) > maxDaemonEmitBytes:
+		// The daemon would refuse this body, so write it here. Redact it as the
+		// running daemon would: its mode can differ from config.json.
+		if mode, err := client.New("http://" + cfg.DaemonAddr).PrivacyMode(context.Background()); err == nil && mode != "" {
+			cfg.PrivacyMode = mode
+		}
+	default:
 		err := client.New("http://"+cfg.DaemonAddr).EmitNamed(context.Background(), source, eventName, bytes.NewReader(raw))
 		var transport *url.Error
 		var response *client.HTTPError
