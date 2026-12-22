@@ -97,6 +97,7 @@ func Parse(raw []byte) (event.Event, error) {
 	case "UserPromptSubmit":
 		ev.Category = event.CategoryPrompt
 		ev.Summary = `prompt: "` + excerpt(p.Prompt, 80) + `"`
+		ev.MinimalSummary = "user prompt"
 		ev.Payload["message"] = p.Prompt
 	case "PreToolUse", "PostToolUse":
 		toolEvent(&ev, p)
@@ -176,10 +177,13 @@ func toolEvent(ev *event.Event, p payload) {
 	ev.Summary = p.ToolName + " " + verb
 	input, _ := p.ToolInput.(map[string]any)
 	if ev.Category == event.CategoryShell {
-		if command, _ := input["cmd"].(string); command != "" {
+		command, _ := input["cmd"].(string)
+		if command == "" {
+			command, _ = input["command"].(string)
+		}
+		if command != "" {
 			ev.Summary = verb + ": " + excerpt(command, 100)
-		} else if command, _ := input["command"].(string); command != "" {
-			ev.Summary = verb + ": " + excerpt(command, 100)
+			ev.MinimalSummary = verb + " shell tool"
 		}
 	}
 	if ev.Category == event.CategoryFile {

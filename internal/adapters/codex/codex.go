@@ -349,12 +349,14 @@ func (p *FileParser) parseEventMsg(rl rolloutLine) (*event.Event, error) {
 		ev := p.base(rl, event.CategoryPrompt, m.Type)
 		ev.TurnID = m.TurnID
 		ev.Summary = fmt.Sprintf("prompt: %q", excerpt(m.Message, 80))
+		ev.MinimalSummary = "user prompt"
 		ev.Payload["message"] = m.Message
 		return ev, nil
 	case "agent_message":
 		ev := p.base(rl, event.CategoryMessage, m.Type)
 		ev.TurnID = m.TurnID
 		ev.Summary = excerpt(m.Message, 120)
+		ev.MinimalSummary = "assistant message"
 		ev.Payload["message"] = m.Message
 		if m.Phase != "" {
 			ev.Payload["phase"] = m.Phase
@@ -397,6 +399,7 @@ func (p *FileParser) parseEventMsg(rl rolloutLine) (*event.Event, error) {
 		ev := p.base(rl, event.CategoryShell, m.Type)
 		ev.TurnID, ev.CallID = m.TurnID, m.CallID
 		ev.Summary = "ran: " + excerpt(shellCommand(m.Command), 100)
+		ev.MinimalSummary = "ran shell tool"
 		ev.Payload["phase"] = "end"
 		ev.Payload["tool_name"] = "exec_command"
 		ev.Payload["command"] = shellCommand(m.Command)
@@ -442,6 +445,7 @@ func (p *FileParser) parseEventMsg(rl rolloutLine) (*event.Event, error) {
 		ev := p.base(rl, event.CategorySession, m.Type)
 		ev.TurnID = m.TurnID
 		ev.Summary = "turn complete: " + excerpt(m.LastAgentMessage, 100)
+		ev.MinimalSummary = "turn complete"
 		ev.Payload["phase"] = "end"
 		ev.Payload["status"] = "completed"
 		ev.Payload["duration_ms"] = m.DurationMS
@@ -456,6 +460,7 @@ func (p *FileParser) parseEventMsg(rl rolloutLine) (*event.Event, error) {
 		}
 		_ = json.Unmarshal(m.Action, &action)
 		ev.Summary = "web search: " + excerpt(action.Query, 90)
+		ev.MinimalSummary = "web search"
 		ev.Payload["phase"] = "end"
 		ev.Payload["tool_name"] = "web_search"
 		ev.Payload["status"] = "completed"
@@ -471,6 +476,7 @@ func (p *FileParser) parseEventMsg(rl rolloutLine) (*event.Event, error) {
 		ev.Severity = event.SeverityError
 		ev.Payload["status"] = "error"
 		ev.Summary = excerpt(m.Message, 120)
+		ev.MinimalSummary = m.Type
 		if ev.Summary == "" {
 			ev.Summary = m.Type
 		}

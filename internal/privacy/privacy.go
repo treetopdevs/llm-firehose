@@ -37,6 +37,12 @@ func ParseMode(s string) (Mode, error) {
 // Redact returns a copy of ev with content reduced according to mode.
 // The input event is never mutated.
 func Redact(ev event.Event, mode Mode) event.Event {
+	// Only minimal reads the adapter's content-free line, and a Captured Event
+	// never carries it, so it matches the same event read back from the spool.
+	if mode == ModeMinimal && ev.MinimalSummary != "" {
+		ev.Summary = ev.MinimalSummary
+	}
+	ev.MinimalSummary = ""
 	if mode == ModeFull {
 		return ev
 	}

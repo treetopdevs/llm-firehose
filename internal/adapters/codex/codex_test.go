@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"agentfirehose/internal/event"
+	"agentfirehose/internal/privacy"
 )
 
 const sessionMetaLine = `{"timestamp":"2026-05-07T15:12:00.000Z","type":"session_meta","payload":{"id":"sess-codex-1","timestamp":"2026-05-07T15:11:59.000Z","cwd":"/Users/x/proj","originator":"Codex CLI","cli_version":"0.100.0","source":"vscode"}}`
@@ -851,5 +852,66 @@ func TestDurableWatcherRetriesInitializationAndWarningPersistence(t *testing.T) 
 	w.report(fmt.Errorf("cursor unavailable"))
 	if attempts != 2 {
 		t.Fatalf("warning persistence attempts = %d, want 2", attempts)
+	}
+}
+
+// Every rollout record whose summary copies content supplies a content-free
+// line for minimal mode. The first three lines are the checked-in capture;
+// exec_command_end and error are the inline shapes testdata/README.md records,
+// turn_aborted is a sanitized 0.179.0 record, which carries no message, and
+// stream_error replaces only the error line's type because none was captured.
+// web_search_end has no capture at all: that line is a synthetic probe holding
+// just the two fields the parser reads, not a claim about Codex's record shape.
+func TestMinimalSummaryCarriesNoRolloutContent(t *testing.T) {
+	data, err := os.ReadFile(filepath.Join("testdata", "rollout_current_sanitized.jsonl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	captured := func(kind string) string {
+		for _, line := range strings.Split(string(data), "\n") {
+			if strings.Contains(line, `"type":"`+kind+`"`) {
+				return line
+			}
+		}
+		t.Fatalf("capture has no %s record", kind)
+		return ""
+	}
+	msg := func(payload string) string {
+		return `{"timestamp":"2026-05-07T15:12:06.002Z","type":"event_msg","payload":` + payload + `}`
+	}
+	tests := []struct {
+		name, line, full, minimal string
+	}{
+		{"user_message", captured("user_message"), "", "user prompt"},
+		{"agent_message", captured("agent_message"), "", "assistant message"},
+		{"task_complete", captured("task_complete"), "", "turn complete"},
+		{"exec_command_end", msg(`{"type":"exec_command_end","command":["/bin/zsh","-lc","pwd"],"exit_code":0}`), "ran: pwd", "ran shell tool"},
+		{"web_search_end", msg(`{"type":"web_search_end","action":{"query":"SENTINEL query"}}`), "web search: SENTINEL query", "web search"},
+		{"error", msg(`{"type":"error","message":"stream disconnected"}`), "stream disconnected", "error"},
+		{"stream_error", msg(`{"type":"stream_error","message":"stream disconnected"}`), "stream disconnected", "stream_error"},
+		{"turn_aborted", msg(`{"type":"turn_aborted","root_turn_id":"00000000-0000-7000-8000-000000000001","turn_id":"00000000-0000-7000-8000-000000000001","reason":"interrupted","started_at":1778166700,"completed_at":1778166726,"duration_ms":26000}`), "turn_aborted", "turn_aborted"},
+	}
+	// The captured records' balanced summaries, as they were before the change.
+	excerpts := map[string]string{
+		"user_message":  `prompt: "Use the shell tool to run pwd, then reply with exactly: fixture complete"`,
+		"agent_message": "I’ll confirm the working directory now.",
+		"task_complete": "turn complete: fixture complete",
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			ev, err := newParser(t).ParseLine([]byte(tt.line))
+			if err != nil || ev == nil {
+				t.Fatalf("ParseLine = %+v, %v", ev, err)
+			}
+			full := tt.full
+			if full == "" {
+				full = excerpts[tt.name]
+			}
+			for mode, want := range map[privacy.Mode]string{privacy.ModeMinimal: tt.minimal, privacy.ModeBalanced: full, privacy.ModeFull: full} {
+				if got := privacy.Redact(*ev, mode).Summary; got != want {
+					t.Errorf("%s summary = %q, want %q", mode, got, want)
+				}
+			}
+		})
 	}
 }

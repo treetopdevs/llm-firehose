@@ -182,6 +182,20 @@ func withResponse(t *testing.T, name, response string) []byte {
 	return raw
 }
 
+func without(t *testing.T, name, field string) []byte {
+	t.Helper()
+	var payload map[string]any
+	if err := json.Unmarshal(fixture(t, name), &payload); err != nil {
+		t.Fatal(err)
+	}
+	delete(payload, field)
+	raw, err := json.Marshal(payload)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return raw
+}
+
 func TestSuccessfulCommandPrintingErrorIsNotAnError(t *testing.T) {
 	ev, err := Parse(withResponse(t, "post_tool_use", "Chunk ID: d98a80\nWall time: 0.006949 seconds\nProcess exited with code 0\nFinal output:\n3:error: boom\n"))
 	if err != nil || ev.Severity != event.SeverityInfo || ev.Payload["status"] != "success" || ev.Summary != "completed: pwd" {
@@ -207,5 +221,38 @@ func TestBashOutputNeverDecidesFailure(t *testing.T) {
 		if err != nil || ev.Severity != event.SeverityInfo || ev.Payload["status"] != "success" || ev.Summary != "completed: grep -n error: app.log" {
 			t.Errorf("Bash = %+v, %v", ev, err)
 		}
+	}
+}
+
+// Minimal mode stores the adapter's content-free line; balanced and full keep
+// the excerpt byte for byte. No failed-command payload has been captured, so
+// that case replaces only tool_response in the captured exec_command payload.
+func TestMinimalSummaryCarriesNoPromptOrCommandText(t *testing.T) {
+	tests := []struct {
+		name          string
+		raw           []byte
+		full, minimal string
+	}{
+		{"prompt", fixture(t, "user_prompt_submit"), `prompt: "Use the shell tool to run pwd, then report the path."`, "user prompt"},
+		{"started", fixture(t, "pre_tool_use"), "started: pwd", "started shell tool"},
+		{"completed", fixture(t, "post_tool_use"), "completed: pwd", "completed shell tool"},
+		{"completed Bash", fixture(t, "post_tool_use_bash"), "completed: grep -n error: app.log", "completed shell tool"},
+		{"failed exec_command", withResponse(t, "post_tool_use", "Process exited with code 1\nFinal output:\n"), "failed: pwd", "failed shell tool"},
+		// No command means nothing was copied, so the line is kept. The payload is
+		// the captured one with tool_input removed.
+		{"no command", without(t, "pre_tool_use", "tool_input"), "exec_command started", "exec_command started"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			ev, err := Parse(tt.raw)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for mode, want := range map[privacy.Mode]string{privacy.ModeMinimal: tt.minimal, privacy.ModeBalanced: tt.full, privacy.ModeFull: tt.full} {
+				if got := privacy.Redact(ev, mode).Summary; got != want {
+					t.Errorf("%s summary = %q, want %q", mode, got, want)
+				}
+			}
+		})
 	}
 }
