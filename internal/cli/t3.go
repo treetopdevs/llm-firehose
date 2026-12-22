@@ -40,12 +40,15 @@ func T3Thread(args []string, getenv func(string) string, home string, w io.Write
 	}
 	session := fs.Arg(0)
 
+	defaultHome := filepath.Join(home, ".t3")
 	t3Home := getenv("T3CODE_HOME")
 	if t3Home == "" {
-		t3Home = filepath.Join(home, ".t3")
+		t3Home = defaultHome
 	}
 	if *dir == "" {
 		*dir = filepath.Join(t3Home, "userdata", "logs", "provider")
+	} else {
+		t3Home = t3HomeOf(*dir)
 	}
 
 	res := t3links.Read(*dir)
@@ -67,20 +70,53 @@ func T3Thread(args []string, getenv func(string) string, home string, w io.Write
 			fmt.Fprintf(&out, "%d query.open records in the T3 logs could not be read\n", res.SkippedRecords)
 		}
 	} else {
-		launcher := "t3"
-		if path := filepath.Join(t3Home, "bin", "t3"); isRegularFile(path) {
-			launcher = shellQuote(path)
-		}
+		show := t3ShowCommand(t3Home, defaultHome)
 		for i, l := range matched {
 			if i > 0 {
 				fmt.Fprintln(&out)
 			}
-			fmt.Fprintf(&out, "thread %s\n  %s session %s\n  last opened %s (%s)\n  %s thread show %s\n",
-				l.ThreadID, l.Source, l.SessionID, l.ObservedAt.Format(time.RFC3339), l.Evidence, launcher, l.ThreadID)
+			fmt.Fprintf(&out, "thread %s\n  %s session %s\n  last opened %s (%s)\n",
+				l.ThreadID, l.Source, l.SessionID, l.ObservedAt.Format(time.RFC3339), l.Evidence)
+			if show == "" {
+				fmt.Fprintln(&out, "  open it from the T3 install that wrote these logs")
+			} else {
+				fmt.Fprintf(&out, "  %s %s\n", show, l.ThreadID)
+			}
 		}
 	}
 	_, err := w.Write(out.Bytes())
 	return err
+}
+
+// t3HomeOf returns the T3 home a provider log directory belongs to, or "" when
+// the directory is not in the place T3 keeps its logs.
+func t3HomeOf(dir string) string {
+	abs, err := filepath.Abs(dir)
+	if err != nil {
+		return ""
+	}
+	t3Home, ok := strings.CutSuffix(abs, filepath.Join(string(filepath.Separator), "userdata", "logs", "provider"))
+	if !ok {
+		return ""
+	}
+	return t3Home
+}
+
+// t3ShowCommand is the command that opens a thread of t3Home, without the
+// thread id, or "" when the home is unknown. A home other than the default is
+// named in it, because the shell it is pasted into may point elsewhere.
+func t3ShowCommand(t3Home, defaultHome string) string {
+	if t3Home == "" {
+		return ""
+	}
+	launcher := "t3"
+	if path := filepath.Join(t3Home, "bin", "t3"); isRegularFile(path) {
+		launcher = shellQuote(path)
+	}
+	if t3Home == defaultHome {
+		return launcher + " thread show"
+	}
+	return launcher + " thread show --base-dir " + shellQuote(t3Home)
 }
 
 // shellQuote makes s one word of a POSIX shell command, unchanged when it

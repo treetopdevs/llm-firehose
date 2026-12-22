@@ -292,7 +292,9 @@ firehose t3 thread 22222222        # a session id, or its first 8+ characters
   and only when you run the command. It keeps the thread id, session id, start
   or resume evidence and time of each Claude `query.open` record, persists
   nothing, and behaves the same in every privacy mode.
-- It prints the `t3 thread show` command and never runs it.
+- It prints the `t3 thread show` command and never runs it. The command names
+  the T3 home the logs came from when that is not `~/.t3`. For logs copied out
+  of a T3 home it prints a note instead, because the install is unknown.
 - Limits: only Claude sessions, and only while T3 still has the log, which
   covers days rather than the whole spool history. The log format is internal
   to T3; records it cannot read are counted and reported when nothing matches.

@@ -47,10 +47,10 @@ func runT3(t *testing.T, env map[string]string, home string, args ...string) str
 }
 
 func TestT3ThreadFindsSessionByPrefix(t *testing.T) {
-	dir := t.TempDir()
-	t3Log(t, dir, t3ThreadA, t3Session, "")
+	home := t.TempDir()
+	t3Log(t, filepath.Join(home, ".t3", "userdata", "logs", "provider"), t3ThreadA, t3Session, "")
 	for _, arg := range []string{t3Session, "22222222"} {
-		got := runT3(t, nil, t.TempDir(), "--provider-dir", dir, arg)
+		got := runT3(t, nil, home, arg)
 		want := "thread " + t3ThreadA + "\n" +
 			"  claude-code session " + t3Session + "\n" +
 			"  last opened 2026-11-23T11:09:44Z (resume)\n" +
@@ -72,12 +72,13 @@ func TestT3ThreadRejectsShortOrMissingPrefix(t *testing.T) {
 }
 
 func TestT3ThreadPrintsEveryAmbiguousPrefixMatch(t *testing.T) {
-	dir := t.TempDir()
+	home := t.TempDir()
+	dir := filepath.Join(home, ".t3", "userdata", "logs", "provider")
 	const second = "22222222-3333-4333-8333-333333333333"
 	t3Log(t, dir, t3ThreadA, t3Session, "")
 	t3Log(t, dir, "44444444-4444-4444-8444-444444444444", second, "")
 	t3Log(t, dir, "66666666-6666-4666-8666-666666666666", "77777777-7777-4777-8777-777777777777", "")
-	got := runT3(t, nil, t.TempDir(), "--provider-dir", dir, "22222222")
+	got := runT3(t, nil, home, "22222222")
 	if strings.Count(got, "thread show ") != 2 || !strings.Contains(got, t3Session) || !strings.Contains(got, second) || strings.Contains(got, "77777777") {
 		t.Fatal(got)
 	}
@@ -132,11 +133,13 @@ func TestT3ThreadPrintsLauncherPath(t *testing.T) {
 	for _, c := range []struct {
 		env  map[string]string
 		root string
+		base string
 	}{
-		{nil, filepath.Join(home, ".t3")},
-		{map[string]string{"T3CODE_HOME": t3Home}, t3Home},
+		{nil, filepath.Join(home, ".t3"), ""},
+		{map[string]string{"T3CODE_HOME": t3Home}, t3Home, " --base-dir " + shellQuote(t3Home)},
 	} {
-		if got := runT3(t, c.env, home, t3Session); !strings.Contains(got, "\n  t3 thread show ") {
+		show := " thread show" + c.base + " " + t3ThreadA + "\n"
+		if got := runT3(t, c.env, home, t3Session); !strings.Contains(got, "\n  t3"+show) {
 			t.Fatal("without a launcher:", got)
 		}
 		launcher := filepath.Join(c.root, "bin", "t3")
@@ -146,9 +149,29 @@ func TestT3ThreadPrintsLauncherPath(t *testing.T) {
 		if err := os.WriteFile(launcher, []byte("#!/bin/sh\n"), 0o700); err != nil {
 			t.Fatal(err)
 		}
-		if got := runT3(t, c.env, home, t3Session); !strings.Contains(got, "\n  "+launcher+" thread show "+t3ThreadA+"\n") {
+		if got := runT3(t, c.env, home, t3Session); !strings.Contains(got, "\n  "+shellQuote(launcher)+show) {
 			t.Fatal("with a launcher:", got)
 		}
+	}
+}
+
+// Logs named with --provider-dir can belong to another T3 install, so the
+// command must target that install, or not be offered when it is unknown.
+func TestT3ThreadCommandFollowsProviderDir(t *testing.T) {
+	home, t3Home, other := t.TempDir(), t.TempDir(), filepath.Clean(t.TempDir())
+	env := map[string]string{"T3CODE_HOME": t3Home}
+	dir := filepath.Join(other, "userdata", "logs", "provider")
+	t3Log(t, dir, t3ThreadA, t3Session, "")
+	got := runT3(t, env, home, "--provider-dir", dir, t3Session)
+	if want := "\n  t3 thread show --base-dir " + shellQuote(other) + " " + t3ThreadA + "\n"; !strings.Contains(got, want) {
+		t.Fatalf("got %q, want it to contain %q", got, want)
+	}
+
+	copied := t.TempDir()
+	t3Log(t, copied, t3ThreadA, t3Session, "")
+	got = runT3(t, env, home, "--provider-dir", copied, t3Session)
+	if strings.Contains(got, "thread show") || !strings.Contains(got, "thread "+t3ThreadA) || !strings.Contains(got, "T3 install that wrote these logs") {
+		t.Fatalf("logs from an unknown install: %q", got)
 	}
 }
 
@@ -177,7 +200,7 @@ func TestT3ThreadProviderDirDefaults(t *testing.T) {
 		fromEnv:  runT3(t, env, home, t3Session),
 		fromFlag: runT3(t, env, home, "--provider-dir", flagged, t3Session),
 	} {
-		if !strings.HasPrefix(got, "thread "+want+"\n") || strings.Count(got, "thread show ") != 1 {
+		if !strings.HasPrefix(got, "thread "+want+"\n") || strings.Count(got, "claude-code session ") != 1 {
 			t.Fatalf("want %s: %s", want, got)
 		}
 	}
@@ -197,7 +220,7 @@ func TestT3ThreadQuotesLauncherPath(t *testing.T) {
 	lines := strings.Split(strings.TrimSpace(got), "\n")
 	command := strings.TrimSpace(lines[len(lines)-1])
 	out, err := exec.Command("sh", "-c", command).CombinedOutput()
-	if err != nil || string(out) != "thread show "+t3ThreadA+"\n" {
+	if err != nil || string(out) != "thread show --base-dir "+t3Home+" "+t3ThreadA+"\n" {
 		t.Fatalf("%q: %v %q", command, err, out)
 	}
 }
