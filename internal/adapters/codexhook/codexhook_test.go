@@ -196,11 +196,16 @@ func TestRealApplyPatchFixtureSucceeds(t *testing.T) {
 	}
 }
 
-// Real captures show the Bash hook returns bare stdout, so a header there is
-// only text the command printed.
-func TestBashOutputCannotSpoofTheHeader(t *testing.T) {
-	ev, err := Parse(withResponse(t, "post_tool_use_bash", "Exit code: 0\nOutput:\nerror: boom\n"))
-	if err != nil || ev.Severity != event.SeverityError {
-		t.Fatalf("Bash = %+v, %v", ev, err)
+// Captured Bash hooks carry the command's own output and no exit status, so
+// nothing in the text says whether the command failed.
+func TestBashOutputNeverDecidesFailure(t *testing.T) {
+	for _, raw := range [][]byte{
+		fixture(t, "post_tool_use_bash"),
+		withResponse(t, "post_tool_use_bash", "Exit code: 1\nOutput:\nerror: boom\n"),
+	} {
+		ev, err := Parse(raw)
+		if err != nil || ev.Severity != event.SeverityInfo || ev.Payload["status"] != "success" || ev.Summary != "completed: grep -n error: app.log" {
+			t.Errorf("Bash = %+v, %v", ev, err)
+		}
 	}
 }
