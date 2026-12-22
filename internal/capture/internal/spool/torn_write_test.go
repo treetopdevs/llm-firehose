@@ -34,6 +34,15 @@ func appendBytes(t testing.TB, path, data string) {
 	}
 }
 
+// openWriter returns a Writer closed when the test ends: Windows cannot remove a
+// temporary directory holding an open file.
+func openWriter(t testing.TB, dir string) *Writer {
+	t.Helper()
+	w := NewWriter(dir)
+	t.Cleanup(func() { _ = w.Close() })
+	return w
+}
+
 func mustAppend(t testing.TB, w *Writer, i int) {
 	t.Helper()
 	if _, err := w.Append(mkEvent(i, tornBase)); err != nil {
@@ -124,7 +133,7 @@ func TestAppendAfterFragmentFromEarlierProcess(t *testing.T) {
 	path := fileFor(dir, tornBase)
 	appendBytes(t, path, tornFragment)
 
-	mustAppend(t, NewWriter(dir), 1)
+	mustAppend(t, openWriter(t, dir), 1)
 
 	checkReaders(t, dir, []string{"ev-1"}, 1)
 	checkNoBlankLines(t, path)
@@ -133,7 +142,7 @@ func TestAppendAfterFragmentFromEarlierProcess(t *testing.T) {
 func TestAppendAfterFragmentWhileFileIsOpen(t *testing.T) {
 	dir := t.TempDir()
 	path := fileFor(dir, tornBase)
-	w := NewWriter(dir)
+	w := openWriter(t, dir)
 	mustAppend(t, w, 1)
 	appendBytes(t, path, tornFragment)
 
@@ -152,7 +161,7 @@ func TestAppendAcrossDayRolloverAndEmptyFile(t *testing.T) {
 	appendBytes(t, fileFor(dir, tornBase), "")
 	appendBytes(t, fileFor(dir, next), tornFragment)
 
-	w := NewWriter(dir)
+	w := openWriter(t, dir)
 	mustAppend(t, w, 1)
 	if _, err := w.Append(mkEvent(2, next)); err != nil {
 		t.Fatal(err)
@@ -180,7 +189,7 @@ func tailIDs(tailer *Tailer) (got []string) {
 func TestTailerDeliversRecordAfterFragment(t *testing.T) {
 	dir := t.TempDir()
 	path := fileFor(dir, tornBase)
-	w := NewWriter(dir)
+	w := openWriter(t, dir)
 	mustAppend(t, w, 1)
 	tailer := NewTailer(dir, time.Millisecond)
 	tailer.Prime()
@@ -205,7 +214,7 @@ func TestTailerPrimedAfterFragmentDeliversRecordWithoutWarning(t *testing.T) {
 	tailer := NewTailer(dir, time.Millisecond)
 	tailer.Prime()
 
-	mustAppend(t, NewWriter(dir), 1)
+	mustAppend(t, openWriter(t, dir), 1)
 
 	if got, want := tailIDs(tailer), []string{"ev-1", "ev-1"}; !slices.Equal(got, want) {
 		t.Fatalf("tailed %v, want %v", got, want)
@@ -216,7 +225,7 @@ func TestTailerPrimedAfterFragmentDeliversRecordWithoutWarning(t *testing.T) {
 // record must still be readable.
 func TestAppendAfterOwnFailedWrite(t *testing.T) {
 	dir := t.TempDir()
-	w := NewWriter(dir)
+	w := openWriter(t, dir)
 	w.write = func(f *os.File, line []byte) (int, error) {
 		n, err := f.Write(line[:10])
 		if err != nil {
@@ -238,7 +247,7 @@ func TestAppendAfterOwnFailedWrite(t *testing.T) {
 func TestAppendSplitByAnotherProcess(t *testing.T) {
 	dir := t.TempDir()
 	path := fileFor(dir, tornBase)
-	w := NewWriter(dir)
+	w := openWriter(t, dir)
 	mustAppend(t, w, 0)
 	split := true
 	w.write = func(f *os.File, line []byte) (int, error) {
@@ -281,7 +290,7 @@ func TestAppendSplitByAnotherProcess(t *testing.T) {
 func TestAppendSplitByAnotherProcessThatRetries(t *testing.T) {
 	dir := t.TempDir()
 	path := fileFor(dir, tornBase)
-	w := NewWriter(dir)
+	w := openWriter(t, dir)
 	split := true
 	w.write = func(f *os.File, line []byte) (int, error) {
 		if !split {
@@ -317,7 +326,7 @@ func TestAppendSplitByAnotherProcessThatRetries(t *testing.T) {
 func TestAppendGivesUpWhenRecordNeverLandsCleanly(t *testing.T) {
 	dir := t.TempDir()
 	path := fileFor(dir, tornBase)
-	w := NewWriter(dir)
+	w := openWriter(t, dir)
 	writes := 0
 	w.write = func(f *os.File, line []byte) (int, error) {
 		writes++
