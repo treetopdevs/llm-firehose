@@ -3,6 +3,7 @@ package codex
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -110,45 +111,47 @@ func TestDurableWatcherAttributesSubagentRolloutToChild(t *testing.T) {
 	lines := subagentLines(t)
 	// primed is how many lines already exist when the watcher baselines.
 	for _, primed := range []int{0, 2} {
-		root := t.TempDir()
-		path := filepath.Join(root, "rollout-child.jsonl")
-		write := func(part []string) {
-			f, err := os.OpenFile(path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
-			if err != nil {
+		t.Run(fmt.Sprintf("primed_%d", primed), func(t *testing.T) {
+			root := t.TempDir()
+			path := filepath.Join(root, "rollout-child.jsonl")
+			write := func(part []string) {
+				f, err := os.OpenFile(path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer f.Close()
+				if _, err := f.WriteString(strings.Join(part, "\n") + "\n"); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if primed > 0 {
+				write(lines[:primed])
+			}
+			var got []event.Event
+			w := NewDurableWatcher(root, filepath.Join(t.TempDir(), "codex-cursors.json"), time.Second, func(ev event.Event) error {
+				got = append(got, ev)
+				return nil
+			})
+			if err := w.Initialize(); err != nil {
 				t.Fatal(err)
 			}
-			defer f.Close()
-			if _, err := f.WriteString(strings.Join(part, "\n") + "\n"); err != nil {
+			write(lines[primed:])
+			if err := w.Poll(context.Background()); err != nil {
 				t.Fatal(err)
 			}
-		}
-		if primed > 0 {
-			write(lines[:primed])
-		}
-		var got []event.Event
-		w := NewDurableWatcher(root, filepath.Join(t.TempDir(), "codex-cursors.json"), time.Second, func(ev event.Event) error {
-			got = append(got, ev)
-			return nil
+			_ = w.Close()
+			wantEvents := 4
+			if primed > 0 {
+				wantEvents = 3
+			}
+			if len(got) != wantEvents {
+				t.Fatalf("primed %d: got %d events: %+v", primed, len(got), got)
+			}
+			for _, ev := range got {
+				if ev.SessionID != childID || ev.Name == "rollout_parse_error" {
+					t.Fatalf("primed %d: %s recorded under %q: %s", primed, ev.Name, ev.SessionID, ev.Summary)
+				}
+			}
 		})
-		if err := w.Initialize(); err != nil {
-			t.Fatal(err)
-		}
-		write(lines[primed:])
-		if err := w.Poll(context.Background()); err != nil {
-			t.Fatal(err)
-		}
-		_ = w.Close()
-		wantEvents := 4
-		if primed > 0 {
-			wantEvents = 3
-		}
-		if len(got) != wantEvents {
-			t.Fatalf("primed %d: got %d events: %+v", primed, len(got), got)
-		}
-		for _, ev := range got {
-			if ev.SessionID != childID || ev.Name == "rollout_parse_error" {
-				t.Fatalf("primed %d: %s recorded under %q: %s", primed, ev.Name, ev.SessionID, ev.Summary)
-			}
-		}
 	}
 }
