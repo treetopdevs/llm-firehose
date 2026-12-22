@@ -649,7 +649,7 @@ func TestStreamSubscribesBeforeSignallingReady(t *testing.T) {
 			t.Errorf("Admit: %v", err)
 		}
 	}
-	req := httptest.NewRequestWithContext(ctx, http.MethodGet, "/events/stream", nil)
+	req := httptest.NewRequestWithContext(ctx, http.MethodGet, "http://127.0.0.1/events/stream", nil)
 	done := make(chan struct{})
 	go func() {
 		defer close(done)

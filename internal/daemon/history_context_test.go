@@ -48,14 +48,14 @@ func TestHistoryHandlersUseRequestContext(t *testing.T) {
 			defer stop()
 			for _, ctx := range []context.Context{canceled, deadline} {
 				rec := httptest.NewRecorder()
-				req := httptest.NewRequest(http.MethodGet, path, nil).WithContext(ctx)
+				req := httptest.NewRequest(http.MethodGet, "http://127.0.0.1"+path, nil).WithContext(ctx)
 				handler.ServeHTTP(rec, req)
 				if rec.Code == http.StatusInternalServerError || rec.Code == http.StatusNotFound || rec.Body.Len() != 0 {
 					t.Fatalf("canceled request returned %d %s", rec.Code, rec.Body.String())
 				}
 			}
 			healthy := httptest.NewRecorder()
-			handler.ServeHTTP(healthy, httptest.NewRequest(http.MethodGet, path, nil))
+			handler.ServeHTTP(healthy, httptest.NewRequest(http.MethodGet, "http://127.0.0.1"+path, nil))
 			var rows []event.Event
 			if healthy.Code != http.StatusOK || json.Unmarshal(healthy.Body.Bytes(), &rows) != nil || len(rows) != 1 || rows[0].ID != real.ID {
 				t.Fatalf("healthy response changed: %d %s", healthy.Code, healthy.Body.String())
@@ -73,7 +73,7 @@ func TestHistoryHandlersUseRequestContext(t *testing.T) {
 	}
 	for _, path := range []string{"/sessions/history-context-session", "/traces/history-context-trace"} {
 		failed := httptest.NewRecorder()
-		handler.ServeHTTP(failed, httptest.NewRequest(http.MethodGet, path, nil))
+		handler.ServeHTTP(failed, httptest.NewRequest(http.MethodGet, "http://127.0.0.1"+path, nil))
 		if failed.Code != http.StatusInternalServerError {
 			t.Fatalf("live scanner failure changed: %d", failed.Code)
 		}
@@ -82,13 +82,13 @@ func TestHistoryHandlersUseRequestContext(t *testing.T) {
 	cancel()
 	for _, path := range []string{"/sessions/absent", "/traces/absent"} {
 		abandoned := httptest.NewRecorder()
-		handler.ServeHTTP(abandoned, httptest.NewRequest(http.MethodGet, path, nil).WithContext(canceled))
+		handler.ServeHTTP(abandoned, httptest.NewRequest(http.MethodGet, "http://127.0.0.1"+path, nil).WithContext(canceled))
 		if abandoned.Code == http.StatusNotFound || abandoned.Code == http.StatusInternalServerError || abandoned.Body.Len() != 0 {
 			t.Fatalf("abandoned unknown query wrote a response: %d %s", abandoned.Code, abandoned.Body.String())
 		}
 	}
 	rec := httptest.NewRecorder()
-	handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/sessions/history-context-session?view=invalid", nil).WithContext(canceled))
+	handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "http://127.0.0.1/sessions/history-context-session?view=invalid", nil).WithContext(canceled))
 	if rec.Code != http.StatusBadRequest {
 		t.Fatalf("invalid view precedence changed: %d", rec.Code)
 	}

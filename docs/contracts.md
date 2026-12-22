@@ -222,6 +222,17 @@ CORS: browser origins are allowlisted to the desktop shell
 Requests carrying any other browser origin are rejected with `403` — a random
 website must not read or write the local event feed. Non-browser clients are
 unaffected. The daemon refuses to bind a non-loopback listen address.
+Requests must also address the daemon as `localhost` or a loopback IP, with any
+port: every route answers any other `Host` with `403`, whatever the `Origin`.
+
+The `Host` rule was added on 2026-12-22 and narrows what the API accepts. It is
+a deliberate exception to the version-bump rule above: `schema_version` describes
+the event envelope, which is unchanged, so a bump would make clients report an
+incompatibility that does not exist. The browser-origin rule was added the same
+way. Migration: a client that reached the daemon through another name must
+address it as `localhost`, `127.0.0.1` or `[::1]`. A container that connects
+through `host.docker.internal` can keep that connection address and send
+`Host: localhost`.
 The OTLP endpoints reject every browser `Origin`, accept only bounded
 `application/json` bodies, and never retain raw OTLP or resource attributes.
 
@@ -729,3 +740,34 @@ deduplication, view allowlists, not-found 404 and genuine read-error 500 behavio
 are unchanged. Cancellation does not preempt blocked filesystem operations or
 bound complete-history memory; graceful daemon shutdown does not cancel these
 request contexts. Capture admission is independent.
+
+### Session autopsy
+
+`GET /sessions/{id}/autopsy[?source=S]` is an additive route: a report of one
+session derived per request from its Captured Events. Never cached or spooled, no
+`schema_version` bump; event, spool, export and privacy semantics are unchanged.
+Same loopback and origin restrictions and cancellation behavior as
+`/sessions/{id}`. 404 (`no events for session`) for an unknown session or source;
+400 when two sources share the id and `source` is not named (the body lists them).
+Both answers come from the daemon's index, which follows other processes' spool
+writes within about a second on the most recent days and within about 10 seconds
+on older ones. Until then a new session can be 404, and late events, or a second
+source that should cause the 400, can be missing from the report.
+
+The body is `{session_id, sources, title?, first_time, last_time, events,
+grouping, turns, unassigned?, files, errors, end, unknowns}`; arrays are never
+null. A turn is `{index, id?, id_field?, state, first_time, last_time, events,
+bracketed_events?, asked, reply?, tools, steps, omitted_steps?}` (turn key
+`turn_id`, else `prompt_id`; `index` 0 is `unassigned`). `asked` and `reply` are
+`{event_id, status, text?}`, text cut at 2000 runes. `tools` are `{name, calls,
+failed, no_result}`; `steps` are `{event_id, time, category, summary, outcome?}`,
+at most 40 per turn. `files` are `{path, calls, failed, turns}` (file-tool
+activity, not a diff). `errors` are `{key, summary, count, recurred, turns,
+event_ids}` for this session only, `event_ids` capped at 20. `end` is `{state,
+event_id?, name?, summary?, time, open_calls}`. `unknowns` are `{code, detail,
+count}`. `grouping`, `state`, `status`, `outcome` and unknown `code` are open sets
+that may gain values. `outcome: ended` means a result was captured, not that the
+command worked. A digest is never returned as text, but `title` and summaries are
+stored summaries and show what the timeline shows. An error `key` is the Error
+Signature key of `GET /errors`, so in minimal mode it can end in the first 16
+characters of the `error_class` digest.

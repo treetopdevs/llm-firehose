@@ -66,11 +66,10 @@ mod tests {
 
     #[test]
     fn unreachable_when_nothing_listens() {
-        // Bind then drop to get a port that was just freed.
-        let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
-        let addr = listener.local_addr().expect("addr").to_string();
-        drop(listener);
-        assert!(!daemon_reachable(&addr));
+        // A fixed port below every OS ephemeral range. A just-freed ephemeral
+        // port can be handed to a parallel test before the connect runs.
+        let addr = "127.0.0.1:1";
+        assert!(!daemon_reachable(addr));
     }
 
     #[test]

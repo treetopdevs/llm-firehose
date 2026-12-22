@@ -276,6 +276,29 @@ echo '{"source":"my-agent","category":"shell","summary":"ran make"}' \
   | firehose emit --source my-agent
 ```
 
+## T3 Code thread lookup
+
+Not a capture source: it admits no events and nothing is added to the spool,
+stream or export. `firehose t3 thread SESSION` answers which T3 Code thread ran
+a Claude Code session, so you know where to go when that session needs you.
+
+```sh
+firehose t3 thread 22222222        # a session id, or its first 8+ characters
+```
+
+- Flags go before `SESSION`: `--provider-dir DIR` and `--json`.
+- It reads `events.*.log[.N]` in `--provider-dir`, else
+  `$T3CODE_HOME/userdata/logs/provider`, else `~/.t3/userdata/logs/provider`,
+  and only when you run the command. It keeps the thread id, session id, start
+  or resume evidence and time of each Claude `query.open` record, persists
+  nothing, and behaves the same in every privacy mode.
+- It prints the `t3 thread show` command and never runs it. The command names
+  the T3 home the logs came from, unless only `~/.t3` is in use. For logs copied out
+  of a T3 home it prints a note instead, because the install is unknown.
+- Limits: only Claude sessions, and only while T3 still has the log, which
+  covers days rather than the whole spool history. The log format is internal
+  to T3; records it cannot read are counted and reported when nothing matches.
+
 ## Writing a deep adapter in Go
 
 1. Create `internal/adapters/<name>` with a `Parse([]byte) (*event.Event, error)`
