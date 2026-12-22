@@ -25,6 +25,7 @@ var codexContent = []string{
 	"grep -n error: app.log",
 	"confirm the working directory",
 	"fixture complete",
+	"started: pwd",
 }
 
 func assertNoCodexContent(t *testing.T, where string, data []byte) {
@@ -100,6 +101,9 @@ func TestMinimalAdmissionKeepsNoCodexContentAnywhere(t *testing.T) {
 	defer cancel()
 	sub := engine.Subscribe(ctx)
 	sessions := map[string]bool{}
+	// The daemonless hook path admits through AdmitOnce, so it is held to the
+	// same stored line as the Engine.
+	oneShot := t.TempDir()
 	for _, observation := range observations {
 		stored, err := engine.Admit(ctx, observation)
 		if err != nil {
@@ -110,7 +114,15 @@ func TestMinimalAdmissionKeepsNoCodexContentAnywhere(t *testing.T) {
 			t.Errorf("admitted %s still carries the alternative line", stored.Name)
 		}
 		sessions[stored.SessionID] = true
+		once, err := capture.AdmitOnce(ctx, capture.OneShotOptions{SpoolDir: oneShot, Policy: privacy.ModeMinimal}, observation)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if once.Summary != stored.Summary {
+			t.Errorf("%s one-shot summary = %q, engine summary = %q", once.Name, once.Summary, stored.Summary)
+		}
 	}
+	assertNoCodexContent(t, "one-shot spool", spoolBytes(t, oneShot))
 	// Publication happens inside Admit, so every frame is already buffered.
 	published := 0
 	for len(sub.Events) > 0 {

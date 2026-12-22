@@ -112,8 +112,8 @@ Key: `source|category|name|class`. With no `payload.error_class`, the class is t
 `sample` can hold command or message text.
 
 - Failed hook shell tool: `codex|shell|PostToolUse|failed: go test ./billing/...` becomes
-  `codex|shell|PostToolUse|failed shell tool`. All failed Codex shell commands in minimal mode collapse into one
-  signature. Counts and recurrence then mean "a shell tool failed", not "this command failed again".
+  `codex|shell|PostToolUse|failed shell tool`. In minimal mode, failed Codex shell events that carried a command collapse
+  into one signature per hook event name. Counts and recurrence then mean "a shell tool failed", not "this command failed again".
 - Rollout error: `codex|error|stream_error|<message>` becomes `codex|error|stream_error|stream_error`.
 - `patch failed` and all balanced and full keys do not change.
 - `internal/capture` autopsy and `apps/tauri-desktop/src/ui/score/model.ts:65-73` use the same rule; neither needs a
@@ -128,7 +128,7 @@ not be done in the adapter, which would change balanced and full keys.
 Leave existing history as is. The spool is append-only and canonical, and a mode change has never rewritten it. So:
 
 - Old minimal events still hold content in the spool, exports, titles and samples.
-- Old and new signatures stay separate; recurrence is not joined across the change.
+- Signatures built from command or message text stay separate from new ones; recurrence is not joined across the change.
 - A session spanning the change keeps the title from its old prompt.
 - Keep the `prompt: ` title fallback for old history.
 
