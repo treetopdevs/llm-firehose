@@ -406,3 +406,12 @@ A second pass checked the first draft against the code and changed it:
 - **`prompt_not_captured`** counts turns with no prompt record as well as textless
   prompts, so it can be 0 when a session has no prompt record at all.
 - **CLI** reports any other non-200 daemon answer (for example 403) without scanning.
+- **Size:** about 2,300 lines against about 1,200; `autopsy.go` is about 1,030 against 360.
+- **Value rewrites in tests** (no new shapes): one `message` replaced by 300 runes, and
+  JSON-escaped control characters in the Claude `prompt` and `session_title`.
+- **`unreadable_records`** also counts oversized lines whatever their id, and every
+  unreadable line on those days when the id cannot be matched in raw bytes. Its text says
+  "may belong to it".
+- **Red runs:** the first capture run panicked in `TestAutopsyPrivacyModes`, so the tests
+  after it were not seen failing then. They were re-run one by one against a stubbed
+  `report()`; all failed.

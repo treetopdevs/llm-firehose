@@ -181,11 +181,11 @@ func autopsyMarkdown(a capture.Autopsy) string {
 			line("- Tool %s: calls %d, failed %d, no result %d", tool.Name, tool.Calls, tool.Failed, tool.NoResult)
 		}
 		for _, step := range turn.Steps {
-			outcome := ""
-			if step.Outcome != "" {
-				outcome = " [" + strings.ReplaceAll(step.Outcome, "_", " ") + "]"
+			if step.Outcome == "" {
+				line("- %s %s: %s", stamp(step.Time), step.Category, step.Summary)
+				continue
 			}
-			line("- %s %s%s: %s", stamp(step.Time), step.Category, outcome, step.Summary)
+			line("- %s %s [%s]: %s", stamp(step.Time), step.Category, strings.ReplaceAll(step.Outcome, "_", " "), step.Summary)
 		}
 		if turn.Omitted > 0 {
 			line("- %d more steps are not listed", turn.Omitted)
@@ -195,11 +195,11 @@ func autopsyMarkdown(a capture.Autopsy) string {
 	line("\n## Files\n")
 	line("Paths file tools touched, which can include reads. Not a diff.\n")
 	for _, f := range a.Files {
-		where := ""
-		if len(f.Turns) > 0 {
-			where = ", turns " + autopsyTurns(f.Turns)
+		if len(f.Turns) == 0 {
+			line("- %s: calls %d, failed %d", f.Path, f.Calls, f.Failed)
+			continue
 		}
-		line("- %s: calls %d, failed %d%s", f.Path, f.Calls, f.Failed, where)
+		line("- %s: calls %d, failed %d, turns %s", f.Path, f.Calls, f.Failed, autopsyTurns(f.Turns))
 	}
 	if len(a.Files) == 0 {
 		line("No file path was captured.")
@@ -207,11 +207,11 @@ func autopsyMarkdown(a capture.Autopsy) string {
 
 	line("\n## Errors\n")
 	for _, e := range a.Errors {
-		where := ""
-		if len(e.Turns) > 0 {
-			where = " in turns " + autopsyTurns(e.Turns)
+		if len(e.Turns) == 0 {
+			line("- %dx: %s", e.Count, e.Summary)
+			continue
 		}
-		line("- %dx%s: %s", e.Count, where, e.Summary)
+		line("- %dx in turns %s: %s", e.Count, autopsyTurns(e.Turns), e.Summary)
 	}
 	if len(a.Errors) == 0 {
 		line("No error record was captured.")

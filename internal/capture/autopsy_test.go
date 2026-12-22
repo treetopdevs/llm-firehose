@@ -240,6 +240,17 @@ func TestAutopsyBracketsCodexRolloutPromptIntoItsTurn(t *testing.T) {
 	autopsyWantUnknown(t, report, "bracketed_turns", true)
 }
 
+// A hook PreToolUse sharing the id says nothing about the result, so the
+// rollout output record stays the only one.
+func TestAutopsyOutputOnlyResultStaysUnverifiedBesideAPreHook(t *testing.T) {
+	events := []event.Event{autopsyHook(t, "pre_tool_use", autopsyHookSession, autopsyCodexSession,
+		"call_xYz123", "call_mzb3w08qwqXmd2wsdauIzQ3p")}
+	report := autopsyOf(t, privacy.ModeBalanced, autopsyCodexSession, append(events, autopsyRollout(t)...))
+	if n, _ := autopsyUnknownCount(report, "call_outcome_unverified"); n != 2 {
+		t.Errorf("call_outcome_unverified = %d, want 2", n)
+	}
+}
+
 // This tests the merge rule, not that real hook and rollout ids match.
 func TestAutopsyMergesCallsOnlyByCallID(t *testing.T) {
 	var hooks []event.Event
@@ -276,6 +287,12 @@ func TestAutopsyMergesClaudeOTelWithHooks(t *testing.T) {
 		}
 		if asked := report.Turns[0].Asked; len(asked) != 1 {
 			t.Errorf("%s: asked = %+v", mode, asked)
+		}
+		if mode == privacy.ModeBalanced {
+			// The OTel allowlist carries no prompt or result text.
+			if raw := autopsyJSON(t, report); report.Turns[0].Asked[0].Status != "not_captured" || strings.Contains(raw, "SECRET-") {
+				t.Errorf("leak: %s", raw)
+			}
 		}
 		if calls, _, _ := autopsyCalls(report); calls != 1 {
 			t.Errorf("%s: calls = %d, want the hook and OTel records merged", mode, calls)

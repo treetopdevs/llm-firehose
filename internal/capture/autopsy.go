@@ -812,7 +812,7 @@ func (f *autopsyFold) report() (Autopsy, error) {
 		if !call.terminal {
 			open++
 		}
-		if call.rollout && call.outputResult && !call.otherResult && !call.hook {
+		if call.outputResult && !call.otherResult {
 			unverified++
 		}
 		if call.hook && !call.rollout {
@@ -952,7 +952,7 @@ func (f *autopsyFold) report() (Autopsy, error) {
 	unknown(f.unknownEvents > 0, "adapter_unknown_events", f.unknownEvents,
 		"records an adapter did not recognise")
 	unknown(f.unreadable > 0, "unreadable_records", f.unreadable,
-		"unreadable spool records that mention this session")
+		"unreadable records on the days of this session, which may belong to it")
 	unknown(true, "unobserved_changes", 0,
 		"user edits and files changed by shell commands are not seen")
 	return out, nil
