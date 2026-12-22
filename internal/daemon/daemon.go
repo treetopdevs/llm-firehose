@@ -14,6 +14,7 @@ import (
 	"net/http"
 	"os"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -111,6 +112,34 @@ func cors(next http.Handler) http.Handler {
 	})
 }
 
+// localHost reports whether a request's Host names this machine: "localhost"
+// or a loopback IP literal, with or without a port.
+func localHost(host string) bool {
+	if h, _, err := net.SplitHostPort(host); err == nil {
+		host = h
+	} else {
+		host = strings.TrimSuffix(strings.TrimPrefix(host, "["), "]")
+	}
+	if strings.EqualFold(strings.TrimSuffix(host, "."), "localhost") {
+		return true
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
+}
+
+// requireLocalHost rejects requests addressed to any other hostname. The
+// Origin check cannot do this alone: a page whose hostname is rebound to
+// 127.0.0.1 is same-origin with the daemon, so browsers send no Origin.
+func requireLocalHost(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !localHost(r.Host) {
+			http.Error(w, "request host is not local", http.StatusForbidden)
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
 // Handler returns the daemon's HTTP API.
 func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
@@ -143,7 +172,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /doctor", s.handleDoctor)
 	mux.HandleFunc("POST /install/{adapter}", s.handleInstall)
 	mux.HandleFunc("POST /export", s.handleExport)
-	return cors(mux)
+	return requireLocalHost(cors(mux))
 }
 
 // Serve listens on addr and serves the API until ctx is canceled. It returns

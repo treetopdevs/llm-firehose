@@ -71,7 +71,7 @@ func claudeEdit(t *testing.T, engine *capture.Engine, id, cwd, filePath string, 
 func getActivity(t *testing.T, s *Server, params url.Values) (int, activityBody, *httptest.ResponseRecorder) {
 	t.Helper()
 	w := httptest.NewRecorder()
-	s.Handler().ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/workspace-graph/activity?"+params.Encode(), nil))
+	s.Handler().ServeHTTP(w, httptest.NewRequest(http.MethodGet, "http://127.0.0.1/workspace-graph/activity?"+params.Encode(), nil))
 	var body activityBody
 	if w.Code == 200 {
 		if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil {
@@ -305,7 +305,7 @@ func TestActivityJJRootStripsPrefix(t *testing.T) {
 	s, engine := activityServer(t, "balanced")
 	body, _ := json.Marshal(map[string]string{"root": root, "vcs": "jj"})
 	w := httptest.NewRecorder()
-	s.Handler().ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/workspace-graph/repos", bytes.NewReader(body)))
+	s.Handler().ServeHTTP(w, httptest.NewRequest(http.MethodPost, "http://127.0.0.1/workspace-graph/repos", bytes.NewReader(body)))
 	if w.Code != 200 {
 		t.Fatalf("register %d %s", w.Code, w.Body)
 	}
@@ -349,7 +349,7 @@ func TestActivityMinimalModeUnavailableWithoutScan(t *testing.T) {
 		t.Fatalf("balanced first: %d %+v", code, body)
 	}
 	w := httptest.NewRecorder()
-	s.Handler().ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/config", bytes.NewReader([]byte(`{"privacy_mode":"minimal"}`))))
+	s.Handler().ServeHTTP(w, httptest.NewRequest(http.MethodPost, "http://127.0.0.1/config", bytes.NewReader([]byte(`{"privacy_mode":"minimal"}`))))
 	if w.Code != 200 {
 		t.Fatalf("config %d %s", w.Code, w.Body)
 	}
@@ -411,7 +411,7 @@ func TestActivityOriginRestricted(t *testing.T) {
 	repoID := onlyRepo(t, s)
 	for origin, code := range map[string]int{"https://attacker.example": 403, "http://localhost:1420": 200, "tauri://localhost": 200} {
 		w := httptest.NewRecorder()
-		req := httptest.NewRequest(http.MethodGet, "/workspace-graph/activity?"+window(repoID).Encode(), nil)
+		req := httptest.NewRequest(http.MethodGet, "http://127.0.0.1/workspace-graph/activity?"+window(repoID).Encode(), nil)
 		req.Header.Set("Origin", origin)
 		s.Handler().ServeHTTP(w, req)
 		if w.Code != code {

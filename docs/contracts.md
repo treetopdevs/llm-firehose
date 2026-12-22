@@ -222,6 +222,8 @@ CORS: browser origins are allowlisted to the desktop shell
 Requests carrying any other browser origin are rejected with `403` — a random
 website must not read or write the local event feed. Non-browser clients are
 unaffected. The daemon refuses to bind a non-loopback listen address.
+Requests must also address the daemon as `localhost` or a loopback IP, with any
+port: every route answers any other `Host` with `403`, whatever the `Origin`.
 The OTLP endpoints reject every browser `Origin`, accept only bounded
 `application/json` bodies, and never retain raw OTLP or resource attributes.
 

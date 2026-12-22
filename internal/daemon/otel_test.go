@@ -51,7 +51,7 @@ func TestOTLPBatchCompletesAdmissionAfterRequestCancellation(t *testing.T) {
 	server := New(engine, cfg, t.TempDir(), "test-version")
 	reader, writer := io.Pipe()
 	requestCtx, cancel := context.WithCancel(context.Background())
-	req, err := http.NewRequestWithContext(requestCtx, http.MethodPost, "/v1/logs", reader)
+	req, err := http.NewRequestWithContext(requestCtx, http.MethodPost, "http://127.0.0.1/v1/logs", reader)
 	if err != nil {
 		t.Fatal(err)
 	}

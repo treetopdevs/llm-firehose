@@ -150,7 +150,7 @@ func TestWorktreeStatesPersistPrivately(t *testing.T) {
 		s.observeWorktrees(context.Background())
 		for _, path := range []string{"/config", "/doctor", "/worktree-states.json", "/.agentfirehose/worktree-states.json", "/graph-roots.json"} {
 			w := httptest.NewRecorder()
-			s.Handler().ServeHTTP(w, httptest.NewRequest(http.MethodGet, path, nil))
+			s.Handler().ServeHTTP(w, httptest.NewRequest(http.MethodGet, "http://127.0.0.1"+path, nil))
 			body := w.Body.String()
 			if strings.Contains(body, home) || strings.Contains(body, f.Common) || strings.Contains(body, "worktree-states") {
 				t.Fatalf("%s leaks host-private state: %d %s", path, w.Code, body)
