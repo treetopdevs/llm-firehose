@@ -2399,4 +2399,43 @@ describe("Fleet Map failure marker", () => {
       byKey(needKey("claude-code", "sb2")),
     ]);
   });
+
+  test("a failure that ends while the redraw is held neither pulses nor hides the request that follows it", async () => {
+    const { panel, data, q, byKey } = setup();
+    const alreadyFailed = att({ id: "f0", repo_id: "repoA", state: "failed" });
+    data.sessions = [alreadyFailed, S.workA()];
+    await panel.activate();
+    panel.root.dispatchEvent(new Event("pointerdown", { bubbles: true }));
+    data.sessions = [alreadyFailed, { ...S.workA(), state: "failed" }];
+    await panel.refresh();
+    data.sessions = [alreadyFailed, att({ ...S.workA(), waitMs: MIN })];
+    await panel.refresh();
+    await vi.advanceTimersByTimeAsync(700);
+    expect(q(".fleet-failure-mark.changed")).toHaveLength(0);
+    expect(byKey(key("row", "repoA")).classList.contains("changed")).toBe(true);
+    expect(byKey(needKey("claude-code", "sw")).classList.contains("changed")).toBe(true);
+  });
+
+  test("a row that exists only because of the failure flashes nothing but the marker", async () => {
+    const { panel, data, q, byKey } = setup();
+    const working = att({ id: "sn" });
+    data.sessions = [working];
+    await panel.activate();
+    data.sessions = [{ ...working, state: "needs_input", pending: { ...S.noRepo().pending!, kind: "failure" } }];
+    await panel.refresh();
+    expect(q(".changed")).toEqual([byKey(key("row", "__no_repo__")).querySelector(".fleet-failure-mark")]);
+  });
+
+  test("a hidden marker drops the pulse, so a later failure from idle does not replay it", async () => {
+    const { panel, data, q } = setup();
+    data.sessions = [S.workA()];
+    await panel.activate();
+    data.sessions = [{ ...S.workA(), state: "failed" }];
+    await panel.refresh();
+    data.sessions = [{ ...S.workA(), state: "idle" }];
+    await panel.refresh();
+    data.sessions = [{ ...S.workA(), state: "failed" }];
+    await panel.refresh();
+    expect(q(".fleet-failure-mark.changed")).toHaveLength(0);
+  });
 });

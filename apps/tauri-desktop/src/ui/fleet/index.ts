@@ -626,10 +626,10 @@ export function createFleet(deps: FleetDeps): FleetPanel {
     expiry.set(node, setTimeout(() => { expiry.delete(node); setClass(node, "changed", false); }, CHANGE_MS));
   }
   /** `pulsed` lists earlier signatures that differ from `sig` only by a failure the marker already pulses for. */
-  function track(key: string, sig: string, node: Element, pulsed: string[] = []): void {
+  function track(key: string, sig: string, node: Element, pulsed: Array<string | undefined> = []): void {
     const prev = prevStates.get(key);
     prevStates.set(key, sig);
-    if (primed && prev !== sig && !pulsed.includes(prev!)) flash(node);
+    if (primed && prev !== sig && !pulsed.includes(prev)) flash(node);
   }
 
   function updateTimes(row: FleetRow, refs: RowRefs, now: number): void {
@@ -747,6 +747,7 @@ export function createFleet(deps: FleetDeps): FleetPanel {
     setAttr(refs.failure, "hidden", row.failed ? null : "");
     const pulse = row.failed ? failurePulses.get(row.id) : undefined;
     if (pulse) flash(refs.failure);
+    else if (!row.failed) setClass(refs.failure, "changed", false); // showing it again must not restart the ring
     const pulseNeeds = row.needs.filter((n) => pulse?.has(n.key));
     setClass(node, "current", sc.project === row.id);
     setClass(node, "selected", selRow === row.id);
@@ -762,7 +763,10 @@ export function createFleet(deps: FleetDeps): FleetPanel {
     setAttr(refs.counts, "title", "worktrees by status; unknown means no recent evidence was captured" + (row.goneUnknown > 0 ? `\n${row.goneUnknown} gone (age unknown)` : ""));
     updateTimes(row, refs, now);
     const needsBefore = row.needsCount - pulseNeeds.length;
-    track("row:" + row.id, rowSig(row), node, pulse && [false, true].map((failed) => rowSig({ ...row, needsCount: needsBefore, failed })));
+    const before: Array<string | undefined> = [false, true].map((failed) => rowSig({ ...row, needsCount: needsBefore, failed }));
+    // The no-project row holds only needs: with none before the failure, the failure is what created it.
+    if (row.noRepo && needsBefore === 0) before.push(undefined);
+    track("row:" + row.id, rowSig(row), node, pulse && before);
 
     // A start of "open" needs the attention snapshot: until it has answered (or failed), a needs you worktree cannot be known.
     // /attention answering first leaves a provisional row with no worktrees, so the choice also waits for /worktrees (or its absence).
@@ -1112,7 +1116,14 @@ export function createFleet(deps: FleetDeps): FleetPanel {
         if (!live()) return;
         att = d.sessions ?? []; attStale = false; attFailed = false;
         const nextWorking = new Set<string>();
-        for (const { s } of liveSessions(att, nowFn())) {
+        const seen = liveSessions(att, nowFn());
+        // A held redraw can outlast a failure: only a session still failing keeps its pulse.
+        const failing = new Set(seen.filter(({ s }) => isFailure(s)).map(({ s }) => sessionKey(s)));
+        for (const [repo, keys] of failurePulses) {
+          for (const key of keys) if (!failing.has(key)) keys.delete(key);
+          if (keys.size === 0) failurePulses.delete(repo);
+        }
+        for (const { s } of seen) {
           const key = sessionKey(s);
           if (!s.pending && s.state === "working") nextWorking.add(key);
           if (encoding !== "map" || !workingSessions.has(key) || !isFailure(s)) continue;
