@@ -22,6 +22,7 @@ import (
 	"agentfirehose/internal/client"
 	"agentfirehose/internal/config"
 	"agentfirehose/internal/event"
+	"agentfirehose/internal/privacy"
 )
 
 // maxDaemonEmitBytes mirrors the daemon's POST /emit body limit. The daemon
@@ -68,9 +69,9 @@ func EmitNamed(cfg config.Config, source, eventName string, r io.Reader) error {
 }
 
 // withRuntimeCapture takes the daemon's spool directory and privacy mode where
-// it reports them. A relative directory would resolve against the wrong process.
+// it reports usable ones. A relative directory would resolve against the wrong process.
 func withRuntimeCapture(cfg, live config.Config) config.Config {
-	if live.PrivacyMode != "" {
+	if _, err := privacy.ParseMode(live.PrivacyMode); err == nil {
 		cfg.PrivacyMode = live.PrivacyMode
 	}
 	if filepath.IsAbs(live.SpoolDir) {

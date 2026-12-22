@@ -270,6 +270,9 @@ func TestEmitOversizePayloadFallsBackToConfigFile(t *testing.T) {
 			http.Error(w, "broken", http.StatusInternalServerError)
 		},
 		"empty": func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte("{}")) },
+		"unknown_mode": func(w http.ResponseWriter, _ *http.Request) {
+			_, _ = w.Write([]byte(`{"privacy_mode":"not-a-mode"}`))
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			server := httptest.NewServer(answer)
