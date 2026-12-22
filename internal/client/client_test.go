@@ -19,9 +19,25 @@ import (
 	"agentfirehose/internal/config"
 	"agentfirehose/internal/daemon"
 	"agentfirehose/internal/event"
+	"agentfirehose/internal/livesubscription"
 	"agentfirehose/internal/privacy"
 	"agentfirehose/internal/testsupport/capturehistory"
+	"agentfirehose/internal/transition"
 )
+
+// pastStatus drops connection status frames, which carry no captured evidence.
+func pastStatus(feed <-chan event.Event) <-chan event.Event {
+	out := make(chan event.Event, 16)
+	go func() {
+		defer close(out)
+		for ev := range feed {
+			if _, status := livesubscription.ConnectionFrom(ev); !status {
+				out <- ev
+			}
+		}
+	}()
+	return out
+}
 
 func testDaemon(t *testing.T) (*httptest.Server, config.Config) {
 	t.Helper()
@@ -184,6 +200,21 @@ func TestStreamClosesOnCancel(t *testing.T) {
 	}
 }
 
+// A hung daemon keeps the socket open; without a header deadline the viewer
+// would wait on it forever and never count the attempt as failed.
+func TestStreamFailsWhenTheDaemonNeverAnswers(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		<-r.Context().Done()
+	}))
+	t.Cleanup(server.Close)
+
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	if _, err := client.New(server.URL).Stream(ctx); err == nil || ctx.Err() != nil {
+		t.Fatalf("stream err = %v, context err = %v", err, ctx.Err())
+	}
+}
+
 func TestFeedReconcilesHistoryBeforeReplacingClosedStream(t *testing.T) {
 	var histories, streams atomic.Int32
 	e1 := event.Event{ID: "history-1", Time: time.Date(2026, 8, 17, 10, 0, 0, 0, time.UTC), Source: "generic", Category: event.CategoryMeta}
@@ -239,7 +270,7 @@ func TestFeedReconcilesHistoryBeforeReplacingClosedStream(t *testing.T) {
 		time.Sleep(10 * time.Millisecond)
 	}
 	select {
-	case duplicate := <-feed:
+	case duplicate := <-pastStatus(feed):
 		t.Fatalf("reconciliation duplicated a buffered id: %+v", duplicate)
 	case <-time.After(100 * time.Millisecond):
 	}
@@ -276,7 +307,10 @@ func TestFeedRefreshesSessionAttentionAfterStreamInterruption(t *testing.T) {
 		t.Fatal(err)
 	}
 	select {
-	case ev := <-feed:
+	case ev := <-pastStatus(feed):
+		if frames, ok := transition.Batch(ev); ok && len(frames) == 1 {
+			ev = frames[0]
+		}
 		if ev.Source != "firehose" || ev.Name != "state.transition" ||
 			ev.SessionID != "attention" || ev.Payload["state"] != "working" {
 			t.Fatalf("attention reconciliation = %+v", ev)

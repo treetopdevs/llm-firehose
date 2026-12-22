@@ -3,12 +3,15 @@ package livesubscription
 import (
 	"context"
 	"errors"
+	"fmt"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"agentfirehose/internal/event"
+	"agentfirehose/internal/transition"
 )
 
 func TestOpenReturnsCatchupHistoryAndSessionSnapshot(t *testing.T) {
@@ -85,32 +88,340 @@ func TestReconnectWaitsForSessionSnapshot(t *testing.T) {
 	src.drop()
 
 	waitUntil(t, func() bool { return src.failures.Load() >= 1 })
-	select {
-	case ev := <-sub.Events:
-		t.Fatalf("emitted before session snapshot succeeded: %+v", ev)
-	case <-time.After(40 * time.Millisecond):
+	quiet := time.After(40 * time.Millisecond)
+	for waiting := true; waiting; {
+		select {
+		case ev := <-sub.Events:
+			if _, status := ConnectionFrom(ev); !status {
+				t.Fatalf("emitted before session snapshot succeeded: %+v", ev)
+			}
+		case <-quiet:
+			waiting = false
+		}
 	}
 
 	got := recv(t, sub.Events)
 	if got.ID != recovered.ID {
 		t.Fatalf("recovered event = %+v", got)
 	}
-	transition := recv(t, sub.Events)
-	if transition.Source != "firehose" || transition.Name != "state.transition" || transition.SessionID != "attention" {
-		t.Fatalf("transition = %+v", transition)
+	snapshot := recv(t, sub.Events)
+	frames, ok := transition.Batch(snapshot)
+	if !ok || len(frames) != 1 {
+		t.Fatalf("snapshot = %+v", snapshot)
 	}
-	if transition.Agent != "claude" || transition.Repo != "org/repo" || transition.CWD != "/home/me/dev/repo" {
-		t.Fatalf("transition identity = %+v", transition)
+	state := frames[0]
+	if state.Source != "firehose" || state.Name != "state.transition" || state.SessionID != "attention" {
+		t.Fatalf("transition = %+v", state)
 	}
-	if transition.Time != since || transition.Payload["state"] != "working" || transition.Payload["reason"] != "tool running" {
-		t.Fatalf("transition state = %+v", transition)
+	if state.Agent != "claude" || state.Repo != "org/repo" || state.CWD != "/home/me/dev/repo" {
+		t.Fatalf("transition identity = %+v", state)
 	}
-	if transition.Payload["has_error"] != true || transition.Payload["last_time"] != last || transition.Payload["source"] != "claude-code" || transition.Payload["reconciled"] != true {
-		t.Fatalf("transition payload = %+v", transition.Payload)
+	if state.Time != since || state.Payload["state"] != "working" || state.Payload["reason"] != "tool running" {
+		t.Fatalf("transition state = %+v", state)
+	}
+	if state.Payload["has_error"] != true || state.Payload["last_time"] != last || state.Payload["source"] != "claude-code" || state.Payload["reconciled"] != true {
+		t.Fatalf("transition payload = %+v", state.Payload)
 	}
 }
 
+// A lost stream is announced at once, retries back off to a cap, and "live"
+// follows everything recovered, so a viewer never sits on a stale status.
+func TestLostStreamReportsReconnectingAndBacksOff(t *testing.T) {
+	recovered := event.Event{ID: "recovered"}
+	src := &script{sessions: []Session{{ID: "s1", State: "idle"}}}
+	var delays []time.Duration // written by pump, read after its frames arrive
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	var clock time.Time // every stream outlives the backoff cap
+	sub, err := open(ctx, src, 500, 10000, func(_ context.Context, d time.Duration) bool {
+		delays = append(delays, d)
+		return true
+	}, func() time.Time {
+		clock = clock.Add(time.Minute)
+		return clock
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	status := func(want Connection) {
+		t.Helper()
+		got, ok := ConnectionFrom(recvAny(t, sub.Events))
+		if !ok || got != want {
+			t.Fatalf("status = %+v (%v), want %+v", got, ok, want)
+		}
+	}
+	for outage := range 2 {
+		src.mu.Lock()
+		src.sessionFails = 7
+		if outage == 1 {
+			src.sessionFails = 1
+		}
+		failures := src.sessionFails
+		src.recent = func(int) []event.Event { return []event.Event{recovered} }
+		src.mu.Unlock()
+		src.drop()
+
+		for n := range failures + 1 {
+			status(Connection{Reconnecting: true, Failures: n})
+		}
+		if outage == 0 {
+			if got := recvAny(t, sub.Events); got.ID != recovered.ID {
+				t.Fatalf("recovered = %+v", got)
+			}
+		}
+		if _, ok := transition.Batch(recvAny(t, sub.Events)); !ok {
+			t.Fatal("missing session snapshot")
+		}
+		status(Connection{})
+	}
+
+	ms := time.Millisecond
+	want := []time.Duration{250 * ms, 500 * ms, 1000 * ms, 2000 * ms, 4000 * ms, 5000 * ms, 5000 * ms, 250 * ms}
+	if !slices.Equal(delays, want) {
+		t.Fatalf("delays = %v, want %v", delays, want)
+	}
+}
+
+// A daemon that accepts a stream and drops it at once passes every read, so
+// success alone must not reset the backoff.
+func TestStreamThatDropsAtOnceIsBackedOff(t *testing.T) {
+	src := &script{}
+	var delays []time.Duration
+	var elapsed atomic.Int64
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	sub, err := open(ctx, src, 500, 10000, func(_ context.Context, d time.Duration) bool {
+		delays = append(delays, d)
+		return true
+	}, func() time.Time { return time.Unix(0, elapsed.Load()) })
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	outage := func(failures int) {
+		t.Helper()
+		src.drop()
+		for _, want := range []Connection{{Reconnecting: true, Failures: failures}, {}} {
+			if got, ok := ConnectionFrom(recvAny(t, sub.Events)); !ok || got != want {
+				t.Fatalf("status = %+v (%v), want %+v", got, ok, want)
+			}
+		}
+	}
+	outage(0) // the stream opened with the history is retried at once
+	outage(1)
+	outage(2)
+
+	src.emit(event.Event{ID: "heard"})
+	recv(t, sub.Events)
+	outage(0) // a stream that delivered was working
+
+	src.emit(event.Event{ID: "heard"}) // suppressed, so it shows nothing works
+	outage(1)
+
+	elapsed.Add(int64(time.Minute))
+	outage(0) // so was one that stayed open
+
+	want := []time.Duration{250 * time.Millisecond, 500 * time.Millisecond, 250 * time.Millisecond}
+	if !slices.Equal(delays, want) {
+		t.Fatalf("delays = %v, want %v", delays, want)
+	}
+}
+
+func numbered(n int) []event.Event {
+	events := make([]event.Event, n)
+	for i := range events {
+		events[i] = event.Event{ID: fmt.Sprintf("e%04d", i), Time: time.Unix(int64(1000+i), 0).UTC()}
+	}
+	return events
+}
+
+// Reconnect reads a window far wider than the initial history. What was already
+// in the spool at Open is not news, wherever a late record lands in the window.
+func TestReconnectDeliversOnlyWhatArrivedAfterOpen(t *testing.T) {
+	spool := numbered(3000)
+	src := &script{recent: func(int) []event.Event { return spool }}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	sub, err := Open(ctx, src, 500, 10000)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(sub.History) != 500 || sub.History[0].ID != "e2500" || sub.History[499].ID != "e2999" {
+		t.Fatalf("history = %d events", len(sub.History))
+	}
+
+	late := event.Event{ID: "late", Time: time.Unix(5, 0).UTC()}
+	tail := event.Event{ID: "tail", Time: time.Unix(9000, 0).UTC()}
+	src.mu.Lock()
+	grown := append(append(append([]event.Event{}, spool[:1000]...), late), spool[1000:]...)
+	spool = append(grown, tail)
+	src.mu.Unlock()
+	src.drop()
+
+	for _, want := range []string{"late", "tail"} {
+		if got := recv(t, sub.Events); got.ID != want {
+			t.Fatalf("recovered %s, want %s", got.ID, want)
+		}
+	}
+	src.emit(event.Event{ID: "sentinel"})
+	if got := recv(t, sub.Events); got.ID != "sentinel" {
+		t.Fatalf("after recovery %s, want the sentinel", got.ID)
+	}
+}
+
+// Bubble Tea redraws once per frame, so a reload must not cost one frame per
+// session the daemon knows about.
+func TestReconnectSendsSessionSnapshotAsOneFrame(t *testing.T) {
+	src := &script{}
+	for i := range 1000 {
+		src.sessions = append(src.sessions, Session{ID: fmt.Sprintf("s%04d", i), State: "idle"})
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	sub, err := Open(ctx, src, 500, 10000)
+	if err != nil {
+		t.Fatal(err)
+	}
+	src.drop()
+
+	snapshot := recv(t, sub.Events)
+	src.emit(event.Event{ID: "sentinel"})
+	frames := 1
+	for recv(t, sub.Events).ID != "sentinel" {
+		frames++
+	}
+	if frames != 1 {
+		t.Fatalf("session snapshot took %d frames, want 1", frames)
+	}
+	if !transition.IsReconciled(snapshot) {
+		t.Fatalf("snapshot frame = %+v", snapshot)
+	}
+	sessions, ok := transition.Batch(snapshot)
+	if !ok || len(sessions) != len(src.sessions) {
+		t.Fatalf("snapshot holds %d sessions, want %d", len(sessions), len(src.sessions))
+	}
+	for i, want := range src.sessions {
+		if sessions[i].SessionID != want.ID {
+			t.Fatalf("snapshot session %d = %q, want %q", i, sessions[i].SessionID, want.ID)
+		}
+	}
+}
+
+// The wide read is a refinement of Open, not a new way for it to fail.
+func TestOpenSurvivesAFailingWideRead(t *testing.T) {
+	src := &script{wideFails: 500, recent: func(int) []event.Event { return numbered(20) }}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	sub, err := Open(ctx, src, 500, 10000)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(sub.History) != 20 {
+		t.Fatalf("history = %d events", len(sub.History))
+	}
+}
+
+// Without the wide read the older IDs are unknown, so capture time has to tell
+// old history from what arrived since.
+func TestReconnectAfterFailedWideReadDoesNotReplayOldHistory(t *testing.T) {
+	before := time.Now().Add(-time.Hour)
+	spool := numbered(3000)
+	for i := range spool {
+		spool[i].CaptureTime = &before
+	}
+	src := &script{wideFails: 500, recent: func(int) []event.Event { return spool }}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	sub, err := Open(ctx, src, 500, 10000)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	after := time.Now().Add(time.Hour)
+	src.mu.Lock()
+	src.wideFails = 0
+	spool = append(spool, event.Event{ID: "gap", CaptureTime: &after})
+	src.mu.Unlock()
+	src.drop()
+
+	if got := recv(t, sub.Events); got.ID != "gap" {
+		t.Fatalf("recovered %s, want gap", got.ID)
+	}
+}
+
+// Late arrivals can outnumber the dedupe cache without moving the reload window.
+func TestHistoryStaysSuppressedAfterTheDedupeCacheTurnsOver(t *testing.T) {
+	spool := numbered(3000)
+	src := &script{recent: func(int) []event.Event { return spool }}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	sub, err := Open(ctx, src, 500, 10000)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := range seenCapacity + 1 {
+		src.emit(event.Event{ID: fmt.Sprintf("live%d", i)})
+		recv(t, sub.Events)
+	}
+	src.mu.Lock()
+	spool = append(spool, event.Event{ID: "gap"})
+	src.mu.Unlock()
+	src.drop()
+	if got := recv(t, sub.Events); got.ID != "gap" {
+		t.Fatalf("recovered %s, want gap", got.ID)
+	}
+}
+
+// Attention transitions are never in a reload, so they must not push durable
+// IDs out of the dedupe cache while those are still inside the reload window.
+func TestTransitionsDoNotCrowdOutDurableIDs(t *testing.T) {
+	var spool []event.Event
+	src := &script{recent: func(int) []event.Event { return spool }}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	sub, err := Open(ctx, src, 500, 10000)
+	if err != nil {
+		t.Fatal(err)
+	}
+	deliver := func(ev event.Event) {
+		src.emit(ev)
+		recv(t, sub.Events)
+	}
+	durable := event.Event{ID: "durable"}
+	deliver(durable)
+	for i := range seenCapacity + 1 {
+		deliver(event.Event{ID: fmt.Sprintf("t%d", i), Source: transition.Source, Name: transition.Name})
+	}
+	src.mu.Lock()
+	spool = []event.Event{durable, {ID: "gap"}}
+	src.mu.Unlock()
+	src.drop()
+	if got := recv(t, sub.Events); got.ID != "gap" {
+		t.Fatalf("recovered %s, want gap", got.ID)
+	}
+}
+
+// recv returns the next frame that is not a connection status.
 func recv(t *testing.T, events <-chan event.Event) event.Event {
+	t.Helper()
+	for {
+		ev := recvAny(t, events)
+		if _, status := ConnectionFrom(ev); !status {
+			return ev
+		}
+	}
+}
+
+func recvAny(t *testing.T, events <-chan event.Event) event.Event {
 	t.Helper()
 	select {
 	case ev, ok := <-events:
@@ -139,6 +450,7 @@ type script struct {
 	mu           sync.Mutex
 	recent       func(call int) []event.Event
 	calls        int
+	wideFails    int // reads above this limit fail when set
 	sessions     []Session
 	sessionFails int
 	failures     atomic.Int32
@@ -153,6 +465,9 @@ func (s *script) Recent(ctx context.Context, limit int) ([]event.Event, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.calls++
+	if s.wideFails > 0 && limit > s.wideFails {
+		return nil, errors.New("read too wide")
+	}
 	if s.recent == nil {
 		return nil, nil
 	}

@@ -16,7 +16,9 @@ import (
 	"agentfirehose/internal/config"
 	"agentfirehose/internal/daemon"
 	"agentfirehose/internal/event"
+	"agentfirehose/internal/livesubscription"
 	"agentfirehose/internal/privacy"
+	"agentfirehose/internal/transition"
 )
 
 type feedSource struct{ event event.Event }
@@ -127,6 +129,9 @@ func TestEngineFeedReloadsDurableHistoryAfterSubscriptionOverflow(t *testing.T) 
 	for len(seen) < total {
 		select {
 		case ev := <-feed.Events:
+			if _, status := livesubscription.ConnectionFrom(ev); status {
+				continue
+			}
 			if seen[ev.ID] {
 				t.Fatalf("duplicate after reconciliation: %s", ev.ID)
 			}
@@ -182,6 +187,9 @@ func TestEngineFeedReconcilesProjectedAttentionAfterOverflow(t *testing.T) {
 	for {
 		select {
 		case ev := <-feed.Events:
+			if frames, ok := transition.Batch(ev); ok && len(frames) == 1 {
+				ev = frames[0]
+			}
 			if ev.Source == "firehose" && ev.Name == "state.transition" &&
 				ev.SessionID == "attention-session" && ev.Payload["state"] == "working" {
 				// Codex review finding F3: a reconciliation snapshot must

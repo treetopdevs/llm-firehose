@@ -97,6 +97,30 @@ func Reconciled(s Snapshot) event.Event {
 	}
 }
 
+// ReconciledBatch is the whole session snapshot as one reconciliation frame, so
+// a viewer applies and redraws it once however many sessions there are. Like
+// Reconciled it never crosses the wire.
+func ReconciledBatch(snapshots []Snapshot) event.Event {
+	frames := make([]event.Event, len(snapshots))
+	for i, s := range snapshots {
+		frames[i] = Reconciled(s)
+	}
+	return event.Event{
+		Source: Source, Category: event.CategoryMeta, Name: Name,
+		Payload: map[string]any{"reconciled": true, "sessions": frames},
+	}
+}
+
+// Batch returns the per-session frames of a ReconciledBatch. No decoded event
+// can pass for one: JSON never yields a []event.Event payload value.
+func Batch(ev event.Event) ([]event.Event, bool) {
+	if !Is(ev) {
+		return nil, false
+	}
+	frames, ok := ev.Payload["sessions"].([]event.Event)
+	return frames, ok
+}
+
 // Is reports whether ev is an attention-state frame.
 func Is(ev event.Event) bool {
 	return ev.Source == Source && ev.Name == Name

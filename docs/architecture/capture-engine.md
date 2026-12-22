@@ -171,6 +171,12 @@ The adapter reconnects and reloads durable history before resubscribing. An opti
 synthetic Capture Warning may explain the gap, but disconnection is the authoritative
 recovery signal.
 
+The Go Live Subscription shows less history at first than a reload reads. It reads the
+whole reload window when it opens and remembers those IDs, so a later reload
+delivers only what arrived since, including late events carrying old timestamps
+that still fall inside the reload window. If that first wide read fails, a later
+reload takes events captured before the open as history.
+
 ### Capture Policy
 
 The Capture Engine owns the active in-memory Capture Policy. It enriches workspace

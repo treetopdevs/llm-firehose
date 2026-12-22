@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"encoding/json"
 	"fmt"
 	"strings"
 	"testing"
@@ -9,6 +10,7 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 
 	"agentfirehose/internal/event"
+	"agentfirehose/internal/livesubscription"
 	"agentfirehose/internal/transition"
 )
 
@@ -622,5 +624,109 @@ func TestNeedsYouReasonStripsControlSequences(t *testing.T) {
 	}
 	if !strings.Contains(header, "okALERT") {
 		t.Fatalf("expected sanitized reason in header:\n%s", header)
+	}
+}
+
+// The newest routine sessions survive the cap, and sessions that need you do not
+// make way for them.
+func TestPreloadSessionsKeepsNewestRoutineSessions(t *testing.T) {
+	sessions := []SessionAttention{
+		{ID: "old-question", State: stateNeedsInput, Since: t0.Add(-time.Hour)},
+	}
+	for i := range 3 * attentionCap {
+		sessions = append(sessions, SessionAttention{
+			ID: fmt.Sprintf("s%03d", i), State: "idle", Since: t0.Add(time.Duration(i) * time.Second),
+		})
+	}
+	m := newTestModel().PreloadSessions(sessions)
+	assertNewestRoutine(t, m)
+}
+
+func TestSnapshotFrameRestoresAttentionWithoutTimelineRows(t *testing.T) {
+	m := newTestModel()
+	m = push(m, stateTransition(1, "finished", "working", ""))
+	m = key(m, "space")
+	snapshots := []transition.Snapshot{
+		{SessionID: "finished", State: stateDone},
+		{SessionID: "old-question", State: stateNeedsInput, Since: t0.Add(-time.Hour)},
+	}
+	for i := range 3 * attentionCap {
+		snapshots = append(snapshots, transition.Snapshot{
+			SessionID: fmt.Sprintf("s%03d", i), State: "idle", Since: t0.Add(time.Duration(i) * time.Second),
+		})
+	}
+	events, unread := len(m.events), m.unread
+	m = push(m, transition.ReconciledBatch(snapshots))
+	assertNewestRoutine(t, m)
+	if len(m.events) != events || m.unread != unread {
+		t.Fatalf("snapshot reached the timeline: %d events, %d unread", len(m.events), m.unread)
+	}
+}
+
+func assertNewestRoutine(t *testing.T, m Model) {
+	t.Helper()
+	if len(m.attention) != attentionCap {
+		t.Fatalf("tracked %d sessions, want %d", len(m.attention), attentionCap)
+	}
+	if _, ok := m.attention["old-question"]; !ok {
+		t.Fatal("a session that needs you was evicted")
+	}
+	// One slot is taken by the question; the rest are the newest routine ones.
+	for i := 3*attentionCap - (attentionCap - 1); i < 3*attentionCap; i++ {
+		if _, ok := m.attention[fmt.Sprintf("s%03d", i)]; !ok {
+			t.Fatalf("newest routine session s%03d was evicted", i)
+		}
+	}
+}
+
+func TestHeaderFollowsTheConnection(t *testing.T) {
+	m := push(newTestModel(), mkEv(1, event.CategoryShell, "before the drop"))
+	lost := livesubscription.ConnectionFrame(livesubscription.Connection{Reconnecting: true})
+	mm, cmd := m.Update(EventMsg{Event: lost})
+	m = mm.(Model)
+	header := m.viewHeader()
+	if strings.Contains(header, "LIVE") || !strings.Contains(header, "RECONNECTING") {
+		t.Fatalf("header while lost: %s", header)
+	}
+	if strings.Contains(header, "run firehose again") {
+		t.Fatalf("advice before the first retry failed: %s", header)
+	}
+	if len(m.events) != 1 || m.total != 1 {
+		t.Fatalf("status reached the timeline: %d events, total %d", len(m.events), m.total)
+	}
+	m.ch = make(chan event.Event)
+	if _, cmd = m.Update(EventMsg{Event: lost}); cmd == nil {
+		t.Fatal("a status frame must keep the viewer reading the feed")
+	}
+
+	m = key(m, "space")
+	m = push(m, livesubscription.ConnectionFrame(livesubscription.Connection{Reconnecting: true, Failures: 3}))
+	header = m.viewHeader()
+	for _, want := range []string{"PAUSED · 0 new", "RECONNECTING", "q, then run firehose again"} {
+		if !strings.Contains(header, want) {
+			t.Fatalf("header while paused and still down lacks %q: %s", want, header)
+		}
+	}
+
+	m = push(m, livesubscription.ConnectionFrame(livesubscription.Connection{}))
+	m = key(m, "space")
+	header = m.viewHeader()
+	if !strings.Contains(header, "LIVE") || strings.Contains(header, "RECONNECTING") {
+		t.Fatalf("header after recovery: %s", header)
+	}
+}
+
+// The frame is recognised by a Go type, which no event off the wire can carry.
+func TestDecodedEventCannotChangeTheConnectionStatus(t *testing.T) {
+	data, err := json.Marshal(livesubscription.ConnectionFrame(livesubscription.Connection{Reconnecting: true}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var decoded event.Event
+	if err := json.Unmarshal(data, &decoded); err != nil {
+		t.Fatal(err)
+	}
+	if header := push(newTestModel(), decoded).viewHeader(); strings.Contains(header, "RECONNECTING") {
+		t.Fatalf("a decoded event changed the status: %s", header)
 	}
 }
