@@ -65,6 +65,12 @@ jobs:
         with:
           go-version-file: go.mod
 
+      - name: Spool append tests (Windows)
+        # Append reads each record back at the file position its write left, which
+        # Windows defines separately; the go job covers Linux only.
+        if: runner.os == 'Windows'
+        run: go test -count=1 -run '^(TestAppend|TestTailer|TestConcurrentWriters)' ./internal/capture/internal/spool
+
       - uses: dtolnay/rust-toolchain@stable
 
       - uses: pnpm/action-setup@v4
