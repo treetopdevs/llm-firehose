@@ -236,7 +236,7 @@ func TestMinimalSummaryCarriesNoPromptOrCommandText(t *testing.T) {
 		{"prompt", fixture(t, "user_prompt_submit"), `prompt: "Use the shell tool to run pwd, then report the path."`, "user prompt"},
 		{"started", fixture(t, "pre_tool_use"), "started: pwd", "started shell tool"},
 		{"completed", fixture(t, "post_tool_use"), "completed: pwd", "completed shell tool"},
-		{"failed Bash", fixture(t, "post_tool_use_bash"), "failed: grep -n error: app.log", "failed shell tool"},
+		{"completed Bash", fixture(t, "post_tool_use_bash"), "completed: grep -n error: app.log", "completed shell tool"},
 		{"failed exec_command", withResponse(t, "post_tool_use", "Process exited with code 1\nFinal output:\n"), "failed: pwd", "failed shell tool"},
 		// No command means nothing was copied, so the line is kept. The payload is
 		// the captured one with tool_input removed.

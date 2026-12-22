@@ -163,7 +163,7 @@ Code lifecycle verb suffix (`ran shell tool: git commit`)." and keep the rest of
 > Decision number and date (assigned at approval). A deliberate exception, approved by the maintainer, to the rule that a privacy-semantics
 > change needs a `schema_version` bump, including where D101 says so: no field changes and retention only narrows.
 > Earlier events are not rewritten. Codex Error Signature keys built from command or error message text change in
-> `minimal` at the upgrade and are not joined with older keys.
+> `minimal` at the upgrade; a key that changes is not joined with the older one.
 
 Add to the Source adapter contract: "An adapter that copies content into `summary` must supply the minimal-mode line."
 

@@ -36,6 +36,6 @@ The `failed` unit test cases are invented text on header lines that follow Codex
 `exec_command` and `shell_command` records. They are not hook captures.
 
 No failed command has been captured. The minimal-summary test for a failed
-`exec_command` replaces only `tool_response` in `post_tool_use.json`; the failed
-`Bash` case is `post_tool_use_bash.json` as it stands, which the `error:`
-heuristic marks failed.
+`exec_command` replaces only `tool_response` in `post_tool_use.json`. The
+Error Signature and Capture tests for a failed shell command use the same
+replacement.

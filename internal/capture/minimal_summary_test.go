@@ -26,6 +26,7 @@ var codexContent = []string{
 	"confirm the working directory",
 	"fixture complete",
 	"started: pwd",
+	"failed: pwd",
 }
 
 func assertNoCodexContent(t *testing.T, where string, data []byte) {
@@ -76,6 +77,22 @@ func TestMinimalAdmissionKeepsNoCodexContentAnywhere(t *testing.T) {
 		}
 		observations = append(observations, ev)
 	}
+	// No failed command has been captured: the captured exec_command payload
+	// with only tool_response replaced, so the Error Signatures are not empty.
+	raw, err := os.ReadFile(filepath.Join("..", "adapters", "codexhook", "testdata", "post_tool_use.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var payload map[string]any
+	if err := json.Unmarshal(raw, &payload); err != nil {
+		t.Fatal(err)
+	}
+	payload["tool_response"] = "Process exited with code 1\nFinal output:\n"
+	failed, err := codexhook.Parse(marshal(t, payload))
+	if err != nil {
+		t.Fatal(err)
+	}
+	observations = append(observations, failed)
 	rollout, err := os.ReadFile(filepath.Join("..", "adapters", "codex", "testdata", "rollout_current_sanitized.jsonl"))
 	if err != nil {
 		t.Fatal(err)
@@ -134,6 +151,17 @@ func TestMinimalAdmissionKeepsNoCodexContentAnywhere(t *testing.T) {
 	}
 
 	assertNoCodexContent(t, "spool", spoolBytes(t, dir))
+	// Absence alone would pass on blanked lines, so the stored ones are named.
+	for where, data := range map[string][]byte{"spool": spoolBytes(t, dir), "one-shot spool": spoolBytes(t, oneShot)} {
+		for _, line := range []string{"user prompt", "assistant message", "turn complete", "started shell tool", "completed shell tool", "failed shell tool"} {
+			if !bytes.Contains(data, []byte(`"summary":"`+line+`"`)) {
+				t.Errorf("%s has no %q summary", where, line)
+			}
+		}
+	}
+	if len(engine.ErrorSignatures("")) == 0 {
+		t.Error("no error signature, so its content scan proves nothing")
+	}
 	var export bytes.Buffer
 	if _, err := engine.Export(&export); err != nil {
 		t.Fatal(err)
