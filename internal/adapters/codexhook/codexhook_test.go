@@ -204,3 +204,33 @@ func TestBashOutputCannotSpoofTheHeader(t *testing.T) {
 		t.Fatalf("Bash = %+v, %v", ev, err)
 	}
 }
+
+// Minimal mode stores the adapter's content-free line; balanced and full keep
+// the excerpt byte for byte. No failed-command payload has been captured, so
+// that case replaces only tool_response in the captured exec_command payload.
+func TestMinimalSummaryCarriesNoPromptOrCommandText(t *testing.T) {
+	tests := []struct {
+		name          string
+		raw           []byte
+		full, minimal string
+	}{
+		{"prompt", fixture(t, "user_prompt_submit"), `prompt: "Use the shell tool to run pwd, then report the path."`, "user prompt"},
+		{"started", fixture(t, "pre_tool_use"), "started: pwd", "started shell tool"},
+		{"completed", fixture(t, "post_tool_use"), "completed: pwd", "completed shell tool"},
+		{"failed Bash", fixture(t, "post_tool_use_bash"), "failed: grep -n error: app.log", "failed shell tool"},
+		{"failed exec_command", withResponse(t, "post_tool_use", "Process exited with code 1\nFinal output:\n"), "failed: pwd", "failed shell tool"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			ev, err := Parse(tt.raw)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for mode, want := range map[privacy.Mode]string{privacy.ModeMinimal: tt.minimal, privacy.ModeBalanced: tt.full, privacy.ModeFull: tt.full} {
+				if got := privacy.Redact(ev, mode).Summary; got != want {
+					t.Errorf("%s summary = %q, want %q", mode, got, want)
+				}
+			}
+		})
+	}
+}

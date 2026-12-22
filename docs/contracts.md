@@ -61,7 +61,7 @@ the configured mode allows. The mode is applied at the engine boundary before
 emitted, ingested, rollout, or process observations are appended. Daemon and
 daemonless hosts use the same Admission path.
 
-| Mode | `raw` | `payload` values | Metadata (source, category, name, source/capture times, ids, summary) | Path identity (`cwd`, `repo_id`, `worktree_id`) |
+| Mode | `raw` | `payload` values | Metadata (source, category, name, source/capture times, ids, summary (see below)) | Path identity (`cwd`, `repo_id`, `worktree_id`) |
 |---|---|---|---|---|
 | `minimal` | dropped | replaced with `{"sha256": "...", "len": N}` digests | kept | replaced with sha256 hex digests |
 | `balanced` (default) | dropped | strings at every nesting level truncated to 240 runes (with `…`) | kept | replaced with sha256 hex digests |
@@ -89,13 +89,27 @@ reader anything to handle differently. `cwd`, `repo_id` and `worktree_id` stay d
 `full` mode, so the alias does not reveal where a link points. Only a local
 observation at Admission sets it: a caller-supplied value is discarded. Events
 captured earlier have no alias and are not rewritten.
-`summary` is not redacted in any mode, so `minimal` also persists the Claude
+`minimal` persists the Claude
 Code lifecycle verb suffix (`ran shell tool: git commit`). Decision D101
 (2026-10-31, `docs/plans/2026-10-18-backlog-coordination.html`): keep this as
 is. The suffix is a fixed category label from a six-phrase allowlist, never a
 value, so it discloses nothing `minimal` is designed to digest. Blanking it
 would be a privacy-semantics change needing a `schema_version` bump and a dual
 reader.
+
+In `minimal`, a source adapter that builds `summary` from prompt, reply, command,
+search query or error message text supplies a content-free line, and Capture
+stores that line instead. `balanced` and `full` keep the excerpt. Summaries are
+otherwise not redacted: file basenames, source labels, capture warning text and
+summaries supplied by an `ingest` or `POST /events` caller are stored as
+received.
+
+Decision D140 (2026-12-22, `docs/plans/2026-12-22-minimal-summaries.md`). A
+deliberate exception, approved by the maintainer, to the rule that a
+privacy-semantics change needs a `schema_version` bump, including where D101
+says so: no field changes and retention only narrows. Earlier events are not
+rewritten. Codex Error Signature keys captured in `minimal` change at the upgrade
+and are not joined with older keys.
 
 These modes govern **captured history**: the event spool, the live event stream
 and exports. They do not redact the local workspace-graph views or the
@@ -149,6 +163,8 @@ An adapter maps a source's native payloads to canonical envelopes. Rules:
   `tool`, `file`, `permission`, `shell`, `error`, `meta`.
 - Put structured details in `payload`; never pre-truncate — privacy redaction
   is the engine's job.
+- An adapter that copies content into `summary` must supply the minimal-mode
+  line.
 - Content-bearing source fields may be deliberately excluded from the safe
   payload. In particular, an adapter may retain correlation/outcome metadata
   while omitting prompt/message bodies and sensitive tool inputs/outputs.

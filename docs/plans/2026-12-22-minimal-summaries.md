@@ -1,6 +1,15 @@
 # Plan: keep Codex content out of `summary` in minimal mode
 
-Status: proposal. No code or contract change has been made.
+Status: approved and implemented 2026-12-22 as D140. The owner took every recommendation under
+"Decisions for the owner": option (c), a recorded exception with no `schema_version` bump, no digest for
+error signatures, search queries and error messages included, basenames, labels and warning text kept,
+existing history left as is, and caller envelopes left as sent. The sections below describe the code as it
+was before the change.
+
+Fixture gaps: no capture holds a failed hook command, `web_search_end` or `stream_error`. The failed
+`exec_command` test replaces only `tool_response` in the captured `post_tool_use.json`, `stream_error` and
+`turn_aborted` replace only `type` on the inline `error` line, and the `web_search_end` test is a synthetic
+probe of the two fields the parser reads.
 
 ## Problem and goal
 

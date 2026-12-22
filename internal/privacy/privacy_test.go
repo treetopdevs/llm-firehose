@@ -219,3 +219,29 @@ func TestModeOrDefault(t *testing.T) {
 		}
 	}
 }
+
+func TestMinimalUsesTheAdapterSuppliedSummary(t *testing.T) {
+	ev := sample()
+	ev.Summary, ev.MinimalSummary = `prompt: "secret"`, "user prompt"
+	tests := []struct {
+		mode Mode
+		want string
+	}{
+		{ModeMinimal, "user prompt"},
+		{ModeBalanced, `prompt: "secret"`},
+		{ModeFull, `prompt: "secret"`},
+	}
+	for _, tt := range tests {
+		got := Redact(ev, tt.mode)
+		if got.Summary != tt.want || got.MinimalSummary != "" {
+			t.Errorf("%s: summary=%q minimal_summary=%q, want %q and cleared", tt.mode, got.Summary, got.MinimalSummary, tt.want)
+		}
+	}
+	if ev.Summary != `prompt: "secret"` || ev.MinimalSummary != "user prompt" {
+		t.Errorf("input mutated: %q / %q", ev.Summary, ev.MinimalSummary)
+	}
+	ev.MinimalSummary = ""
+	if got := Redact(ev, ModeMinimal).Summary; got != ev.Summary {
+		t.Errorf("without an alternative minimal summary = %q, want %q", got, ev.Summary)
+	}
+}

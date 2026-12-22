@@ -82,6 +82,11 @@ type Event struct {
 	RootAlias       string         `json:"root_alias,omitempty"`      // workspace root as spelled through cwd, only when a symlink makes it differ from the canonical root
 	Payload         map[string]any `json:"payload,omitempty"`
 	Raw             string         `json:"raw,omitempty"` // original source payload, privacy mode permitting
+
+	// MinimalSummary is the content-free line an adapter supplies when Summary
+	// copies source content. Capture Policy stores it as Summary in minimal
+	// mode. It is never serialized, so it is set only in the admitting process.
+	MinimalSummary string `json:"-"`
 }
 
 // Validate reports whether the event has the minimum required shape.
