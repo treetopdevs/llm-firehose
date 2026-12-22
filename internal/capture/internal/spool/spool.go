@@ -135,9 +135,9 @@ const appendAttempts = 3
 
 const readBackBytes = 32 << 10
 
-// appendOwnLine appends line to the open day file and returns only once it
-// reads back whole on a line of its own. A write cut short in any process (disk full, crash,
-// kill) leaves a fragment with no newline, which swallows whatever is appended
+// appendOwnLine appends line to the open day file until it reads back whole on a
+// line of its own. A write cut short in any process (disk full, crash, kill)
+// leaves a fragment with no newline, which swallows whatever is appended
 // next; that copy is unreadable, so line is appended again. Checking after the
 // write covers a fragment that arrives at any moment before it, without a lock,
 // and the file is only ever appended to.
@@ -146,8 +146,18 @@ func (w *Writer) appendOwnLine(line []byte) error {
 		if _, err := w.write(w.curFile, line); err != nil {
 			return err
 		}
-		if ok, err := w.onOwnLine(line); ok || err != nil {
-			return err
+		ok, err := w.onOwnLine(line)
+		if err != nil {
+			// The bytes were written; only the check failed. Reporting failure
+			// would make the caller store a record that is already visible, so
+			// accept it unverified and start the next append on a new handle.
+			_ = w.curFile.Close()
+			w.curFile = nil
+			w.curInfo = nil
+			return nil
+		}
+		if ok {
+			return nil
 		}
 	}
 	return fmt.Errorf("spool: record not on its own line after %d appends", appendAttempts)

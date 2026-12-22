@@ -321,6 +321,22 @@ func TestAppendSplitByAnotherProcessThatRetries(t *testing.T) {
 	}
 }
 
+// A complete write whose read-back fails is in the file, so reporting it as
+// failed would make the caller store it again.
+func TestAppendAcknowledgesAWriteItCannotReadBack(t *testing.T) {
+	dir := t.TempDir()
+	w := openWriter(t, dir)
+	w.write = func(f *os.File, line []byte) (int, error) {
+		n, err := f.Write(line)
+		_ = f.Close() // the seek and read that follow fail
+		return n, err
+	}
+	mustAppend(t, w, 1)
+	w.write = (*os.File).Write
+	mustAppend(t, w, 2)
+	checkReaders(t, dir, []string{"ev-1", "ev-2"}, 0)
+}
+
 // A record that can never be placed on its own line is not acknowledged, and
 // the writer does not retry forever.
 func TestAppendGivesUpWhenRecordNeverLandsCleanly(t *testing.T) {
