@@ -58,8 +58,9 @@ drives worktree marks (`internal/capture/internal/projection/worktrees.go:167`),
 
 - Add `MinimalSummary string` with tag `json:"-"` to `event.Event`. It is never serialized, so no envelope, schema or
   spool field appears (`internal/event/schema_doc_test.go` skips `-`).
-- Codex adapters set it beside each content summary. `privacy.Redact` in minimal mode does `if MinimalSummary != "" {
-  Summary = MinimalSummary }`.
+- Codex adapters set it beside each content summary. In minimal, `privacy.Redact` stores it as `Summary`. A line is
+  supplied rather than the summary dropped, because the TUI has no fallback.
+- A daemon started before the upgrade parses `/emit` itself, so it keeps leaking until restarted.
 - Safe in transit: push sources send raw payloads to `POST /emit` and are parsed in the admitting process. The durable
   watcher saves cursor and parser state, not events (`internal/durablejsonl/watcher.go:78`), so a replay parses again.
 - Limit: an unmarked summary is kept. A new adapter must opt in, so each adapter that copies content needs a test.
@@ -79,14 +80,14 @@ drives worktree marks (`internal/capture/internal/projection/worktrees.go:167`),
 | `web search: exponential backoff jitter` | `web search` |
 | `model overloaded while editing sync.go` | `error` (the record type) |
 
-None of the new strings starts with `ran shell tool: `, so no worktree mark is invented
-(`internal/shellverbs/shellverbs.go:62`).
+No worktree mark is invented: summary marks are read only from `claude-code` events
+(`internal/capture/internal/projection/worktrees.go:148`).
 
 Effects by consumer, for new minimal events only:
 
 - **Session titles** are the largest loss. The payload prompt is a digest, so the title comes from the `prompt: `
   summary (`internal/capture/internal/projection/title.go:69`). New Codex sessions get no title and fall back to the
-  usual unnamed label (sessions list, attention, TUI, autopsy).
+  usual unnamed label (sessions list, attention, autopsy).
 - **Timeline** (TUI, desktop, Score, graph, replay) and **`last_summary`** show the generic lines. Repeated shell rows
   look alike; grouping does not use summaries (`store.go` and `state.ts` use session, turn, call, phase, tool).
 - **Search** by prompt or command words stops matching: TUI filter (`internal/store/store.go:93`), desktop filter,
@@ -150,7 +151,7 @@ Code lifecycle verb suffix (`ran shell tool: git commit`)." and keep the rest of
 > Summaries are otherwise not redacted: file basenames, source labels, capture warning text and summaries supplied by
 > an `ingest` or `POST /events` caller are stored as received.
 >
-> Decision D<n> (date). A deliberate exception, approved by the maintainer, to the rule that a privacy-semantics
+> Decision number and date (assigned at approval). A deliberate exception, approved by the maintainer, to the rule that a privacy-semantics
 > change needs a `schema_version` bump, including where D101 says so: no field changes and retention only narrows.
 > Earlier events are not rewritten. Codex Error Signature keys captured in `minimal` change at the upgrade and are not
 > joined with older keys.
@@ -164,7 +165,8 @@ Add to the Source adapter contract: "An adapter that copies content into `summar
 2. `codexhook`: with the real `user_prompt_submit`, `pre_tool_use` and `post_tool_use` fixtures, parse then redact in
    minimal; no prompt or command text remains. Balanced summary is byte-identical to today's.
 3. `codex`: the same for every row of the leak table. The sanitized rollout covers only `user_message`,
-   `agent_message`, `task_complete`.
+   `agent_message`, `task_complete`. `codex_test.go` has short `exec_command_end` and `error` lines (171, 471) with no
+   stated provenance, and none with a `web_search_end` or `stream_error` payload was seen.
 4. Failed hook command: needs a captured failure payload (decision 6).
 5. `capture`: admit in minimal, then check the spool bytes, the live subscription and export for a sentinel; check no
    `MinimalSummary` key is written.
@@ -186,8 +188,8 @@ of tests, and the contract text. No desktop change and no dependency.
 4. **Search queries and error messages.** Not in the stated goal. Recommend including them; both are free text.
 5. **File basenames, source labels and warning text.** Recommend keeping them, for parity across adapters, and saying
    so in the contract. Removing basenames would be a separate change to every adapter.
-6. **Fixtures.** Records for a failed hook command, `exec_command_end`, `web_search_end` and `error` must be real
-   captures. Recommend capturing them in a disposable `CODEX_HOME`. Where current Codex no longer emits one, check for
+6. **Fixtures.** Records for a failed hook command, `exec_command_end`, `web_search_end` and `error` should be
+   real captures (see test 3). Recommend capturing them in a disposable `CODEX_HOME`. Where current Codex no longer emits one, check for
    an existing captured record with provenance, else test only the hook path and record the gap.
 7. **Existing history.** Recommend leaving it, with a release note.
 8. **Caller envelopes.** Recommend leaving them as sent.
