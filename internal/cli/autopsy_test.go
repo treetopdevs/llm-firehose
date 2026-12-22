@@ -214,7 +214,7 @@ func TestAutopsyCommandAsksAgainWhenSessionIsNotIndexedYet(t *testing.T) {
 		wantErr              string
 	}{
 		"indexed by the second request": {1, 2, ""},
-		"never indexed":                 {99, 2, "no events for session"},
+		"never indexed":                 {99, 2, "try again in 10 seconds"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()

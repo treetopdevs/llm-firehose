@@ -24,7 +24,7 @@ const autopsyTimeout = 2 * time.Minute
 
 // autopsyRetryDelay is how long to wait before asking the daemon again about a
 // session it does not know: several times the interval at which it indexes what
-// one-shot writers append.
+// one-shot writers append to recent days. Older days can take 10 seconds.
 const autopsyRetryDelay = time.Second
 
 const autopsyUsage = "usage: firehose autopsy [--source S] [--json] SESSION_ID"
@@ -91,6 +91,9 @@ func daemonAutopsy(cfg config.Config, id, source string) (report capture.Autopsy
 		status.StatusCode >= http.StatusMultipleChoices && status.StatusCode < http.StatusBadRequest,
 		status.StatusCode == http.StatusNotFound && !unknownSession(status):
 		return report, false, nil
+	}
+	if unknownSession(status) {
+		return report, true, errors.New(status.Body + "; if it was written just now, try again in 10 seconds")
 	}
 	return report, true, errors.New(status.Body)
 }
