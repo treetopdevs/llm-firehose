@@ -137,10 +137,7 @@ func main() {
 			os.Exit(1)
 		}
 	case "t3":
-		if len(args) == 0 || args[0] != "thread" {
-			fatal(fmt.Errorf("usage: firehose t3 thread [--provider-dir DIR] [--json] SESSION"))
-		}
-		fatalIf(cli.T3Thread(args[1:], os.Getenv, home, os.Stdout))
+		fatalIf(cli.T3(args, os.Getenv, home, os.Stdout))
 	case "version":
 		fmt.Println("firehose " + version)
 	case "help", "-h", "--help":

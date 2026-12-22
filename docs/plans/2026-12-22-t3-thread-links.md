@@ -336,8 +336,8 @@ Deviations from the plan above:
   instead of porting the branch test's bodies: those do not contain
   `query.open`, so rule 3 would drop them before any discrimination ran.
 - Rotations of the global log (`events._global.log.N`) are excluded too.
-- The unknown-subcommand usage error lives in `cmd/firehose/main.go` and has no
-  unit test; it was run by hand.
+- `cmd/firehose/main.go` calls `cli.T3`, which checks the subcommand, so the
+  usage error has a unit test.
 - `docs/contracts.md` is unchanged: there is no new route or response field.
 
 Live check (counts only):
@@ -348,3 +348,26 @@ Live check (counts only):
 - One lookup over 507 MiB: 0.30 to 0.32 s user plus system CPU, warm cache.
 - Empty `HOME`: exit 0, "no T3 thread found", `HOME` still empty.
 - A printed `thread show ... --messages 0` command exited 0, run once.
+
+Review fixes (Codex review of 3af2a60; all nine findings held):
+
+- An empty or null `resume` or `sessionId` counts as present, so a record with
+  both keys is skipped and counted.
+- A `providerSessionId` needs a non-empty instance and a trailing UUID, as
+  rule 6 says.
+- The launcher path is single-quoted when it is not a plain shell word.
+- Text output reports write errors.
+- A log is read only if the opened file is the regular file `Lstat` sees, so an
+  entry swapped for a symlink after listing is not followed.
+- Tests added or tightened for latest-open order in both directions, a long
+  record that must be read, `--json` session filtering and command dispatch.
+
+Live check rerun after these fixes (counts only; the logs had grown):
+
+- 221 sessions, 221 pairs in 182 threads, none without a link,
+  `skipped_records` 0.
+- 214 of the 214 pairs whose session `statev2.sqlite` knows agree.
+- One lookup: 0.22 to 0.25 s user plus system CPU, warm cache.
+- Empty `HOME`: exit 0, `HOME` still empty.
+- With a stub launcher under a `T3CODE_HOME` containing a space, the printed
+  line ran through `sh -c`. A real printed command with `--messages 0` exited 0.

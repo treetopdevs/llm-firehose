@@ -88,7 +88,7 @@ func family(name string) string {
 // had to skip. Only newline-terminated lines are read: a partial last line
 // belongs to a writer that is still writing.
 func readFile(path, key string, latest map[pair]Link) (skipped int) {
-	f, err := os.Open(path)
+	f, err := openRegular(path)
 	if err != nil {
 		return 0 // rotated away, or not ours to read
 	}
@@ -121,6 +121,28 @@ func readFile(path, key string, latest map[pair]Link) (skipped int) {
 			latest[k] = l
 		}
 	}
+}
+
+// openRegular opens path only if it is itself a regular file. The directory
+// listing is already old by now, so the opened file must be the one that Lstat
+// sees: an entry swapped for a symlink is not followed out of the directory.
+func openRegular(path string) (*os.File, error) {
+	entry, err := os.Lstat(path)
+	if err != nil {
+		return nil, err
+	}
+	if !entry.Mode().IsRegular() {
+		return nil, errors.New("not a regular file")
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	if opened, err := f.Stat(); err != nil || !os.SameFile(entry, opened) {
+		f.Close()
+		return nil, errors.New("file changed while opening")
+	}
+	return f, nil
 }
 
 // parseLine decodes one record of the log family key. A record that is not a
@@ -172,16 +194,21 @@ func parseLine(line []byte, key string) (link Link, ok bool) {
 	if payload.Type != "query.open" {
 		return Link{}, true
 	}
-	var opts struct{ SessionID, Resume string }
-	if json.Unmarshal(payload.Options, &opts) != nil || (opts.SessionID == "") == (opts.Resume == "") {
+	// Raw, so that an empty or null key still counts as present.
+	var opts struct{ SessionID, Resume json.RawMessage }
+	if json.Unmarshal(payload.Options, &opts) != nil || (opts.SessionID == nil) == (opts.Resume == nil) {
 		return Link{}, false
 	}
-	session, evidence := opts.SessionID, "sessionId"
-	if session == "" {
-		session, evidence = opts.Resume, "resume"
+	raw, evidence := opts.SessionID, "sessionId"
+	if raw == nil {
+		raw, evidence = opts.Resume, "resume"
+	}
+	var session string
+	if json.Unmarshal(raw, &session) != nil || !uuidPattern.MatchString(session) {
+		return Link{}, false
 	}
 	thread, ok := threadFor(key, row.ProviderSessionID)
-	if !ok || !uuidPattern.MatchString(session) {
+	if !ok {
 		return Link{}, false
 	}
 	stamp, _, closed := bytes.Cut(prefix, []byte("]"))
@@ -214,7 +241,8 @@ func recordThread(providerSessionID json.RawMessage) (string, bool) {
 		return "", false
 	}
 	parts := strings.Split(s, ":")
-	if len(parts) != 6 || parts[0] != "provider-session" || parts[1] != "provider-instance" || parts[3] != "thread" {
+	if len(parts) != 6 || parts[0] != "provider-session" || parts[1] != "provider-instance" ||
+		parts[2] == "" || parts[3] != "thread" || !uuidPattern.MatchString(parts[5]) {
 		return "", false
 	}
 	id, err := url.PathUnescape(parts[4])

@@ -3,7 +3,9 @@ package cli
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -97,6 +99,7 @@ func TestT3ThreadIsQuietWhenT3Absent(t *testing.T) {
 func TestT3ThreadJSONKeys(t *testing.T) {
 	dir := t.TempDir()
 	t3Log(t, dir, t3ThreadA, t3Session, "")
+	t3Log(t, dir, "66666666-6666-4666-8666-666666666666", "77777777-7777-4777-8777-777777777777", "")
 	var got struct {
 		Links []map[string]any `json:"links"`
 	}
@@ -176,6 +179,50 @@ func TestT3ThreadProviderDirDefaults(t *testing.T) {
 	} {
 		if !strings.HasPrefix(got, "thread "+want+"\n") || strings.Count(got, "thread show ") != 1 {
 			t.Fatalf("want %s: %s", want, got)
+		}
+	}
+}
+
+func TestT3ThreadQuotesLauncherPath(t *testing.T) {
+	t3Home := filepath.Join(t.TempDir(), "it's T3 $HOME")
+	t3Log(t, filepath.Join(t3Home, "userdata", "logs", "provider"), t3ThreadA, t3Session, "")
+	launcher := filepath.Join(t3Home, "bin", "t3")
+	if err := os.MkdirAll(filepath.Dir(launcher), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(launcher, []byte("#!/bin/sh\necho \"$@\"\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	got := runT3(t, map[string]string{"T3CODE_HOME": t3Home}, t.TempDir(), t3Session)
+	lines := strings.Split(strings.TrimSpace(got), "\n")
+	command := strings.TrimSpace(lines[len(lines)-1])
+	out, err := exec.Command("sh", "-c", command).CombinedOutput()
+	if err != nil || string(out) != "thread show "+t3ThreadA+"\n" {
+		t.Fatalf("%q: %v %q", command, err, out)
+	}
+}
+
+type failingWriter struct{}
+
+func (failingWriter) Write([]byte) (int, error) { return 0, errors.New("disk full") }
+
+func TestT3ThreadReportsWriteErrors(t *testing.T) {
+	dir := t.TempDir()
+	t3Log(t, dir, t3ThreadA, t3Session, "")
+	for _, args := range [][]string{{t3Session}, {"99999999"}, {"--json", t3Session}} {
+		err := T3Thread(append([]string{"--provider-dir", dir}, args...), t3Env(nil), t.TempDir(), failingWriter{})
+		if err == nil || !strings.Contains(err.Error(), "disk full") {
+			t.Fatalf("%q: %v", args, err)
+		}
+	}
+}
+
+func TestT3RejectsUnknownSubcommand(t *testing.T) {
+	for _, args := range [][]string{nil, {"list"}, {t3Session}} {
+		var out bytes.Buffer
+		err := T3(args, t3Env(nil), t.TempDir(), &out)
+		if err == nil || !strings.Contains(err.Error(), "usage: firehose t3 thread") || out.Len() != 0 {
+			t.Fatalf("%q: err %v, out %q", args, err, out.String())
 		}
 	}
 }

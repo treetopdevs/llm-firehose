@@ -88,12 +88,16 @@ func TestReadRejectsUnsafeOrDisagreeingThreadID(t *testing.T) {
 	line := fixture(t, "claude-project")
 	encoded := "thread%3Aproject%3A11111111-1111-4111-8111-111111111111%3A44444444-4444-4444-8444-444444444444"
 	short := mutate(t, line, "provider-instance:claudeAgent:", "")
+	noInstance := mutate(t, line, "provider-instance:claudeAgent:", "provider-instance::")
+	badTail := mutate(t, line, ":33333333-3333-4333-8333-333333333333", ":tail")
 	for name, bad := range map[string]string{
 		"escape":      mutate(t, line, encoded, encoded+"%1b"),
 		"space":       mutate(t, line, encoded, encoded+"%20x"),
 		"too long":    mutate(t, line, encoded, strings.Repeat("a", 513)),
 		"empty":       mutate(t, line, encoded, ""),
 		"segments":    short,
+		"no instance": noInstance,
+		"bad tail":    badTail,
 		"placeholder": fixture(t, "claude-resume"),
 	} {
 		t.Run("slug "+name, func(t *testing.T) {
@@ -107,11 +111,13 @@ func TestReadRejectsUnsafeOrDisagreeingThreadID(t *testing.T) {
 		write(t, dir, "events."+uuidThread+".log", line)
 		want(t, Read(dir), 1)
 	})
-	t.Run("uuid file with wrong segment count", func(t *testing.T) {
-		dir := t.TempDir()
-		write(t, dir, "events."+uuidThread+".log", short)
-		want(t, Read(dir), 0, uuidThread)
-	})
+	for name, malformed := range map[string]string{"segment count": short, "instance": noInstance, "tail": badTail} {
+		t.Run("uuid file with wrong "+name, func(t *testing.T) {
+			dir := t.TempDir()
+			write(t, dir, "events."+uuidThread+".log", malformed)
+			want(t, Read(dir), 0, uuidThread)
+		})
+	}
 }
 
 func TestReadIgnoresOtherProvidersProtocolsAndStages(t *testing.T) {
@@ -137,6 +143,9 @@ func TestReadCountsAmbiguousSessionIdentifiers(t *testing.T) {
 	for name, bad := range map[string]string{
 		"both":      mutate(t, line, key, key+`,"resume":"`+session+`"`),
 		"neither":   mutate(t, line, key, ""),
+		"and empty": mutate(t, line, key, key+`,"resume":""`),
+		"and null":  mutate(t, line, key, key+`,"resume":null`),
+		"empty and": mutate(t, line, key, `"sessionId":"","resume":"`+session+`"`),
 		"path":      mutate(t, line, session, "/private/path"),
 		"broken":    line[:len(line)-5] + "\n",
 		"no prefix": line[start+2:],
@@ -174,8 +183,14 @@ func TestReadContinuesPastVeryLongLines(t *testing.T) {
 	line := fixture(t, "claude-sessionId")
 	dir := t.TempDir()
 	filler := strings.Repeat("x", 200<<10) + "\n" + "query.open" + strings.Repeat("x", 2<<20) + "\n"
-	write(t, dir, "events."+uuidThread+".log", filler+line)
-	want(t, Read(dir), 0, uuidThread)
+	// A long record is still read: only lines past maxLine are discarded.
+	long := mutate(t, mutate(t, line, `"options":{`, `"options":{"ignored":"`+strings.Repeat("x", 200<<10)+`",`), session, other)
+	write(t, dir, "events."+uuidThread+".log", filler+long+line)
+	got := Read(dir)
+	want(t, got, 0, uuidThread, uuidThread)
+	if got.Links[0].SessionID != session || got.Links[1].SessionID != other {
+		t.Fatalf("pairs %+v", got.Links)
+	}
 }
 
 func TestReadKeepsLatestEvidenceAndManyToMany(t *testing.T) {
@@ -196,10 +211,52 @@ func TestReadKeepsLatestEvidenceAndManyToMany(t *testing.T) {
 	}
 }
 
+func TestReadKeepsLatestOpenInEitherOrder(t *testing.T) {
+	start := fixture(t, "claude-sessionId") // older
+	resume := fixture(t, "claude-resume")   // newer
+	for name, log := range map[string]string{"older first": start + resume, "newer first": resume + start} {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			write(t, dir, "events."+uuidThread+".log", log)
+			got := Read(dir)
+			want(t, got, 0, uuidThread)
+			if got.Links[0].Evidence != "resume" {
+				t.Fatalf("latest open not kept: %+v", got.Links[0])
+			}
+		})
+	}
+}
+
+func TestReadOrdersByTimeBeforeIDs(t *testing.T) {
+	dir := t.TempDir()
+	write(t, dir, "events."+uuidThread+".log", fixture(t, "claude-sessionId")) // older, lower id
+	write(t, dir, "events."+other+".log", fixture(t, "claude-resume"))         // newer, higher id
+	want(t, Read(dir), 0, other, uuidThread)
+}
+
 func TestReadMissingDirectoryIsEmpty(t *testing.T) {
 	got := Read(filepath.Join(t.TempDir(), "absent"))
 	if got.Links == nil || len(got.Links) != 0 || got.SkippedRecords != 0 {
 		t.Fatalf("%#v", got)
+	}
+}
+
+// An entry can turn into a symlink after the directory was listed.
+func TestReadFileRefusesSymlinks(t *testing.T) {
+	dir := t.TempDir()
+	write(t, dir, "target", fixture(t, "claude-sessionId"))
+	link := filepath.Join(dir, "link")
+	if err := os.Symlink(filepath.Join(dir, "target"), link); err != nil {
+		t.Fatal(err)
+	}
+	latest := map[pair]Link{}
+	readFile(link, uuidThread, latest)
+	if len(latest) != 0 {
+		t.Fatalf("read through a symlink: %+v", latest)
+	}
+	readFile(filepath.Join(dir, "target"), uuidThread, latest)
+	if len(latest) != 1 {
+		t.Fatalf("regular file not read: %+v", latest)
 	}
 }
 
