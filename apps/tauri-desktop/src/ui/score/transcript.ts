@@ -115,5 +115,5 @@ export function createTranscript(currentId: () => string | undefined, seek: (eve
     };
   }
 
-  return { toggle, root, reset, bind, follow };
+  return { toggle, root, close, reset, bind, follow };
 }

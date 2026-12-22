@@ -839,7 +839,7 @@ export function createScore(
   }
 
   function deactivate() {
-    transcript.reset();
+    transcript.close();
     departed = true;
     playing = false; playBtn.setAttribute("aria-pressed", "false"); playBtn.textContent = "▶";
     sound.disable(); cancelDetail();

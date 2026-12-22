@@ -132,6 +132,27 @@ describe("session score view", () => {
     expect(pane.textContent).not.toContain("hello");
   });
 
+  test("returning to a cached score can reopen its transcript", async () => {
+    sessionEvents.mockResolvedValue(bigSession(3, 3000));
+    sessionTranscript.mockResolvedValue([{ id: "e0", role: "user", text: "cached question" }]);
+    const panel = createScore(() => {});
+    await panel.open("big", "codex");
+    const toggle = button(panel.root, "Transcript");
+    const pane = panel.root.querySelector<HTMLElement>(".score-transcript")!;
+    toggle.click();
+    await vi.waitFor(() => expect(pane.textContent).toContain("cached question"));
+    panel.deactivate();
+    expect(pane.hidden).toBe(true);
+    expect(pane.textContent).not.toContain("cached question");
+    expect(sessionTranscript.mock.calls[0][2].aborted).toBe(true);
+    panel.activate();
+    expect(sessionEvents).toHaveBeenCalledTimes(1);
+    expect(toggle.disabled).toBe(false);
+    toggle.click();
+    await vi.waitFor(() => expect(pane.textContent).toContain("cached question"));
+    expect(sessionTranscript).toHaveBeenCalledTimes(2);
+  });
+
   test("message timestamps seek by ID even when the clocks tie", async () => {
     const events = bigSession(3, 3000);
     events[1].time = events[0].time;
