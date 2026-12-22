@@ -6,6 +6,7 @@
 // pane. Gaps are real time at every speed.
 
 import { createReplaySound } from "./sound";
+import { createTranscript } from "./transcript";
 import { replaySoundSetting } from "./sound-setting";
 import type { SoundState } from "./sound";
 import { capturedEvent, errorSignatures, sessionEvents } from "../../api";
@@ -198,7 +199,12 @@ export function createScore(
   const zoomIn = el("button", { "aria-label": "zoom in", title: "zoom in around the playhead" }, "+");
   const zoomOut = el("button", { "aria-label": "zoom out", title: "zoom out around the playhead" }, "−");
   const fitBtn = el("button", { "aria-label": "fit", title: "show the whole session" }, "fit");
-  bar.append(playBtn, prevBtn, nextBtn, speedSel, el("span", { class: "score-gap" }), zoomIn, zoomOut, fitBtn, clock);
+  const transcript = createTranscript(() => currentId, target => {
+    setPlaying(false);
+    select(target);
+  });
+  bar.append(playBtn, prevBtn, nextBtn, speedSel, transcript.toggle, el("span", { class: "score-gap" }), zoomIn, zoomOut, fitBtn, clock);
+  root.append(transcript.root);
 
   function setPlaying(on: boolean) {
     const wasPlaying = playing;
@@ -411,6 +417,7 @@ export function createScore(
     const was = currentId ? byId.get(currentId) : undefined;
     if (was) nodeFor(was)?.classList.remove("current");
     currentId = target.event.id;
+    transcript.follow();
     nodeFor(target.event)?.classList.add("current");
     const ev = target.event;
     let signature: ErrorSignature | undefined;
@@ -733,6 +740,7 @@ export function createScore(
   }
 
   async function load(id: string, source?: string) {
+    transcript.reset();
     sound.disable();
     const v = ++version;
     const priorKey = loadedKey, priorAt = at;
@@ -792,6 +800,7 @@ export function createScore(
       score = buildScore(evs, memberKeys);
       ready = true;
       loadedKey = source === undefined ? { id } : { id, source };
+      transcript.bind(id, source, score.events);
       const scoped = scopedView();
       view = scoped ? clampView(scoped, bounds()) : bounds();
       syncNote(store.get().window);
@@ -830,6 +839,7 @@ export function createScore(
   }
 
   function deactivate() {
+    transcript.reset();
     departed = true;
     playing = false; playBtn.setAttribute("aria-pressed", "false"); playBtn.textContent = "▶";
     sound.disable(); cancelDetail();
@@ -847,6 +857,7 @@ export function createScore(
   }
   /** Hosted Session tab with no session in scope: drop the drawn session and invalidate any pending load. */
   function showEmpty() {
+    transcript.reset();
     departed = false;
     version++; inflight = null; loadedKey = null;
     sound.disable(); cancelDetail(); setPlaying(false);

@@ -11,6 +11,7 @@ import { NAV_CHEVRON } from "./glyphs";
 export type SidebarTarget =
   | { kind: "needs" }
   | { kind: "fleet" }
+  | { kind: "transcripts" }
   | { kind: "project"; id: string }
   | { kind: "files" }
   | { kind: "doctor" }
@@ -25,7 +26,7 @@ export interface ProjectRow {
 }
 
 /** The id the shell hands to setCurrent. Panels that are not in the list map onto a row. */
-export type SidebarCurrent = "needs" | "fleet" | "files" | "doctor" | "settings" | { project: string } | undefined;
+export type SidebarCurrent = "needs" | "fleet" | "transcripts" | "files" | "doctor" | "settings" | { project: string } | undefined;
 
 export interface SidebarDeps {
   onSelect(target: SidebarTarget): void;
@@ -60,6 +61,7 @@ export function createSidebar(deps: SidebarDeps): Sidebar {
   const needsBtn = button("needs", "Needs you", { kind: "needs" }, needsCount);
   const fleetCount = el("span", { class: "nav-count" });
   const fleetBtn = button("fleet", "All projects", { kind: "fleet" }, fleetCount);
+  const transcriptsBtn = button("transcripts", "Transcripts", { kind: "transcripts" });
   const projects = el("div", { class: "nav-projects", role: "group", "aria-labelledby": "nav-projects-heading" });
   const projectsHeading = el("div", { class: "nav-heading", id: "nav-projects-heading" }, "Projects");
   const projectsEmpty = el("p", { class: "nav-empty dim" }, "No projects yet");
@@ -79,7 +81,7 @@ export function createSidebar(deps: SidebarDeps): Sidebar {
     "nav",
     { class: "sidebar", id: "sidebar", "aria-label": "Sidebar" },
     el("div", { class: "brand" }, "Agent Firehose"),
-    el("div", { class: "nav-group" }, needsBtn, fleetBtn),
+    el("div", { class: "nav-group" }, needsBtn, fleetBtn, transcriptsBtn),
     projectsHeading,
     projects,
     projectsEmpty,
@@ -101,6 +103,7 @@ export function createSidebar(deps: SidebarDeps): Sidebar {
   const fixed: Array<[string, HTMLButtonElement]> = [
     ["needs", needsBtn],
     ["fleet", fleetBtn],
+    ["transcripts", transcriptsBtn],
     ["files", filesBtn],
     ["doctor", doctorBtn],
     ["settings", settingsBtn],
