@@ -117,6 +117,7 @@ type Model struct {
 	// the band's state column, and lane labels all read from it.
 	attention map[string]attention
 	help      bool
+	scroll    int  // rows scrolled in the help or call view
 	lanes     bool // the strip over the rows is lanes rather than the band
 	laneIdx   int  // index into laneWindows
 	alt       altitude
@@ -308,7 +309,11 @@ func (m Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		case "ctrl+c":
 			return m, tea.Quit
 		case "esc", "q":
-			m.detail = nil
+			m.detail, m.scroll = nil, 0
+		case "up", "k":
+			m.scrollPage(-1)
+		case "down", "j":
+			m.scrollPage(1)
 		}
 		return m, nil
 	}
@@ -317,7 +322,11 @@ func (m Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		case "ctrl+c":
 			return m, tea.Quit
 		case "esc", "q", "enter", "?":
-			m.help = false
+			m.help, m.scroll = false, 0
+		case "up", "k":
+			m.scrollPage(-1)
+		case "down", "j":
+			m.scrollPage(1)
 		}
 		return m, nil
 	}

@@ -253,7 +253,7 @@ func TestWorktreeFooterHints(t *testing.T) {
 }
 
 func TestHelpDocumentsWorktreeKey(t *testing.T) {
-	m := wtModel(nil)
+	m := resize(wtModel(nil), 120, 60) // tall enough for the whole page
 	m, _ = keyCmd(m, "?")
 	v := wtView(m)
 	mustContain(t, v, "w      worktree list", "workspace › worktree › session › call", "then ascends one rung",
