@@ -192,8 +192,9 @@ func autopsyScan(ctx context.Context, scan dayScanner, dir string, days []string
 	return fold.report()
 }
 
-// autopsyFold keeps compact per-turn and per-call state and drops payload and
-// raw with each event, so memory follows the report, not the history.
+// autopsyFold drops payload and raw with each event. What it keeps still grows
+// with the session: every event id (exact dedupe), one record per call, the
+// listed prompts and each Error Signature. Non-call steps are capped.
 type autopsyFold struct {
 	id, source  string
 	sources     map[string]bool
@@ -216,7 +217,6 @@ type autopsyFold struct {
 	bracket string // open Codex rollout turn
 
 	judgedIn, judgedOut int
-	promptSeen          map[string]bool
 	sessionStart        bool
 	sessionEnd, turnEnd bool
 	lastSignal          AutopsyEnd
@@ -226,11 +226,13 @@ type autopsyFold struct {
 
 type autopsyTurnState struct {
 	AutopsyTurn
-	span                   autopsySpan
-	asked                  []autopsyText
-	reply                  *AutopsyText
-	steps                  []autopsyStep
-	aborted, failed, ended bool
+	span  autopsySpan
+	asked []autopsyText
+	reply *AutopsyText
+	steps []autopsyStep
+	// Of the non-call steps only the first of each kind can be listed.
+	keptFailed, keptOther, skipped int
+	aborted, failed, ended         bool
 }
 
 type autopsyText struct {
@@ -292,13 +294,12 @@ type autopsyErrorState struct {
 func newAutopsyFold(id, source string) *autopsyFold {
 	return &autopsyFold{
 		id: id, source: source,
-		sources:    map[string]bool{},
-		seen:       map[string]bool{},
-		byTurn:     map[string]*autopsyTurnState{},
-		outside:    &autopsyTurnState{},
-		byCall:     map[string]*autopsyCall{},
-		errs:       map[string]*autopsyErrorState{},
-		promptSeen: map[string]bool{},
+		sources: map[string]bool{},
+		seen:    map[string]bool{},
+		byTurn:  map[string]*autopsyTurnState{},
+		outside: &autopsyTurnState{},
+		byCall:  map[string]*autopsyCall{},
+		errs:    map[string]*autopsyErrorState{},
 	}
 }
 
@@ -419,10 +420,12 @@ func (f *autopsyFold) turnOf(ev event.Event) (turn *autopsyTurnState, bracketed 
 	if id == "" {
 		return nil, false
 	}
-	turn = f.byTurn[id]
+	// The two identifier fields are separate namespaces.
+	key := field + ":" + id
+	turn = f.byTurn[key]
 	if turn == nil {
 		turn = &autopsyTurnState{AutopsyTurn: AutopsyTurn{Index: len(f.turns) + 1, ID: id, IDField: field}}
-		f.byTurn[id] = turn
+		f.byTurn[key] = turn
 		f.turns = append(f.turns, turn)
 	}
 	return turn, bracketed
@@ -528,7 +531,13 @@ func (f *autopsyFold) addPaths(call *autopsyCall, ev event.Event) {
 	for _, path := range projection.EventActivityPaths(ev) {
 		call.paths = autopsyAppend(call.paths, path)
 	}
-	for _, key := range []string{"file_path", "path", "file", "changes", "input", "tool_input"} {
+	keys := []string{"file_path", "path", "file", "changes", "input", "tool_input"}
+	// An apply_patch result can be the only record naming the files. tool_name
+	// is a digest too in minimal mode, so the event name decides.
+	if ev.Category == event.CategoryFile && strings.HasSuffix(ev.Name, "_output:apply_patch") {
+		keys = append(keys, "output")
+	}
+	for _, key := range keys {
 		if _, digested := autopsyDigest(ev.Payload[key]); digested {
 			call.digestedPath = true
 		}
@@ -621,7 +630,7 @@ func autopsyTextOf(ev event.Event, v any) autopsyText {
 	case n == autopsyBalancedRunes && strings.HasSuffix(s, "…"):
 		out.Status = "truncated"
 	case n > autopsyMaxTextRunes:
-		out.Status, s = "truncated", string([]rune(s)[:autopsyMaxTextRunes])+"…"
+		out.Status, s = "truncated", string([]rune(s)[:autopsyMaxTextRunes-1])+"…"
 	}
 	out.Text = strings.Clone(s)
 	return out
@@ -641,7 +650,8 @@ func autopsyRawField(ev event.Event, field string) any {
 	return value
 }
 
-// addPrompt records a prompt and reports whether it is one not seen before.
+// addPrompt lists a prompt unless it is a copy of a listed one, and reports
+// whether it is a new one. Only a new prompt cancels an end marker.
 func (f *autopsyFold) addPrompt(turn *autopsyTurnState, ev event.Event) bool {
 	var value any
 	if ev.Source == "claude-code" && ev.Name == "UserPromptSubmit" {
@@ -651,35 +661,28 @@ func (f *autopsyFold) addPrompt(turn *autopsyTurnState, ev event.Event) bool {
 	}
 	text := autopsyTextOf(ev, value)
 
-	// One prompt can arrive from two feeds, or be updated, after an end marker.
-	var keys []string
-	if turn != f.outside {
-		keys = append(keys, "turn:"+turn.ID)
-	}
-	if ev.MessageID != "" {
-		keys = append(keys, "message:"+ev.MessageID)
-	}
-	if text.identity != "" {
-		keys = append(keys, "text:"+text.identity)
-	}
-	isNew := len(keys) == 0 || !f.promptSeen[keys[0]]
-	for _, key := range keys {
-		f.promptSeen[key] = true
-	}
-
+	isNew := true
 	for _, have := range turn.asked {
 		otherFeed := have.name != text.name
+		sameMessage := text.messageID != "" && have.messageID == text.messageID
 		switch {
 		case text.identity != "":
+			// One prompt can arrive from two feeds.
 			if otherFeed && have.identity == text.identity {
-				return isNew
+				return false
 			}
-		case text.messageID != "" && have.messageID == text.messageID:
-			return isNew
+		// An updated message that kept nothing adds nothing.
+		case sameMessage:
+			return false
 		// A turn holds one prompt, so a second feed that also kept nothing is
 		// the same one. Unassigned prompts are never merged this way.
 		case turn != f.outside && otherFeed && have.Status == text.Status:
-			return isNew
+			return false
+		}
+		// Listed, but not new: a changed message, or in a turn a second feed
+		// where one side kept nothing to compare.
+		if sameMessage || turn != f.outside && otherFeed && (text.identity == "" || have.identity == "") {
+			isNew = false
 		}
 	}
 	turn.asked = append(turn.asked, text)
@@ -742,10 +745,20 @@ func (f *autopsyFold) addStep(turn *autopsyTurnState, ev event.Event) {
 	if turn == nil {
 		return
 	}
+	failed := ev.Category == event.CategoryError
+	kept := &turn.keptOther
+	if failed {
+		kept = &turn.keptFailed
+	}
+	if *kept == autopsyMaxSteps {
+		turn.skipped++
+		return
+	}
+	*kept++
 	turn.steps = append(turn.steps, autopsyStep{
 		AutopsyStep: AutopsyStep{EventID: ev.ID, Time: ev.Time, Category: string(ev.Category), Summary: ev.Summary},
 		seq:         f.seq,
-		failed:      ev.Category == event.CategoryError,
+		failed:      failed,
 	})
 }
 
@@ -865,7 +878,7 @@ func (f *autopsyFold) report() (Autopsy, error) {
 		out.Turns = append(out.Turns, turn.finish(callsOf[turn]))
 	}
 	outside := f.outside.finish(callsOf[f.outside])
-	if outside.Events > 0 && (out.Grouping == "none" || len(outside.Asked) > 0 || outside.Reply != nil ||
+	if outside.Events > 0 && (out.Grouping == "none" || f.judgedOut > 0 || len(outside.Asked) > 0 || outside.Reply != nil ||
 		len(outside.Tools) > 0 || len(outside.Steps) > 0) {
 		out.Outside = &outside
 	}
@@ -972,10 +985,15 @@ func (t *autopsyTurnState) finish(calls []*autopsyCall) AutopsyTurn {
 	default:
 		out.State = "no_end_captured"
 	}
-	readable := slices.ContainsFunc(t.asked, func(a autopsyText) bool { return a.Text != "" })
 	out.Asked = []AutopsyText{}
 	for _, a := range t.asked {
-		if !readable || a.Text != "" {
+		// A textless entry is dropped only for a readable copy of it: the same
+		// message, or in a turn the other feed.
+		copied := a.Text == "" && slices.ContainsFunc(t.asked, func(b autopsyText) bool {
+			return b.Text != "" && (a.messageID != "" && a.messageID == b.messageID ||
+				t.Index > 0 && a.name != b.name)
+		})
+		if !copied {
 			out.Asked = append(out.Asked, a.AutopsyText)
 		}
 	}
@@ -1008,8 +1026,9 @@ func (t *autopsyTurnState) finish(calls []*autopsyCall) AutopsyTurn {
 		steps = append(steps, autopsyStep{AutopsyStep: step, seq: call.seq, failed: call.failed})
 	}
 	slices.SortStableFunc(steps, func(a, b autopsyStep) int { return a.seq - b.seq })
+	out.Omitted = t.skipped
 	if len(steps) > autopsyMaxSteps {
-		out.Omitted = len(steps) - autopsyMaxSteps
+		out.Omitted += len(steps) - autopsyMaxSteps
 		// Failures are kept first, then the earliest.
 		kept := slices.Clone(steps)
 		slices.SortStableFunc(kept, func(a, b autopsyStep) int {

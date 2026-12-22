@@ -22,9 +22,11 @@ day files -> scan (spool order, exact-ID dedupe) -> autopsy fold -> Autopsy
 ```
 
 The derivation is a fold: `add(event)`, `gap()`, `report()`. It keeps compact per-turn and
-per-call state and drops `payload` and `raw` after each event, so peak memory follows the
-report, not the session's history. `BuildAutopsy(sessionID, source, events)` is a slice
-wrapper over the same fold.
+per-call state and drops `payload` and `raw` after each event. What it keeps still grows with
+the session (event IDs for exact dedupe, one record per call, listed prompts, Error
+Signatures; non-call steps are capped), measured at about 243 bytes per event (202,000
+events made from the session fixture, 46 MB). `BuildAutopsy(sessionID, source, events)` is a
+slice wrapper over the same fold.
 
 ## Files
 
@@ -216,7 +218,7 @@ those days itself (not `history()`, which discards read gaps). Additive, so no
   route with a context deadline of 2 minutes, not the client's 3 s request timeout. A 400
   is reported. The route's own 404 (`no events for session`) is reported too, so a mistyped ID
   does not start a full scan (a one-shot write is reconciled within seconds; run again).
-  A transport error, any other 404 (older daemon) or 5xx falls back to the scan.
+  A transport error, a redirect, any other 404 (older daemon) or 5xx falls back to the scan.
 - **Scan.** Without a day index, `AutopsyOnce` reads every day file with the raw-byte ID
   prefilter. On a large spool this is slow (measured: a plain `grep` of one 404 MB day took
   31 s wall, 3 s CPU, at load 466), so it prints one line to stderr first.
@@ -397,7 +399,7 @@ A second pass checked the first draft against the code and changed it:
   records, because the fold reads in one pass. An end without a `turn_id` closes it.
 - **Origin test.** The origin guard is global, so a rejection-only test passed before the
   route existed. It also asserts that an allowed origin gets 200.
-- **Cut text** (over 2000 runes) has status `truncated`.
+- **Cut text** (over 2000 runes) is 1,999 runes and the ellipsis, with status `truncated`.
 - **Call steps** show one record of the call: a failure if any, else a result with its
   own summary (not `*_output:*` or `tool_result`), else the first. Steps keep the call's
   first position.
@@ -406,6 +408,18 @@ A second pass checked the first draft against the code and changed it:
 - **`prompt_not_captured`** counts turns with no prompt record as well as textless
   prompts, so it can be 0 when a session has no prompt record at all.
 - **CLI** reports any other non-200 daemon answer (for example 403) without scanning.
+- **Turn key** is the ID field and its value, so a `turn_id` and a `prompt_id` with one
+  value are two turns.
+- **New prompts.** A listed prompt cancels an end marker, except a second feed in a turn
+  where one side kept no text, or a changed text under a seen `message_id`.
+- **Textless prompts** are dropped only beside a readable copy: the same `message_id`, or in
+  a turn another event name. Unassigned digested prompts stay listed (mixed-mode history).
+- **`unassigned`** is also listed whenever a judged event is in it.
+- **Minimal-mode patch results:** a digested `output` on an `*_output:apply_patch` file
+  record counts in `paths_digested`, including a failed patch, which may have named no file.
+- **Error keys** can carry the first 16 characters of a digested `error_class`, as
+  `/errors` does. No report text renders a digest.
+- **Redirects** are not followed by the autopsy request; the CLI scans instead.
 - **Size:** about 2,300 lines against about 1,200; `autopsy.go` is about 1,030 against 360.
 - **Value rewrites in tests** (no new shapes): one `message` replaced by 300 runes, and
   JSON-escaped control characters in the Claude `prompt` and `session_title`.

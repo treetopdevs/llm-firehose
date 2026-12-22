@@ -470,8 +470,15 @@ func TestAutopsyFilesFromRealShapes(t *testing.T) {
 	if len(minimal.Files) != 0 || minimal.Files == nil {
 		t.Errorf("minimal files = %+v", minimal.Files)
 	}
-	if n, ok := autopsyUnknownCount(minimal, "paths_digested"); !ok || n == 0 {
-		t.Errorf("paths_digested = %d %v", n, ok)
+	// Every file call, output-only patch results included.
+	calls := map[string]bool{}
+	for _, ev := range patches {
+		if ev.Category == event.CategoryFile {
+			calls[ev.CallID] = true
+		}
+	}
+	if n, _ := autopsyUnknownCount(minimal, "paths_digested"); n != len(calls) {
+		t.Errorf("paths_digested = %d, want %d", n, len(calls))
 	}
 }
 
@@ -597,5 +604,143 @@ func TestAutopsyRealSessionFixture(t *testing.T) {
 	}
 	if calls, _, _ := autopsyCalls(first); calls != 47 {
 		t.Errorf("calls = %d, want 47", calls)
+	}
+}
+
+// autopsyFind returns the first event with a name.
+func autopsyFind(t *testing.T, events []event.Event, name string) event.Event {
+	t.Helper()
+	for _, ev := range events {
+		if ev.Name == name {
+			return ev
+		}
+	}
+	t.Fatalf("no %s record", name)
+	return event.Event{}
+}
+
+func autopsyBuild(t *testing.T, id string, events ...event.Event) capture.Autopsy {
+	t.Helper()
+	report, err := capture.BuildAutopsy(id, "", events)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return report
+}
+
+// A prompt that is listed is a new one, so it cancels the end marker before it.
+func TestAutopsyListedPromptCancelsEarlierEndMarker(t *testing.T) {
+	// A rollout user_message outside any bracket names no turn.
+	prompt := autopsyFind(t, autopsyRollout(t), "user_message")
+	again := prompt
+	again.ID = "second-prompt"
+	stop := autopsyHook(t, "stop", autopsyHookSession, autopsyCodexSession)
+
+	t.Run("unassigned, same text twice", func(t *testing.T) {
+		report := autopsyBuild(t, autopsyCodexSession, prompt, stop, again)
+		if report.Outside == nil || len(report.Outside.Asked) != 2 || report.End.State != "no_end_captured" {
+			t.Errorf("unassigned %+v end %+v", report.Outside, report.End)
+		}
+	})
+	t.Run("one turn, different text", func(t *testing.T) {
+		first := autopsyHook(t, "user_prompt_submit")
+		next := autopsyHook(t, "user_prompt_submit")
+		next.ID, next.Payload["message"] = "second-prompt", "another value of the same field"
+		report := autopsyBuild(t, autopsyHookSession, first, autopsyHook(t, "stop"), next)
+		if len(report.Turns) != 1 || len(report.Turns[0].Asked) != 2 || report.End.State != "no_end_captured" {
+			t.Errorf("turns %+v end %+v", report.Turns, report.End)
+		}
+	})
+}
+
+// A second feed of a prompt already listed may arrive after the turn ended.
+func TestAutopsyLateSecondFeedKeepsEndMarker(t *testing.T) {
+	otel := claudeotel.ParseLogs(autopsyRaw(t, "claudeotel", "logs"), autopsyClaude(t, "stop").Time)
+	otelPrompt := autopsyFind(t, otel, "user_prompt")
+	for _, mode := range []privacy.Mode{privacy.ModeFull, privacy.ModeBalanced} {
+		report := autopsyOf(t, mode, autopsyClaudeSession, []event.Event{
+			autopsyClaude(t, "user_prompt_submit"), autopsyClaude(t, "stop"), otelPrompt,
+		})
+		if len(report.Turns) != 1 || len(report.Turns[0].Asked) != 1 || report.End.State != "turn_end_captured" {
+			t.Errorf("%s: turns %+v end %+v", mode, report.Turns, report.End)
+		}
+	}
+	message := autopsyOpenCode(t, "message_updated_user")
+	update := autopsyOpenCode(t, "message_updated_user")
+	report := autopsyOf(t, privacy.ModeBalanced, autopsyOpenSession,
+		[]event.Event{message, autopsyOpenCode(t, "session_idle"), update})
+	if len(report.Outside.Asked) != 1 || report.End.State != "turn_end_captured" {
+		t.Errorf("update: asked %+v end %+v", report.Outside.Asked, report.End)
+	}
+}
+
+// A history can mix modes: an unassigned digest is not a copy of another
+// readable prompt.
+func TestAutopsyKeepsUnassignedDigestedPrompt(t *testing.T) {
+	_, full := autopsyAdmit(t, privacy.ModeFull, []event.Event{autopsyFind(t, autopsyRollout(t), "user_message")})
+	other := autopsyFind(t, autopsyRollout(t), "user_message")
+	other.ID, other.Payload["message"] = "second-prompt", "another value of the same field"
+	_, minimal := autopsyAdmit(t, privacy.ModeMinimal, []event.Event{other})
+	report := autopsyBuild(t, autopsyCodexSession, full[0], minimal[0])
+	if report.Outside == nil || len(report.Outside.Asked) != 2 || report.Outside.Asked[1].Status != "digested" {
+		t.Fatalf("unassigned = %+v", report.Outside)
+	}
+	autopsyWantUnknown(t, report, "prompt_digested", true)
+}
+
+func TestAutopsyListsUnassignedWhenOnlyJudgedEventsAreOutside(t *testing.T) {
+	// A pre-tool record with its ids cleared: it is judged but makes no call.
+	loose := autopsyClaude(t, "pre_tool_use_bash")
+	loose.ID, loose.PromptID, loose.CallID = "loose", "", ""
+	report := autopsyBuild(t, autopsyClaudeSession, autopsyClaude(t, "user_prompt_submit"), loose)
+	if report.Grouping != "partial" || report.Outside == nil || report.Outside.Events != 1 {
+		t.Errorf("grouping %q unassigned %+v", report.Grouping, report.Outside)
+	}
+}
+
+func TestAutopsyKeysTurnsByIDFieldAndValue(t *testing.T) {
+	// The same value under the two identifier fields.
+	other := autopsyClaude(t, "stop")
+	other.ID, other.TurnID, other.PromptID = "other", "prompt-fixture", ""
+	report := autopsyBuild(t, autopsyClaudeSession, autopsyClaude(t, "user_prompt_submit"), other)
+	if len(report.Turns) != 2 {
+		t.Errorf("turns = %+v", report.Turns)
+	}
+}
+
+func TestAutopsyCutTextStaysWithinTheLimit(t *testing.T) {
+	long := autopsyHook(t, "user_prompt_submit")
+	long.Payload["message"] = strings.Repeat("a", 2500)
+	got := autopsyBuild(t, autopsyHookSession, long).Turns[0].Asked[0]
+	if n := len([]rune(got.Text)); n != 2000 || got.Status != "truncated" || !strings.HasSuffix(got.Text, "…") {
+		t.Errorf("%d runes, status %q", n, got.Status)
+	}
+}
+
+// Pins the existing Error Signature token: in minimal mode a digested
+// error_class is named by its first 16 characters, as in /errors.
+func TestAutopsyErrorKeyCarriesTheDigestToken(t *testing.T) {
+	_, stored := autopsyAdmit(t, privacy.ModeMinimal, []event.Event{autopsyClaude(t, "stop_failure")})
+	sum := stored[0].Payload["error_class"].(map[string]any)["sha256"].(string)
+	report := autopsyBuild(t, autopsyClaudeOther, stored...)
+	if len(report.Errors) != 1 || !strings.HasSuffix(report.Errors[0].Key, "|"+sum[:16]) {
+		t.Errorf("errors = %+v", report.Errors)
+	}
+	if strings.Contains(autopsyJSON(t, report), sum[:17]) {
+		t.Error("more than the token is returned")
+	}
+}
+
+// Only the steps the report lists are worth keeping while folding.
+func TestAutopsyStepCapOverNonCallSteps(t *testing.T) {
+	var events []event.Event
+	for i := range 100 {
+		ev := autopsyClaude(t, "stop_failure", "claude-fixture-session", autopsyClaudeSession)
+		ev.ID = fmt.Sprintf("failure-%03d", i)
+		events = append(events, ev)
+	}
+	turn := autopsyBuild(t, autopsyClaudeSession, events...).Turns[0]
+	if len(turn.Steps) != 40 || turn.Omitted != 60 || turn.Steps[39].EventID != "failure-039" {
+		t.Errorf("steps %d omitted %d", len(turn.Steps), turn.Omitted)
 	}
 }

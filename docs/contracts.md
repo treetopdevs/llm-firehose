@@ -753,4 +753,6 @@ event_id?, name?, summary?, time, open_calls}`. `unknowns` are `{code, detail,
 count}`. `grouping`, `state`, `status`, `outcome` and unknown `code` are open sets
 that may gain values. `outcome: ended` means a result was captured, not that the
 command worked. A digest is never returned as text, but `title` and summaries are
-stored summaries and show what the timeline shows.
+stored summaries and show what the timeline shows. An error `key` is the Error
+Signature key of `GET /errors`, so in minimal mode it can end in the first 16
+characters of the `error_class` digest.

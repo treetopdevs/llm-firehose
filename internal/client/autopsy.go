@@ -10,7 +10,7 @@ import (
 
 // Autopsy returns the daemon's session autopsy as raw JSON. The daemon reads
 // whole day files, so only ctx bounds the request. A non-200 answer is an
-// *HTTPError.
+// *HTTPError. Redirects are not followed, so the request stays on BaseURL.
 func (c *Client) Autopsy(ctx context.Context, id, source string) ([]byte, error) {
 	path := "/sessions/" + url.PathEscape(id) + "/autopsy"
 	if source != "" {
@@ -20,7 +20,9 @@ func (c *Client) Autopsy(ctx context.Context, id, source string) ([]byte, error)
 	if err != nil {
 		return nil, err
 	}
-	resp, err := c.stream.Do(req)
+	direct := *c.stream
+	direct.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	resp, err := direct.Do(req)
 	if err != nil {
 		return nil, err
 	}

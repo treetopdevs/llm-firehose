@@ -186,3 +186,22 @@ func TestAutopsyMarkdownLeadsWithUnknownsAndStripsControlCharacters(t *testing.T
 		t.Errorf("report claims %q:\n%s", word, out)
 	}
 }
+
+// A redirecting listener is not the daemon, and following it could leave
+// loopback.
+func TestAutopsyCommandDoesNotFollowRedirects(t *testing.T) {
+	cfg := autopsyConfig(t, autopsyFixture(t, "user_prompt_submit"))
+	followed := false
+	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		followed = true
+		w.Write([]byte(`{"session_id":"session-fixture","sources":["from-redirect"]}`))
+	}))
+	defer target.Close()
+	server := httptest.NewServer(http.RedirectHandler(target.URL+"/elsewhere", http.StatusFound))
+	defer server.Close()
+	cfg.DaemonAddr = strings.TrimPrefix(server.URL, "http://")
+	out, _, err := autopsyRun(t, cfg, "--json", "session-fixture")
+	if err != nil || followed || !strings.Contains(out, `"claude-code"`) {
+		t.Errorf("followed %v, err %v, out %q", followed, err, out)
+	}
+}

@@ -62,8 +62,8 @@ func Autopsy(cfg config.Config, args []string, stdout, stderr io.Writer) error {
 }
 
 // daemonAutopsy asks the daemon. answered is false when the spool must be read
-// instead: no loopback daemon, a transport or server error, or a daemon that
-// predates the route. The route's own 404 is an answer, so a mistyped id does
+// instead: no loopback daemon, a transport or server error, a redirect, or a
+// daemon that predates the route. The route's own 404 is an answer, so a mistyped id does
 // not start a full scan.
 func daemonAutopsy(cfg config.Config, id, source string) (report capture.Autopsy, answered bool, err error) {
 	if !daemonRouteAllowed(cfg.DaemonAddr) {
@@ -77,6 +77,7 @@ func daemonAutopsy(cfg config.Config, id, source string) (report capture.Autopsy
 	case err == nil:
 		return report, true, json.Unmarshal(raw, &report)
 	case !errors.As(err, &status), status.StatusCode >= http.StatusInternalServerError,
+		status.StatusCode >= http.StatusMultipleChoices && status.StatusCode < http.StatusBadRequest,
 		status.StatusCode == http.StatusNotFound && !strings.HasPrefix(status.Body, "no events for session"):
 		return report, false, nil
 	}
