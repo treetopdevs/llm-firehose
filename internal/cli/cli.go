@@ -44,6 +44,10 @@ func EmitNamed(cfg config.Config, source, eventName string, r io.Reader) error {
 	if err != nil {
 		return err
 	}
+	// One random id for this hook call. The daemon can finish its write after
+	// the client has given up, and readers collapse the two records by id. Not
+	// a content hash: ids are never redacted.
+	id := event.NewID()
 	switch {
 	case !daemonRouteAllowed(cfg.DaemonAddr):
 	case len(raw) > maxDaemonEmitBytes:
@@ -53,7 +57,7 @@ func EmitNamed(cfg config.Config, source, eventName string, r io.Reader) error {
 			cfg.PrivacyMode = stricterMode(cfg.PrivacyMode, live.PrivacyMode)
 		}
 	default:
-		err := client.New("http://"+cfg.DaemonAddr).EmitNamed(context.Background(), source, eventName, bytes.NewReader(raw))
+		err := client.New("http://"+cfg.DaemonAddr).EmitAs(context.Background(), source, eventName, id, bytes.NewReader(raw))
 		var transport *url.Error
 		var response *client.HTTPError
 		if err == nil {
@@ -63,7 +67,7 @@ func EmitNamed(cfg config.Config, source, eventName string, r io.Reader) error {
 			return err // daemon parse/validation rejections never trigger a second write
 		}
 	}
-	return EmitLocalNamed(cfg, source, eventName, raw)
+	return emitLocal(cfg, source, eventName, id, raw)
 }
 
 // stricterMode returns the mode that keeps less, or configured when reported is
@@ -108,7 +112,11 @@ func daemonRouteAllowed(addr string) bool {
 // not an error. It is EmitNamed's fallback when no loopback daemon accepts
 // the payload; everything else should call Emit or EmitNamed.
 func EmitLocalNamed(cfg config.Config, source, eventName string, raw []byte) error {
-	ev, err := push.Parse(source, eventName, raw)
+	return emitLocal(cfg, source, eventName, "", raw)
+}
+
+func emitLocal(cfg config.Config, source, eventName, id string, raw []byte) error {
+	ev, err := push.ParseAs(source, eventName, id, raw)
 	if err != nil {
 		return err
 	}
