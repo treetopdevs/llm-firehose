@@ -1,10 +1,30 @@
-import { sessionTranscript } from "../../api";
+import { sessionTranscript, type TranscriptLine } from "../../api";
 import { el } from "../../dom";
 import { failureMessage } from "../../errors";
 import { formatClockMs } from "../../format";
 import type { ScoreEvent } from "./model";
 
 const labels = { user: "You", assistant: "Assistant", commentary: "Assistant · progress" };
+
+export function messageRow(line: TranscriptLine, stamp: string, seek: () => void) {
+  const jump = el("button", { type: "button", "aria-label": `Jump to ${labels[line.role]} at ${stamp}` }, stamp);
+  jump.addEventListener("click", seek);
+  return el("li", {}, el("header", {}, jump, labels[line.role]), el("div", { dir: "auto" }, line.text));
+}
+
+export function transcriptNotice(count: number, source: string): string {
+  if (!count) return "No chat text was saved for this session. Capture depends on the agent and privacy mode.";
+  const coverage = source === "claude-code"
+    ? "Claude hooks capture prompts and final replies only."
+    : "Earlier captures may omit prompts or progress. Balanced mode shortens long messages.";
+  return `${count} captured ${count === 1 ? "message" : "messages"} · ${coverage}`;
+}
+
+export function transcriptError(err: unknown): string {
+  return (err as { status?: number })?.status === 400
+    ? "This engine doesn’t support transcripts. Update firehosed and reopen Transcripts."
+    : failureMessage("load the transcript", err);
+}
 
 /** A second view of the loaded score, with no independent playback clock. */
 export function createTranscript(currentId: () => string | undefined, seek: (event: ScoreEvent) => void) {
@@ -68,26 +88,16 @@ export function createTranscript(currentId: () => string | undefined, seek: (eve
         if (ev.source !== source || ev.session_id !== id) continue;
         const line = byId.get(ev.id);
         if (line) {
-          const time = formatClockMs(ev.time);
-          const jump = el("button", { type: "button", "aria-label": `Jump to ${labels[line.role]} at ${time}` }, time);
-          jump.addEventListener("click", () => seek(target));
-          row = el("li", {}, el("header", {}, jump, labels[line.role]), el("div", { dir: "auto" }, line.text));
+          row = messageRow(line, formatClockMs(ev.time), () => seek(target));
           list.append(row);
         }
         if (row) rowAt.set(ev.id, row);
       }
-      const count = list.childElementCount;
-      status.textContent = count
-        ? `${count} captured ${count === 1 ? "message" : "messages"} · ` + (source === "claude-code"
-          ? "Claude hooks capture prompts and final replies only."
-          : "Earlier captures may omit prompts or progress. Balanced mode shortens long messages.")
-        : "No chat text was saved for this session. Capture depends on the agent and privacy mode.";
+      status.textContent = transcriptNotice(list.childElementCount, source);
       follow();
     } catch (err) {
       if (ctl.signal.aborted) return;
-      status.textContent = (err as { status?: number })?.status === 400
-        ? "This engine doesn’t support transcripts. Update firehosed and reopen Transcript."
-        : failureMessage("load the transcript", err);
+      status.textContent = transcriptError(err);
     }
   }
 

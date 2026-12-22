@@ -18,6 +18,7 @@ import { createDoctor } from "./ui/doctor";
 import { createEventList } from "./ui/events";
 import { liveSource } from "./ui/events/model";
 import { createFiles } from "./ui/files";
+import { createTranscripts } from "./ui/transcripts";
 import { createOnboarding, isOnboarded } from "./ui/onboarding";
 import { createLoops } from "./ui/loops";
 import { createScore } from "./ui/score";
@@ -193,7 +194,7 @@ roots.subscribe(() => scope.touchResolver());
 scope.onResolver(() => attentionPanel.redraw());
 
 // Altitudes (D94-D98): Fleet > Project > Worktree (sessions) > Session (score).
-// The nav is those four plus Files, Doctor and Settings; the retired lens names
+// The nav is those four plus Transcripts, Files, Doctor and Settings; the retired lens names
 // (live, attention, strata, ecosystem, workspace) are aliases (see nav.ts).
 // The old fleet panels are encodings inside Fleet. Launch lands on Fleet (All projects, MS-8) and
 // never moves afterwards. The attention strip is visible at every altitude.
@@ -303,6 +304,7 @@ const panels = {
   project: projectPanel,
   sessions: sessionsPanel,
   session: sessionPanel,
+  transcripts: createTranscripts(scope, openScore),
   files: createFiles(sessionDirectory),
   doctor: createDoctor({
     issues: () => attentionPanel.captureIssues(),
@@ -406,6 +408,7 @@ export const PANEL_TITLES: Record<PanelName, string> = {
   project: "Project",
   sessions: "Worktree",
   session: "Session",
+  transcripts: "Transcripts",
   files: "Files",
   doctor: "Doctor",
   settings: "Settings",
@@ -476,6 +479,7 @@ function show(name: PanelName, opts?: { tab?: SessionTab; encoding?: ProjectEnco
   if (name !== active && (!inspectorBelongsTo(name) || inspectorShowing(detailPane))) renderDetail(detailPane, null, () => {});
   if (active === "session" && name !== "session") sessionPanel.deactivate();
   if (active === "files" && name !== "files") panels.files.deactivate();
+  if (active === "transcripts" && name !== "transcripts") panels.transcripts.deactivate();
   active = name;
   transport.setPanel(name);
   clear(content);
@@ -761,6 +765,7 @@ function selectSidebar(t: SidebarTarget): void {
   switch (t.kind) {
     case "needs": go("attention"); break;
     case "fleet": show("fleet"); break;
+    case "transcripts": show("transcripts"); break;
     case "project": go("project", { project: t.id }, true); break;
     case "files": show("files"); break;
     case "doctor": show("doctor"); break;
@@ -877,7 +882,7 @@ function syncSidebar(): void {
   syncChrome();
 }
 function currentItem(): SidebarCurrent {
-  if (active === "files" || active === "doctor" || active === "settings") return active;
+  if (active === "transcripts" || active === "files" || active === "doctor" || active === "settings") return active;
   if (needsView()) return "needs";
   const project = scope.get().project;
   if (active !== "fleet" && project !== undefined && projectIds.has(project)) return { project };

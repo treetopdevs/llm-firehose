@@ -252,7 +252,7 @@ const activityFixture = (repo: string): ActivityResponse => ({ ...structuredClon
 // The sidebar lists things, not levels (MS-2): Worktree and Session have no sidebar entry and Project has one
 // row per project. Tests reach those panels the way the app does, by opening them (go()); sidebar items are
 // clicked for real. The shell marks the displayed panel on <main data-panel>.
-const SIDEBAR_PANELS = new Set(["fleet", "files", "doctor", "settings"]);
+const SIDEBAR_PANELS = new Set(["fleet", "transcripts", "files", "doctor", "settings"]);
 const navTo = (name: string, go: (n: never) => void): HTMLButtonElement => {
   if (SIDEBAR_PANELS.has(name)) return document.querySelector<HTMLButtonElement>(`.nav-btn[data-panel=${name}]`)!;
   if (name !== "project" && name !== "sessions" && name !== "session") return null as never;
@@ -2105,7 +2105,7 @@ test("exactly one sidebar button carries aria-current=page after every show() pa
 test("every panel opens with a visible h2 equal to its toolbar title", async () => {
   const b = await boot();
   const { PANEL_TITLES } = await import("./main");
-  const panels = ["fleet", "project", "sessions", "session", "files", "doctor", "settings"] as const;
+  const panels = ["fleet", "transcripts", "project", "sessions", "session", "files", "doctor", "settings"] as const;
   for (const name of panels) {
     b.nav(name).click();
     const h2 = document.querySelector(".content h2");
@@ -2653,11 +2653,41 @@ test("Space pauses the feed on Fleet Events only: not on the Project Events chip
 
 // ---- slice 14: the ladder ---------------------------------------------------------------------
 
-test("nav is the source list: Needs you, All projects, one row per project, then Files and Doctor", async () => {
+test("Transcripts opens a readable conversation straight from the sidebar", async () => {
+  const b = await boot({
+    sessions: [sessionRow("recent", {title: "Build the app"}), sessionRow("older", {title: "Review changes", source: "claude-code"})],
+    sessionEvents: [
+      { id: "q", role: "user", text: "Run <script> as text", time: iso(NOW - 1000) },
+      { id: "a", role: "assistant", text: "Done", time: iso(NOW) },
+    ],
+  });
+  expect(b.urls.some(u => u.includes("view=transcript"))).toBe(false);
+  b.nav("transcripts").click();
+  expect(b.active()).toBe("transcripts");
+  expect(b.nav("transcripts").getAttribute("aria-current")).toBe("page");
+  const panel = document.querySelector(".transcripts")!;
+  await vi.waitFor(() => expect(panel.textContent).toContain("Run <script> as text"));
+  expect(panel.querySelector("script")).toBeNull();
+  expect(b.urls.some(u => u.endsWith("/sessions/recent?view=transcript&source=codex"))).toBe(true);
+  expect(b.urls.some(u => u.includes("view=timeline"))).toBe(false);
+  panel.querySelector<HTMLButtonElement>('button[aria-label="Next message"]')!.click();
+  expect(panel.querySelector("li[aria-current]")?.textContent).toContain("Done");
+  const search = panel.querySelector("input")!;
+  search.value = "Review";
+  search.dispatchEvent(new Event("input"));
+  expect(panel.querySelectorAll(".thread-list button")).toHaveLength(1);
+  panel.querySelector<HTMLButtonElement>(".thread-list button")!.click();
+  expect(b.urls.some(u => u.endsWith("/sessions/older?view=transcript&source=claude-code"))).toBe(true);
+  expect(b.scope.get().session).toEqual({id: "older", source: "claude-code"});
+  b.nav("files").click();
+  expect(panel.textContent).not.toContain("Run <script>");
+});
+
+test("nav puts Transcripts above the projects list", async () => {
   const b = await boot({ repos: [repoOf("r1"), repoOf("r2")] });
   await vi.waitFor(() => expect(document.querySelectorAll(".nav-project")).toHaveLength(2));
   const labels = [...document.querySelectorAll(".sidebar .nav-btn > .nav-label")].map((x) => x.textContent);
-  expect(labels.slice(0, 2)).toEqual(["Needs you", "All projects"]);
+  expect(labels.slice(0, 3)).toEqual(["Needs you", "All projects", "Transcripts"]);
   expect(labels.filter((l) => ["Files", "Doctor", "Settings"].includes(l!))).toEqual(["Files", "Doctor", "Settings"]);
   // Levels are not sidebar entries: Fleet, Worktree and Session are gone.
   for (const level of ["Fleet", "Worktree", "Session"]) expect(labels).not.toContain(level);

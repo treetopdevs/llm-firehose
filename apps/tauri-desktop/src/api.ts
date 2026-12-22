@@ -204,6 +204,7 @@ export const sessionEvents = (id: string, view?: "timeline" | "correlation", sig
   getJSON<FirehoseEvent[]>(`/sessions/${encodeURIComponent(id)}${view ? `?view=${view}` : ""}`, signal);
 export interface TranscriptLine {
   id: string;
+  time?: string;
   role: "user" | "commentary" | "assistant";
   text: string;
 }

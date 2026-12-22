@@ -73,7 +73,7 @@ func TestSessionTranscript(t *testing.T) {
 				t.Fatal(err)
 			}
 			for _, row := range rows {
-				if len(row) != 3 {
+				if len(row) != 4 || row["time"] == nil {
 					t.Fatalf("unexpected fields %v", row)
 				}
 				compact.WriteString(row["id"].(string) + " " + row["role"].(string) + " " + row["text"].(string) + "\n")

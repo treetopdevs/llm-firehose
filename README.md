@@ -99,10 +99,12 @@ way until opened. The All projects and Project views need a daemon that serves
 `firehosed` as a sidecar and spawns it when no daemon is already running — a
 daemon you run yourself always wins.
 
-**Chat replay.** Open a session’s **Score** and turn on **Transcript**.
-Play or step through the timeline to follow the conversation, or click a
-message time to pause and jump to that event. The pane reads saved text
-on demand. Claude Code hooks provide prompts and final replies in full
+**Chat replay.** Choose **Transcripts** in the sidebar to read the selected
+thread or the most recent one. Find threads by name, project or agent.
+Step through messages or choose a reading pace and press **Play**. For
+the original timing alongside tool activity, open **Score** and turn on
+**Transcript**. Both views read saved text on demand.
+Claude Code hooks provide prompts and final replies in full
 mode. Codex can also provide progress messages. Balanced mode shortens
 long Codex text and minimal mode keeps no message bodies. Older Codex
 sessions may have only final replies. Replay never imports missing history.

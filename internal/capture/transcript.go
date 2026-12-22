@@ -3,16 +3,18 @@ package capture
 import (
 	"encoding/json"
 	"strings"
+	"time"
 
 	"agentfirehose/internal/event"
 )
 
-// TranscriptLine refers to an event in the session timeline. Its clock and
-// source stay on that event so the viewer can seek even across tied timestamps.
+// TranscriptLine includes the clock for standalone reading. Score still
+// uses the event ID to seek when several events share a timestamp.
 type TranscriptLine struct {
-	ID   string `json:"id"`
-	Role string `json:"role"`
-	Text string `json:"text"`
+	ID   string    `json:"id"`
+	Time time.Time `json:"time"`
+	Role string    `json:"role"`
+	Text string    `json:"text"`
 }
 
 // Transcript projects one source from chronological SessionContext history.
@@ -41,7 +43,7 @@ func Transcript(events []event.Event, source string) []TranscriptLine {
 				continue
 			}
 		}
-		lines = append(lines, TranscriptLine{ID: ev.ID, Role: role, Text: text})
+		lines = append(lines, TranscriptLine{ID: ev.ID, Time: ev.Time, Role: role, Text: text})
 		previousName, previousTurn = ev.Name, ev.TurnID
 	}
 	return lines
