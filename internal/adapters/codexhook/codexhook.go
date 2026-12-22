@@ -239,12 +239,6 @@ func failed(value any) bool {
 // exitCode reads the status Codex writes above a command's output. Only that
 // header counts: the same words inside the output belong to the command.
 func exitCode(response string) (code int, found bool) {
-	// Older releases put the command, which may span lines, before the header.
-	if strings.HasPrefix(response, "Command: ") {
-		if at := strings.Index(response, "\nChunk ID: "); at >= 0 {
-			response = response[at+1:]
-		}
-	}
 	for {
 		line, rest, more := strings.Cut(response, "\n")
 		name, _, _ := strings.Cut(line, ": ")
