@@ -2473,6 +2473,21 @@ describe("Fleet Map failure marker", () => {
     expect(q(".fleet-failure-mark.changed")).toHaveLength(0);
   });
 
+  test("a failure that expires while the redraw is held does not pulse", async () => {
+    const { panel, data, q } = setup();
+    const alreadyFailed = att({ id: "sf", repo_id: "repoA", worktree_id: "wt-open", state: "failed" });
+    const old = { ...S.workA().last!, time: new Date(NOW - 10 * MIN + 100).toISOString() };
+    data.sessions = [alreadyFailed, { ...S.workA(), last: old }];
+    await panel.activate();
+    panel.root.dispatchEvent(new Event("pointerdown", { bubbles: true }));
+    data.sessions = [alreadyFailed, { ...S.workA(), last: old, state: "failed" }];
+    await panel.refresh();
+    nowMs = NOW + 600;
+    await vi.advanceTimersByTimeAsync(700);
+    expect(q(".fleet-failure-mark:not([hidden])")).toHaveLength(1);
+    expect(q(".fleet-failure-mark.changed")).toHaveLength(0);
+  });
+
   test("a second failure restarts the ring while the first is still showing", async () => {
     const { panel, data, byKey } = setup();
     const second = att({ id: "sw2", repo_id: "repoA" });

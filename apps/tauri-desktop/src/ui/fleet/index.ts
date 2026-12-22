@@ -504,8 +504,19 @@ export function createFleet(deps: FleetDeps): FleetPanel {
     return "";
   }
 
+  /** A held redraw can outlast a failure: only a session still live and failing in that row keeps its pulse. */
+  function prunePulses(now: number): void {
+    if (failurePulses.size === 0) return;
+    const failing = new Map(liveSessions(att ?? [], now).filter(({ s }) => isFailure(s)).map(({ s }) => [sessionKey(s), pulseRow(s)]));
+    for (const [repo, keys] of failurePulses) {
+      for (const key of keys) if (failing.get(key) !== repo) keys.delete(key);
+      if (keys.size === 0) failurePulses.delete(repo);
+    }
+  }
+
   function recompute(force = false): void {
     const now = nowFn();
+    prunePulses(now);
     attBy = new Map((att ?? []).map((s) => [sessionKey(s), s]));
     result = buildFleet({ worktrees: wt, sessions: att ?? [], now, order, resolveLabel, isTracked, resolvePath });
     order = result.order;
@@ -1126,12 +1137,6 @@ export function createFleet(deps: FleetDeps): FleetPanel {
         att = d.sessions ?? []; attStale = false; attFailed = false;
         const nextWorking = new Set<string>();
         const seen = liveSessions(att, nowFn());
-        // A held redraw can outlast a failure: only a session still failing keeps its pulse.
-        const failing = new Map(seen.filter(({ s }) => isFailure(s)).map(({ s }) => [sessionKey(s), pulseRow(s)]));
-        for (const [repo, keys] of failurePulses) {
-          for (const key of keys) if (failing.get(key) !== repo) keys.delete(key);
-          if (keys.size === 0) failurePulses.delete(repo);
-        }
         for (const { s } of seen) {
           const key = sessionKey(s);
           if (!s.pending && s.state === "working") nextWorking.add(key);
