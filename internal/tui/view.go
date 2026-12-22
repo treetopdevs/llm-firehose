@@ -943,8 +943,8 @@ var ansiEscape = regexp.MustCompile(`\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]
 
 // stripControl removes terminal control sequences and control characters so
 // event-derived text cannot steer the terminal. Tabs and newlines become spaces.
-// Bidi embeddings, overrides and isolates and the line and paragraph separators
-// go too: they reorder or break a line without being control characters.
+// Bidi controls and the line and paragraph separators go too:
+// they reorder or break a line without being control characters.
 func stripControl(s string) string {
 	s = ansiEscape.ReplaceAllString(s, "")
 	return strings.Map(func(r rune) rune {
@@ -952,7 +952,7 @@ func stripControl(s string) string {
 		case '\t', '\n', '\r':
 			return ' '
 		}
-		if unicode.IsControl(r) || (r >= 0x2028 && r <= 0x202e) || (r >= 0x2066 && r <= 0x2069) {
+		if unicode.IsControl(r) || unicode.Is(unicode.Bidi_Control, r) || r == 0x2028 || r == 0x2029 {
 			return -1
 		}
 		return r

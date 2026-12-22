@@ -14,7 +14,7 @@ import (
 )
 
 // hostile is terminal-steering text a source could put in any string it sends.
-const hostile = "x\x1b]0;owned\x07\x1b[2J\u009b\u202e\u2066\u2028\u2029y"
+const hostile = "x\x1b]0;owned\x07\x1b[2J\u009b\u061c\u200e\u200f\u202e\u2066\u2028\u2029y"
 
 var sgr = regexp.MustCompile("\x1b\\[[0-9;]*m")
 
@@ -22,7 +22,7 @@ var sgr = regexp.MustCompile("\x1b\\[[0-9;]*m")
 func assertSafe(t *testing.T, name, view string) {
 	t.Helper()
 	for _, r := range sgr.ReplaceAllString(view, "") {
-		bidi := (r >= 0x202a && r <= 0x202e) || (r >= 0x2066 && r <= 0x2069)
+		bidi := unicode.Is(unicode.Bidi_Control, r)
 		if r != 0x0a && (unicode.IsControl(r) || bidi || r == 0x2028 || r == 0x2029) {
 			t.Errorf("%s: %U reached the terminal:\n%q", name, r, view)
 			return
@@ -30,8 +30,8 @@ func assertSafe(t *testing.T, name, view string) {
 	}
 }
 
-func TestStripControlRemovesBidiOverridesAndSeparators(t *testing.T) {
-	for _, r := range []rune{0x202a, 0x202b, 0x202c, 0x202d, 0x202e, 0x2066, 0x2067, 0x2068, 0x2069, 0x2028, 0x2029} {
+func TestStripControlRemovesBidiControlsAndSeparators(t *testing.T) {
+	for _, r := range []rune{0x061c, 0x200e, 0x200f, 0x202a, 0x202b, 0x202c, 0x202d, 0x202e, 0x2066, 0x2067, 0x2068, 0x2069, 0x2028, 0x2029} {
 		if got := stripControl("a" + string(r) + "b"); strings.ContainsRune(got, r) {
 			t.Errorf("%U kept: %q", r, got)
 		}
