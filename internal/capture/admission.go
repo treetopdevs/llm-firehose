@@ -2,7 +2,9 @@ package capture
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"maps"
 	"strings"
 
 	"agentfirehose/internal/capture/internal/spool"
@@ -49,7 +51,7 @@ func (e *Engine) Admit(ctx context.Context, observation event.Event) (event.Even
 		}
 	}
 	enriched, root := e.wsCache.EnrichWithRoot(observation)
-	stored, err := e.writer.Append(privacy.Redact(enriched, e.Policy()))
+	stored, err := appendProtected(e.writer, privacy.Redact(enriched, e.Policy()))
 	if err != nil {
 		return event.Event{}, err
 	}
@@ -91,5 +93,40 @@ func admit(ctx context.Context, writer appender, policy privacy.Mode, observatio
 	}
 	enriched := workspace.Enrich(observation)
 	protected := privacy.Redact(enriched, policy)
-	return writer.Append(protected)
+	return appendProtected(writer, protected)
+}
+
+// A durable source retries failed appends. An oversized record can never
+// succeed on retry, so commit a visible warning instead of stalling the source.
+func appendProtected(writer appender, ev event.Event) (event.Event, error) {
+	stored, err := writer.Append(ev)
+	if !errors.Is(err, spool.ErrRecordTooLarge) {
+		return stored, err
+	}
+	if ev.Source == "codex" && ev.Category == event.CategoryMeta && ev.Name == "item_completed" && ev.Payload["message"] != nil {
+		// Keep the original completed item and its identifiers when the new
+		// chat body alone put it over the limit. Full mode shares the input map.
+		ev.Payload = maps.Clone(ev.Payload)
+		delete(ev.Payload, "message")
+		ev.Severity = event.SeverityWarn
+		ev.Summary = "Codex item completed (message exceeds spool limit)"
+		stored, err = writer.Append(ev)
+		if !errors.Is(err, spool.ErrRecordTooLarge) {
+			return stored, err
+		}
+	}
+	// Even the identifiers can be oversized. Four 256 KiB strings fit
+	// comfortably in 8 MiB at JSON's worst-case sixfold expansion.
+	bounded := func(id string) string {
+		if len(id) > 256<<10 {
+			return "sha256:" + privacy.HashIdentity(id)
+		}
+		return id
+	}
+	return writer.Append(event.Event{
+		ID: bounded(ev.ID), Time: ev.Time, SourceTime: ev.SourceTime, CaptureTime: ev.CaptureTime,
+		Source: bounded(ev.Source), SessionID: bounded(ev.SessionID), TurnID: bounded(ev.TurnID),
+		Category: event.CategoryMeta, Severity: event.SeverityWarn,
+		Name: "capture.oversized_record", Summary: "Event omitted because the record exceeded the spool limit",
+	})
 }

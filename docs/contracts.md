@@ -127,6 +127,12 @@ bump.
 - One file per UTC day, named `YYYY-MM-DD.ndjson`; files sort chronologically.
 - Each line is one JSON event envelope; writers append whole lines with
   `O_APPEND` so concurrent producers never interleave.
+- The reader and writer limit is 8 MiB per serialized line including the
+  newline. If a record exceeds it after privacy filtering, capture stores a
+  readable `meta` warning in its place. For a completed Codex chat item,
+  capture first tries to keep the item metadata and omit just the message.
+  The fallback `capture.oversized_record` warning keeps the event, source,
+  session and turn identifiers, using a SHA-256 digest for any over 256 KiB.
 - The spool is the canonical, append-only source of truth. Derived stores
   (Projections, caches) must be rebuildable from it.
 - Capture is at-least-once across a crash window: the spool may contain the

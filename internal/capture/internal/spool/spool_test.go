@@ -139,6 +139,29 @@ func TestConcurrentAppendReturnsWholeOrderedRecords(t *testing.T) {
 	}
 }
 
+func TestAppendRecordLimitIncludesNewline(t *testing.T) {
+	dir := t.TempDir()
+	w := openWriter(t, dir)
+	ev := mkEvent(1, time.Now().UTC())
+	ev.CaptureTime, ev.SchemaVersion = &ev.Time, event.CurrentSchemaVersion
+	data, err := json.Marshal(ev)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ev.Summary += strings.Repeat("x", maxRecordBytes-len(data)-1)
+	if _, err := w.Append(ev); err != nil {
+		t.Fatal(err)
+	}
+	ev.Summary += "x"
+	if _, err := w.Append(ev); err == nil {
+		t.Fatal("accepted a record one byte over the reader limit")
+	}
+	got, gap, err := ReadForProjection(dir)
+	if err != nil || gap || len(got) != 1 || got[0].ID != ev.ID {
+		t.Fatalf("read %d events, gap=%v, err=%v", len(got), gap, err)
+	}
+}
+
 func TestAppendReadRoundTripLargerThanScannerLimit(t *testing.T) {
 	dir := t.TempDir()
 	ev := mkEvent(1, time.Date(2026, 7, 2, 10, 0, 0, 0, time.UTC))

@@ -31,6 +31,23 @@ func observation() event.Event {
 	}
 }
 
+func TestOversizedOneShotEventStoresWarning(t *testing.T) {
+	opts := capture.OneShotOptions{SpoolDir: t.TempDir(), Policy: privacy.ModeFull}
+	ev := observation()
+	ev.ID = "large"
+	ev.Raw = strings.Repeat("x", 8<<20)
+	stored, err := capture.AdmitOnce(t.Context(), opts, ev)
+	if err != nil || stored.ID != ev.ID || stored.Category != event.CategoryMeta || stored.Severity != event.SeverityWarn || stored.Raw != "" {
+		t.Fatalf("expected a bounded warning, err=%v", err)
+	}
+	// Even the warning must fit if an identifier itself is too large.
+	ev.ID, ev.SessionID, ev.Raw = "large-session", ev.Raw, ""
+	stored, err = capture.AdmitOnce(t.Context(), opts, ev)
+	if err != nil || stored.ID != ev.ID || stored.Severity != event.SeverityWarn || len(stored.SessionID) >= len(ev.SessionID) {
+		t.Fatalf("expected an oversized identifier not to block admission, err=%v", err)
+	}
+}
+
 func TestAdmissionReturnsTheCapturedEvent(t *testing.T) {
 	dir := t.TempDir()
 	engine, err := capture.New(capture.Options{SpoolDir: dir, Policy: privacy.ModeBalanced})

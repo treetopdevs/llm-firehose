@@ -107,8 +107,10 @@ the original timing alongside tool activity, open **Score** and turn on
 **Transcript**. Both views read saved text on demand.
 Claude Code hooks provide prompts and final replies in full
 mode. Codex can also provide progress messages. Balanced mode shortens
-long Codex text and minimal mode keeps no message bodies. Older Codex
-sessions may have only final replies. Replay never imports missing history.
+long Codex text and minimal mode keeps no message bodies. Saved text can
+appear in exports. Changing privacy modes affects future capture only.
+Older Codex sessions may have only final replies. Replay never imports
+missing history.
 
 **Actions.** Click a repository's **Actions** button, or right-click / press `.`
 (also `ContextMenu` / `Shift+F10`) on a worktree, lane, bead or session in Fleet

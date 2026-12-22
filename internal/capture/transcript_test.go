@@ -2,13 +2,72 @@ package capture
 
 import (
 	"bufio"
+	"bytes"
 	"os"
+	"strings"
 	"testing"
 
 	"agentfirehose/internal/adapters/codex"
 	"agentfirehose/internal/event"
 	"agentfirehose/internal/privacy"
 )
+
+func TestTranscriptRepeatedCommentaryAfterEcho(t *testing.T) {
+	first := event.Event{ID: "1", Source: "codex", Name: "agent_message", TurnID: "turn", Payload: map[string]any{"phase": "commentary", "message": "checking"}}
+	echo := event.Event{ID: "2", Source: "codex", Name: "item_completed", TurnID: "turn", Payload: map[string]any{"item_type": "AgentMessage", "phase": "commentary", "message": "checking"}}
+	repeat := echo
+	repeat.ID = "3"
+	got := Transcript([]event.Event{first, echo, repeat}, "codex")
+	if len(got) != 2 || got[0].ID != first.ID || got[1].ID != repeat.ID {
+		t.Fatalf("want the original and the same-family repeat, got %+v", got)
+	}
+}
+
+func TestOversizedCompletedMessageSurvivesRebuildAsWarning(t *testing.T) {
+	raw, err := os.ReadFile("../adapters/codex/testdata/completed_messages.jsonl")
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines := bytes.Split(raw, []byte{'\n'})
+	// '<' expands to six bytes in the JSON envelope. The source fits easily.
+	body := strings.Repeat("<", 1500000)
+	lines[0] = bytes.Replace(lines[0], []byte("fixture prompt"), []byte(body), 1)
+	parser := codex.NewFileParser()
+	parser.SetSkipEnrich(true)
+	opts := Options{SpoolDir: t.TempDir(), Policy: privacy.ModeFull}
+	engine, err := New(opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer engine.Close()
+	for i, line := range lines[:2] {
+		ev, err := parser.ParseLine(line)
+		if err != nil || ev == nil {
+			t.Fatalf("parse message %d: %v", i, err)
+		}
+		ev.SessionID = "session"
+		stored, err := engine.Admit(t.Context(), *ev)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if i == 0 && (stored.ID != ev.ID || stored.Severity != event.SeverityWarn || stored.Payload["message"] != nil ||
+			stored.Payload["item_id"] != ev.Payload["item_id"] || ev.Payload["message"] != body) {
+			t.Fatal("expected a warning retaining the item identity without mutating the input")
+		}
+	}
+	rebuilt, err := New(opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rebuilt.Close()
+	events, err := rebuilt.Session("session")
+	if err != nil || len(events) != 2 || events[0].Severity != event.SeverityWarn {
+		t.Fatalf("rebuilt history has %d events, want warning and next message: %v", len(events), err)
+	}
+	if got := Transcript(events, "codex"); len(got) != 1 || got[0].Text != "fixture commentary" {
+		t.Fatal("expected only the following readable message")
+	}
+}
 
 func TestTranscriptFromCapturedRollouts(t *testing.T) {
 	for _, name := range []string{"rollout_current_sanitized.jsonl", "completed_messages.jsonl"} {

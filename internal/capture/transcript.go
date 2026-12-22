@@ -37,6 +37,7 @@ func Transcript(events []event.Event, source string) []TranscriptLine {
 			(previousTurn == "" || ev.TurnID == "" || ev.TurnID == previousTurn) {
 			last := lines[len(lines)-1]
 			if last.Role == role && last.Text == text {
+				previousName = ev.Name
 				if previousTurn == "" {
 					previousTurn = ev.TurnID
 				}
