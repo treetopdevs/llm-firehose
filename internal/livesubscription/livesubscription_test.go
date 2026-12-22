@@ -301,6 +301,15 @@ func TestReconnectSendsSessionSnapshotAsOneFrame(t *testing.T) {
 	if !transition.IsReconciled(snapshot) {
 		t.Fatalf("snapshot frame = %+v", snapshot)
 	}
+	sessions, ok := transition.Batch(snapshot)
+	if !ok || len(sessions) != len(src.sessions) {
+		t.Fatalf("snapshot holds %d sessions, want %d", len(sessions), len(src.sessions))
+	}
+	for i, want := range src.sessions {
+		if sessions[i].SessionID != want.ID {
+			t.Fatalf("snapshot session %d = %q, want %q", i, sessions[i].SessionID, want.ID)
+		}
+	}
 }
 
 // The wide read is a refinement of Open, not a new way for it to fail.
