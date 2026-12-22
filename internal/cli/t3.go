@@ -45,10 +45,11 @@ func T3Thread(args []string, getenv func(string) string, home string, w io.Write
 	if t3Home == "" {
 		t3Home = defaultHome
 	}
+	logHome := t3Home
 	if *dir == "" {
 		*dir = filepath.Join(t3Home, "userdata", "logs", "provider")
 	} else {
-		t3Home = t3HomeOf(*dir)
+		logHome = t3HomeOf(*dir)
 	}
 
 	res := t3links.Read(*dir)
@@ -70,7 +71,7 @@ func T3Thread(args []string, getenv func(string) string, home string, w io.Write
 			fmt.Fprintf(&out, "%d query.open records in the T3 logs could not be read\n", res.SkippedRecords)
 		}
 	} else {
-		show := t3ShowCommand(t3Home, defaultHome)
+		show := t3ShowCommand(t3Home, logHome, defaultHome)
 		for i, l := range matched {
 			if i > 0 {
 				fmt.Fprintln(&out)
@@ -102,21 +103,22 @@ func t3HomeOf(dir string) string {
 	return t3Home
 }
 
-// t3ShowCommand is the command that opens a thread of t3Home, without the
-// thread id, or "" when the home is unknown. A home other than the default is
-// named in it, because the shell it is pasted into may point elsewhere.
-func t3ShowCommand(t3Home, defaultHome string) string {
-	if t3Home == "" {
+// t3ShowCommand is the command that opens a thread of logHome, without the
+// thread id, or "" when that home is unknown. The program comes from the user's
+// own t3Home, never from beside the logs. A log home other than the default is
+// named, because the shell the command is pasted into may point elsewhere.
+func t3ShowCommand(t3Home, logHome, defaultHome string) string {
+	if logHome == "" {
 		return ""
 	}
 	launcher := "t3"
 	if path := filepath.Join(t3Home, "bin", "t3"); isRegularFile(path) {
 		launcher = shellQuote(path)
 	}
-	if t3Home == defaultHome {
+	if logHome == defaultHome {
 		return launcher + " thread show"
 	}
-	return launcher + " thread show --base-dir " + shellQuote(t3Home)
+	return launcher + " thread show --base-dir " + shellQuote(logHome)
 }
 
 // shellQuote makes s one word of a POSIX shell command, unchanged when it

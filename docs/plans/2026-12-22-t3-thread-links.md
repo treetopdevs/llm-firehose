@@ -132,9 +132,9 @@ func Read(dir string) Result
 - A prefix that matches several sessions prints every matching link, each with
   its full session id, and exits 0.
 - The next-step line uses `<t3 home>/bin/t3` when that file exists, else `t3`,
-  where `<t3 home>` is `$T3CODE_HOME`, else `$HOME/.t3`. With `--provider-dir`
-  it is the T3 home that holds that directory. A home other than `$HOME/.t3` is
-  passed as `--base-dir`. When the directory is not inside a T3 home, a note
+  where `<t3 home>` is `$T3CODE_HOME`, else `$HOME/.t3`. `--provider-dir` never
+  changes which program is suggested. The home the logs came from is passed as
+  `--base-dir` when it is not `$HOME/.t3`. When the directory is not inside a T3 home, a note
   replaces the command (added after the PR review). The thread id needs no
   quoting (rule 6).
 

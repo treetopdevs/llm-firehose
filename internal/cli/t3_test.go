@@ -167,6 +167,26 @@ func TestT3ThreadCommandFollowsProviderDir(t *testing.T) {
 		t.Fatalf("got %q, want it to contain %q", got, want)
 	}
 
+	// A program beside the logs is not suggested: only the user's own install
+	// says what to run.
+	own := filepath.Join(t3Home, "bin", "t3")
+	for _, path := range []string{filepath.Join(other, "bin", "t3"), own} {
+		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte("#!/bin/sh\n"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		launcher := "t3"
+		if path == own {
+			launcher = shellQuote(own)
+		}
+		got = runT3(t, env, home, "--provider-dir", dir, t3Session)
+		if want := "\n  " + launcher + " thread show --base-dir " + shellQuote(other) + " " + t3ThreadA + "\n"; !strings.Contains(got, want) {
+			t.Fatalf("with %s: got %q, want it to contain %q", path, got, want)
+		}
+	}
+
 	copied := t.TempDir()
 	t3Log(t, copied, t3ThreadA, t3Session, "")
 	got = runT3(t, env, home, "--provider-dir", copied, t3Session)
