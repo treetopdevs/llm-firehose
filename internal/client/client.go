@@ -105,9 +105,24 @@ func (c *Client) Health(ctx context.Context) (Health, error) {
 // Config returns the daemon's effective runtime configuration.
 func (c *Client) Config(ctx context.Context) (config.Config, error) {
 	var cfg config.Config
-	err := c.getJSON(ctx, "/config", &cfg)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.BaseURL+"/config", nil)
+	if err != nil {
+		return cfg, err
+	}
+	resp, err := c.http.Do(req)
+	if err != nil {
+		return cfg, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return cfg, fmt.Errorf("client: GET /config: %s", resp.Status)
+	}
+	// Bounded: a hook reads this from whatever process holds the port.
+	err = json.NewDecoder(io.LimitReader(resp.Body, maxConfigBytes)).Decode(&cfg)
 	return cfg, err
 }
+
+const maxConfigBytes = 1 << 20
 
 // Recent returns up to limit most recent events, oldest first.
 func (c *Client) Recent(ctx context.Context, limit int) ([]event.Event, error) {
