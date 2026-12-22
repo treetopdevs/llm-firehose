@@ -177,6 +177,34 @@ func TestPrunedCheckpointKeepsLiveProjectionDeduping(t *testing.T) {
 	}
 }
 
+// The live fold keeps worktree paths out of the interner so evicted ones can be
+// freed; a load that interns them would carry every evicted path into each
+// later checkpoint.
+func TestLoadedCheckpointInternsOnlyWhatARebuildInterns(t *testing.T) {
+	pinClock(t)
+	dir, cacheDir := t.TempDir(), t.TempDir()
+	for _, day := range []string{"2026-09-01", "2026-09-02"} {
+		appendLine(t, dir, day, `{"schema_version":1,"id":"wt-`+day+`","time":"`+day+`T01:00:00Z","source":"codex","category":"tool","summary":"edit","repo_id":"R1","worktree_id":"W1","payload":{"tool_name":"apply_patch","input":"*** Update File: only/in-worktree.go\n"}}`+"\n")
+	}
+	buildAndClose(t, dir, cacheDir)
+	read := scans(t)
+	got, err := BuildWithCache(dir, cacheDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer got.Close()
+	if !slices.Equal(*read, []string{"2026-09-02"}) {
+		t.Fatalf("read %v, want a resumed checkpoint", *read)
+	}
+	onFileScanned = nil
+	if wt := got.Worktrees(); len(wt) != 1 || !slices.Contains(wt[0].Paths, "only/in-worktree.go") {
+		t.Fatalf("worktree paths not carried: %+v", wt)
+	}
+	if _, ok := got.strToID["only/in-worktree.go"]; ok {
+		t.Error("load interned a worktree path, which a rebuild does not")
+	}
+}
+
 // Whatever an older or newer binary, or a crash, leaves in the cache is either
 // ignored or removed; none of it may reach the Projection.
 func TestForeignCacheFilesAreDiscarded(t *testing.T) {

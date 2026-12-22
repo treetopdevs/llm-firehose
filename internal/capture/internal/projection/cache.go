@@ -1028,7 +1028,7 @@ func loadCheckpoint(root, stem, spoolDir string, covered []cachedFileMeta) (*Pro
 			w.sessions[worktreeSessionKey{copySe.Source, copySe.SessionID}] = &copySe
 		}
 		for _, p := range sw.Paths {
-			w.paths[ix.intern(p)] = struct{}{}
+			w.paths[p] = struct{}{} // not interned, as in addPath: evicted paths must be freeable
 		}
 		if len(w.paths) == maxWorktreePathGuard {
 			w.pathHeap = make(pathMaxHeap, 0, len(w.paths))
