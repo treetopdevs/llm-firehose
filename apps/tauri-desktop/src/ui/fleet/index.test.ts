@@ -2351,4 +2351,52 @@ describe("Fleet Map failure marker", () => {
     await panel.refresh();
     expect(q(".fleet-failure-mark.changed")).toHaveLength(1);
   });
+
+  const pendingFailure = () => ({ ...S.workA(), state: "needs_input" as const, pending: { ...S.needA().pending!, event_id: "e-sw-failure", kind: "failure" } });
+  const otherNeed = () => att({ id: "sb2", repo_id: "repoA", worktree_id: "wt-open", waitMs: 3 * MIN });
+
+  test("changes the failure does not explain still flash beside the pulse", async () => {
+    const { panel, data, q, byKey } = setup();
+    data.sessions = [S.needA(), S.workA()];
+    await panel.activate();
+    showEverything(panel);
+    data.sessions = [S.needA(), { ...S.workA(), state: "failed" }, otherNeed()];
+    data.wt = FIXTURE_ROWS.map((w) => (w.worktree_id === "wt-landed" ? { ...w, state: "gone" as const } : w));
+    await panel.refresh();
+    const repo = byKey(key("row", "repoA"));
+    expect(q(".changed")).toEqual([
+      repo,
+      repo.querySelector(".fleet-failure-mark"),
+      byKey(key("fork", "repoA", "wt-open")),
+      byKey(key("fork", "repoA", "wt-landed")),
+      byKey(needKey("claude-code", "sb2")),
+    ]);
+  });
+
+  test("a pending failure flashes nothing but the marker", async () => {
+    const { panel, data, q, byKey } = setup();
+    data.sessions = [S.needA(), S.workA()];
+    await panel.activate();
+    showEverything(panel);
+    data.sessions = [S.needA(), pendingFailure()];
+    await panel.refresh();
+    expect(byKey(needKey("claude-code", "sw"))).toBeDefined();
+    expect(q(".changed")).toEqual([byKey(key("row", "repoA")).querySelector(".fleet-failure-mark")]);
+  });
+
+  test("a pending failure does not hide another request arriving with it", async () => {
+    const { panel, data, q, byKey } = setup();
+    data.sessions = [S.needA(), S.workA()];
+    await panel.activate();
+    showEverything(panel);
+    data.sessions = [S.needA(), pendingFailure(), otherNeed()];
+    await panel.refresh();
+    const repo = byKey(key("row", "repoA"));
+    expect(q(".changed")).toEqual([
+      repo,
+      repo.querySelector(".fleet-failure-mark"),
+      byKey(key("fork", "repoA", "wt-open")),
+      byKey(needKey("claude-code", "sb2")),
+    ]);
+  });
 });

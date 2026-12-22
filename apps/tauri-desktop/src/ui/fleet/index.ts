@@ -242,7 +242,8 @@ export function createFleet(deps: FleetDeps): FleetPanel {
   const dwellRefs = new WeakMap<Element, Record<"label" | "where" | "status" | "bar" | "age" | "text", HTMLElement>>();
   const prevStates = new Map<string, string>();
   let workingSessions = new Set<string>();
-  const failurePulses = new Set<string>();
+  /** Row id to the sessions seen failing since the last draw. */
+  const failurePulses = new Map<string, Set<string>>();
   const expiry = new Map<Element, ReturnType<typeof setTimeout>>();
   let mapEntries: Array<{ row: FleetRow; refs: RowRefs; needs: Array<{ need: FleetNeed; refs: NeedRefs; node: Element }>; kids: Array<{ fork: FleetFork; refs: ForkRefs }> }> = [];
 
@@ -624,10 +625,11 @@ export function createFleet(deps: FleetDeps): FleetPanel {
     if (old !== undefined) clearTimeout(old);
     expiry.set(node, setTimeout(() => { expiry.delete(node); setClass(node, "changed", false); }, CHANGE_MS));
   }
-  function track(key: string, sig: string, node: Element, animate = true): void {
+  /** `pulsed` lists earlier signatures that differ from `sig` only by a failure the marker already pulses for. */
+  function track(key: string, sig: string, node: Element, pulsed: string[] = []): void {
     const prev = prevStates.get(key);
     prevStates.set(key, sig);
-    if (animate && primed && prev !== sig) flash(node);
+    if (primed && prev !== sig && !pulsed.includes(prev!)) flash(node);
   }
 
   function updateTimes(row: FleetRow, refs: RowRefs, now: number): void {
@@ -743,8 +745,9 @@ export function createFleet(deps: FleetDeps): FleetPanel {
     setClass(node, "norepo", !!row.noRepo);
     setClass(node, "failed", row.failed);
     setAttr(refs.failure, "hidden", row.failed ? null : "");
-    const failurePulse = row.failed && failurePulses.has(row.id);
-    if (failurePulse) flash(refs.failure);
+    const pulse = row.failed ? failurePulses.get(row.id) : undefined;
+    if (pulse) flash(refs.failure);
+    const pulseNeeds = row.needs.filter((n) => pulse?.has(n.key));
     setClass(node, "current", sc.project === row.id);
     setClass(node, "selected", selRow === row.id);
     setAttr(refs.head, "aria-disabled", navigable ? null : "true");
@@ -758,7 +761,8 @@ export function createFleet(deps: FleetDeps): FleetPanel {
     setText(refs.counts, summarize(row).text);
     setAttr(refs.counts, "title", "worktrees by status; unknown means no recent evidence was captured" + (row.goneUnknown > 0 ? `\n${row.goneUnknown} gone (age unknown)` : ""));
     updateTimes(row, refs, now);
-    track("row:" + row.id, rowSig(row), node, !failurePulse);
+    const needsBefore = row.needsCount - pulseNeeds.length;
+    track("row:" + row.id, rowSig(row), node, pulse && [false, true].map((failed) => rowSig({ ...row, needsCount: needsBefore, failed })));
 
     // A start of "open" needs the attention snapshot: until it has answered (or failed), a needs you worktree cannot be known.
     // /attention answering first leaves a provisional row with no worktrees, so the choice also waits for /worktrees (or its absence).
@@ -810,7 +814,7 @@ export function createFleet(deps: FleetDeps): FleetPanel {
       setText(fr.label, f.short);
       setText(fr.doing, doingOf(row, f));
       setText(fr.age, ageOfFork(f, now));
-      track("fork:" + row.id + "|" + f.id, forkSig(f), k.node, !failurePulse);
+      track("fork:" + row.id + "|" + f.id, forkSig(f), k.node, [forkSig({ ...f, needs: f.needs - pulseNeeds.filter((n) => n.worktreeId === f.id).length })]);
       kidEntries.push({ fork: f, refs: fr });
       return k.node;
     });
@@ -855,7 +859,8 @@ export function createFleet(deps: FleetDeps): FleetPanel {
       setText(nr.label, n.label);
       setText(nr.summary, n.summary);
       updateNeedTimes(n, nr, k.node);
-      track("need:" + n.key, `need|${n.failed}`, k.node, !failurePulse);
+      if (pulse?.has(n.key)) prevStates.set("need:" + n.key, `need|${n.failed}`);
+      else track("need:" + n.key, `need|${n.failed}`, k.node);
       return { need: n, refs: nr, node: k.node };
     });
     reconcile(refs.queue, needEntries.map((e) => e.node));
@@ -1112,7 +1117,7 @@ export function createFleet(deps: FleetDeps): FleetPanel {
           if (!s.pending && s.state === "working") nextWorking.add(key);
           if (encoding !== "map" || !workingSessions.has(key) || !isFailure(s)) continue;
           const repo = s.repo_id || (s.pending ? NOREPO_KEY : undefined);
-          if (repo !== undefined) failurePulses.add(repo);
+          if (repo !== undefined) failurePulses.set(repo, (failurePulses.get(repo) ?? new Set()).add(key));
         }
         workingSessions = nextWorking;
         recompute();
