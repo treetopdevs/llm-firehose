@@ -126,7 +126,7 @@ func (m Model) viewHeader() string {
 		parts = append(parts, dimStyle.Render("filter: ")+f)
 	}
 	if m.search {
-		parts = append(parts, "search: "+m.buf+"█")
+		parts = append(parts, "search: "+stripControl(m.buf)+"█")
 	}
 	// Last, because its reason is the one part of unbounded length: a long one
 	// must not push the reader's place off a narrow terminal.
@@ -143,7 +143,7 @@ func (m Model) viewHeader() string {
 func (m Model) filterLabel() string {
 	var parts []string
 	if m.filter.Source != "" {
-		parts = append(parts, "source="+m.filter.Source)
+		parts = append(parts, "source="+stripControl(m.filter.Source))
 	}
 	if m.filter.Category != "" {
 		parts = append(parts, "category="+string(m.filter.Category))
@@ -275,7 +275,7 @@ func stateLabel(state string) string {
 	case "":
 		return strings.Repeat(" ", stateWidth)
 	default:
-		return dimStyle.Render(padRight(state, stateWidth))
+		return dimStyle.Render(padRight(fit(stripControl(state), stateWidth), stateWidth))
 	}
 }
 
@@ -934,6 +934,8 @@ var ansiEscape = regexp.MustCompile(`\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]
 
 // stripControl removes terminal control sequences and control characters so
 // event-derived text cannot steer the terminal. Tabs and newlines become spaces.
+// Bidi embeddings, overrides and isolates and the line and paragraph separators
+// go too: they reorder or break a line without being control characters.
 func stripControl(s string) string {
 	s = ansiEscape.ReplaceAllString(s, "")
 	return strings.Map(func(r rune) rune {
@@ -941,7 +943,7 @@ func stripControl(s string) string {
 		case '\t', '\n', '\r':
 			return ' '
 		}
-		if unicode.IsControl(r) {
+		if unicode.IsControl(r) || (r >= 0x2028 && r <= 0x202e) || (r >= 0x2066 && r <= 0x2069) {
 			return -1
 		}
 		return r
