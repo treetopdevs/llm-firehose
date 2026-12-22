@@ -1,5 +1,11 @@
 # Codex rollout fixtures
 
+`completed_messages.jsonl` contains three event_msg records from one local
+Codex rollout on 2026-12-21. Only the completed user, commentary and final
+message items were retained. Thread, turn and item IDs and message text
+were replaced with fixture markers. Field names, casing, timing, ordinals
+and token counts are unchanged.
+
 `rollout_current_sanitized.jsonl` was captured from Codex Desktop 0.144.5 on
 macOS arm64 on 2026-07-24 using an isolated `CODEX_HOME`. Transport: the
 durable rollout JSONL session file Codex writes under

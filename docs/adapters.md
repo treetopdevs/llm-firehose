@@ -157,6 +157,13 @@ approval, permission, collaboration, and sandbox settings. Tool starts and
 ends preserve `turn_id` and `call_id`. Output is normalized to a top-level
 string before privacy filtering.
 
+Newer rollouts can deliver chat via `item_completed`. These events retain
+their existing meta category, item identifiers and metadata summary.
+For `UserMessage` and `AgentMessage` only, text parts are joined with
+newlines into `payload.message` before privacy filtering. The assistant
+phase, when observed, distinguishes commentary from a final answer.
+Existing spooled items without text stay unchanged.
+
 Duplicate `response_item` messages, reasoning/encrypted reasoning, instruction
 bodies, and complete world-state contents are skipped. World state emits only
 changed section names and the full/update flag. Unknown meaningful record

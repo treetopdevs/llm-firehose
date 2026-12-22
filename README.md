@@ -99,6 +99,14 @@ way until opened. The All projects and Project views need a daemon that serves
 `firehosed` as a sidecar and spawns it when no daemon is already running — a
 daemon you run yourself always wins.
 
+**Chat replay.** Open a session’s **Score** and turn on **Transcript**.
+Play or step through the timeline to follow the conversation, or click a
+message time to pause and jump to that event. The pane reads saved text
+on demand. Claude Code hooks provide prompts and final replies in full
+mode. Codex can also provide progress messages. Balanced mode shortens
+long Codex text and minimal mode keeps no message bodies. Older Codex
+sessions may have only final replies. Replay never imports missing history.
+
 **Actions.** Click a repository's **Actions** button, or right-click / press `.`
 (also `ContextMenu` / `Shift+F10`) on a worktree, lane, bead or session in Fleet
 or Project, to open one shared action menu: open in
