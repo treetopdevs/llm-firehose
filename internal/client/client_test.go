@@ -21,6 +21,7 @@ import (
 	"agentfirehose/internal/event"
 	"agentfirehose/internal/privacy"
 	"agentfirehose/internal/testsupport/capturehistory"
+	"agentfirehose/internal/transition"
 )
 
 func testDaemon(t *testing.T) (*httptest.Server, config.Config) {
@@ -277,6 +278,9 @@ func TestFeedRefreshesSessionAttentionAfterStreamInterruption(t *testing.T) {
 	}
 	select {
 	case ev := <-feed:
+		if frames, ok := transition.Batch(ev); ok && len(frames) == 1 {
+			ev = frames[0]
+		}
 		if ev.Source != "firehose" || ev.Name != "state.transition" ||
 			ev.SessionID != "attention" || ev.Payload["state"] != "working" {
 			t.Fatalf("attention reconciliation = %+v", ev)

@@ -2,7 +2,9 @@
 package tui
 
 import (
+	"cmp"
 	"fmt"
+	"slices"
 	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
@@ -495,6 +497,22 @@ func (m Model) visibleRows() []store.Row {
 
 // noteAttention applies engine-owned, live-only Projection transitions.
 func (m Model) noteAttention(ev event.Event) {
+	if frames, ok := transition.Batch(ev); ok {
+		// Evict once, after the whole snapshot is in.
+		for _, frame := range frames {
+			m.applyAttention(frame)
+		}
+		m.boundAttention()
+		return
+	}
+	m.applyAttention(ev)
+	// Only a transition can add a session or make one evictable.
+	if isTransition(ev) {
+		m.boundAttention()
+	}
+}
+
+func (m Model) applyAttention(ev event.Event) {
 	if ev.SessionID == "" || m.attention == nil {
 		return
 	}
@@ -618,27 +636,27 @@ func (m Model) noteAttention(ev event.Event) {
 		Source: source, Agent: agent, Where: where, Last: last,
 		HasError: hasError,
 	}
-	m.boundAttention()
 }
 
 // boundAttention evicts the stalest routine entries past attentionCap.
 // Sessions that need you are never evicted.
 func (m Model) boundAttention() {
-	for len(m.attention) > attentionCap {
-		victim, found := "", false
-		var oldest time.Time
-		for id, a := range m.attention {
-			if a.State == stateNeedsInput {
-				continue
-			}
-			if !found || a.Since.Before(oldest) {
-				victim, oldest, found = id, a.Since, true
-			}
+	excess := len(m.attention) - attentionCap
+	if excess <= 0 {
+		return
+	}
+	routine := make([]string, 0, len(m.attention))
+	for id, a := range m.attention {
+		if a.State != stateNeedsInput {
+			routine = append(routine, id)
 		}
-		if !found {
-			return
-		}
-		delete(m.attention, victim)
+	}
+	// Stalest first; one sort, since a startup snapshot can hold thousands.
+	slices.SortFunc(routine, func(a, b string) int {
+		return cmp.Or(m.attention[a].Since.Compare(m.attention[b].Since), cmp.Compare(a, b))
+	})
+	for _, id := range routine[:min(excess, len(routine))] {
+		delete(m.attention, id)
 	}
 }
 

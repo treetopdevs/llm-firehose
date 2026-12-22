@@ -153,13 +153,8 @@ func pump(ctx context.Context, source Source, current live, reconcileLimit int, 
 					break
 				}
 			}
-			if delivered {
-				for _, ev := range sessionTransitions(sessions) {
-					if !send(ctx, out, ev) {
-						delivered = false
-						break
-					}
-				}
+			if delivered && len(sessions) > 0 {
+				delivered = send(ctx, out, sessionSnapshot(sessions))
 			}
 			if !delivered {
 				next.cancel()
@@ -221,17 +216,17 @@ func sleep(ctx context.Context, d time.Duration) bool {
 	}
 }
 
-func sessionTransitions(sessions []Session) []event.Event {
-	out := make([]event.Event, 0, len(sessions))
-	for _, session := range sessions {
-		out = append(out, transition.Reconciled(transition.Snapshot{
+func sessionSnapshot(sessions []Session) event.Event {
+	out := make([]transition.Snapshot, len(sessions))
+	for i, session := range sessions {
+		out[i] = transition.Snapshot{
 			SessionID: session.ID, Source: session.Source,
 			Agent: session.Agent, Repo: session.Repo, CWD: session.CWD,
 			State: session.State, Reason: session.StateReason, HasError: session.HasError,
 			Since: session.StateSince, LastTime: session.LastTime,
-		}))
+		}
 	}
-	return out
+	return transition.ReconciledBatch(out)
 }
 
 type seenIDs struct {

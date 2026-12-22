@@ -97,18 +97,23 @@ func TestReconnectWaitsForSessionSnapshot(t *testing.T) {
 	if got.ID != recovered.ID {
 		t.Fatalf("recovered event = %+v", got)
 	}
-	transition := recv(t, sub.Events)
-	if transition.Source != "firehose" || transition.Name != "state.transition" || transition.SessionID != "attention" {
-		t.Fatalf("transition = %+v", transition)
+	snapshot := recv(t, sub.Events)
+	frames, ok := transition.Batch(snapshot)
+	if !ok || len(frames) != 1 {
+		t.Fatalf("snapshot = %+v", snapshot)
 	}
-	if transition.Agent != "claude" || transition.Repo != "org/repo" || transition.CWD != "/home/me/dev/repo" {
-		t.Fatalf("transition identity = %+v", transition)
+	state := frames[0]
+	if state.Source != "firehose" || state.Name != "state.transition" || state.SessionID != "attention" {
+		t.Fatalf("transition = %+v", state)
 	}
-	if transition.Time != since || transition.Payload["state"] != "working" || transition.Payload["reason"] != "tool running" {
-		t.Fatalf("transition state = %+v", transition)
+	if state.Agent != "claude" || state.Repo != "org/repo" || state.CWD != "/home/me/dev/repo" {
+		t.Fatalf("transition identity = %+v", state)
 	}
-	if transition.Payload["has_error"] != true || transition.Payload["last_time"] != last || transition.Payload["source"] != "claude-code" || transition.Payload["reconciled"] != true {
-		t.Fatalf("transition payload = %+v", transition.Payload)
+	if state.Time != since || state.Payload["state"] != "working" || state.Payload["reason"] != "tool running" {
+		t.Fatalf("transition state = %+v", state)
+	}
+	if state.Payload["has_error"] != true || state.Payload["last_time"] != last || state.Payload["source"] != "claude-code" || state.Payload["reconciled"] != true {
+		t.Fatalf("transition payload = %+v", state.Payload)
 	}
 }
 
@@ -152,6 +157,36 @@ func TestReconnectDeliversOnlyWhatArrivedAfterOpen(t *testing.T) {
 	src.emit(event.Event{ID: "sentinel"})
 	if got := recv(t, sub.Events); got.ID != "sentinel" {
 		t.Fatalf("after recovery %s, want the sentinel", got.ID)
+	}
+}
+
+// Bubble Tea redraws once per frame, so a reload must not cost one frame per
+// session the daemon knows about.
+func TestReconnectSendsSessionSnapshotAsOneFrame(t *testing.T) {
+	src := &script{}
+	for i := range 1000 {
+		src.sessions = append(src.sessions, Session{ID: fmt.Sprintf("s%04d", i), State: "idle"})
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	sub, err := Open(ctx, src, 500, 10000)
+	if err != nil {
+		t.Fatal(err)
+	}
+	src.drop()
+
+	snapshot := recv(t, sub.Events)
+	src.emit(event.Event{ID: "sentinel"})
+	frames := 1
+	for recv(t, sub.Events).ID != "sentinel" {
+		frames++
+	}
+	if frames != 1 {
+		t.Fatalf("session snapshot took %d frames, want 1", frames)
+	}
+	if !transition.IsReconciled(snapshot) {
+		t.Fatalf("snapshot frame = %+v", snapshot)
 	}
 }
 

@@ -17,6 +17,7 @@ import (
 	"agentfirehose/internal/daemon"
 	"agentfirehose/internal/event"
 	"agentfirehose/internal/privacy"
+	"agentfirehose/internal/transition"
 )
 
 type feedSource struct{ event event.Event }
@@ -182,6 +183,9 @@ func TestEngineFeedReconcilesProjectedAttentionAfterOverflow(t *testing.T) {
 	for {
 		select {
 		case ev := <-feed.Events:
+			if frames, ok := transition.Batch(ev); ok && len(frames) == 1 {
+				ev = frames[0]
+			}
 			if ev.Source == "firehose" && ev.Name == "state.transition" &&
 				ev.SessionID == "attention-session" && ev.Payload["state"] == "working" {
 				// Codex review finding F3: a reconciliation snapshot must

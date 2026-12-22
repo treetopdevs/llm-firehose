@@ -624,3 +624,55 @@ func TestNeedsYouReasonStripsControlSequences(t *testing.T) {
 		t.Fatalf("expected sanitized reason in header:\n%s", header)
 	}
 }
+
+// The newest routine sessions survive the cap, and sessions that need you do not
+// make way for them.
+func TestPreloadSessionsKeepsNewestRoutineSessions(t *testing.T) {
+	sessions := []SessionAttention{
+		{ID: "old-question", State: stateNeedsInput, Since: t0.Add(-time.Hour)},
+	}
+	for i := range 3 * attentionCap {
+		sessions = append(sessions, SessionAttention{
+			ID: fmt.Sprintf("s%03d", i), State: "idle", Since: t0.Add(time.Duration(i) * time.Second),
+		})
+	}
+	m := newTestModel().PreloadSessions(sessions)
+	assertNewestRoutine(t, m)
+}
+
+func TestSnapshotFrameRestoresAttentionWithoutTimelineRows(t *testing.T) {
+	m := newTestModel()
+	m = push(m, stateTransition(1, "finished", "working", ""))
+	m = key(m, "space")
+	snapshots := []transition.Snapshot{
+		{SessionID: "finished", State: stateDone},
+		{SessionID: "old-question", State: stateNeedsInput, Since: t0.Add(-time.Hour)},
+	}
+	for i := range 3 * attentionCap {
+		snapshots = append(snapshots, transition.Snapshot{
+			SessionID: fmt.Sprintf("s%03d", i), State: "idle", Since: t0.Add(time.Duration(i) * time.Second),
+		})
+	}
+	events, unread := len(m.events), m.unread
+	m = push(m, transition.ReconciledBatch(snapshots))
+	assertNewestRoutine(t, m)
+	if len(m.events) != events || m.unread != unread {
+		t.Fatalf("snapshot reached the timeline: %d events, %d unread", len(m.events), m.unread)
+	}
+}
+
+func assertNewestRoutine(t *testing.T, m Model) {
+	t.Helper()
+	if len(m.attention) != attentionCap {
+		t.Fatalf("tracked %d sessions, want %d", len(m.attention), attentionCap)
+	}
+	if _, ok := m.attention["old-question"]; !ok {
+		t.Fatal("a session that needs you was evicted")
+	}
+	// One slot is taken by the question; the rest are the newest routine ones.
+	for i := 3*attentionCap - (attentionCap - 1); i < 3*attentionCap; i++ {
+		if _, ok := m.attention[fmt.Sprintf("s%03d", i)]; !ok {
+			t.Fatalf("newest routine session s%03d was evicted", i)
+		}
+	}
+}
