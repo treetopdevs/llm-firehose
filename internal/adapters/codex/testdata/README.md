@@ -51,3 +51,14 @@ Values (IDs, paths, prompt/command text) were replaced with sanitized markers
 when the payloads were inlined. The standalone per-payload capture files were
 not retained, so the rollout capture corpus is the provenance record for these
 shapes; no shape was invented.
+
+## Subagent rollout
+
+`rollout_subagent_granular_sanitized.jsonl` holds records captured from Codex
+CLI 0.179.0 rollouts: a spawned subagent's own `session_meta`, the copy of its
+parent's `session_meta` that follows it, its `task_started`, and
+`thread_settings_applied` / `turn_context` records with an object
+`approval_policy`. The excerpt is not contiguous: the last two records come from
+other turns or rollouts. Every id, path, name, message, instruction, repository
+value and timestamp was replaced with a placeholder; keys, types and enum values
+are as captured.

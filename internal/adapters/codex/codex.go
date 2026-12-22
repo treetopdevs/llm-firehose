@@ -67,6 +67,26 @@ type eventMsgPayload struct {
 	Item          json.RawMessage `json:"item"`
 }
 
+// variantName reads a field Codex writes either as a plain string or as an
+// object naming one variant ({"granular":{...}}, {"subagent":{...}}). Anything
+// else reads as empty rather than failing the whole record.
+type variantName string
+
+func (v *variantName) UnmarshalJSON(data []byte) error {
+	var text string
+	if json.Unmarshal(data, &text) == nil {
+		*v = variantName(text)
+		return nil
+	}
+	var object map[string]json.RawMessage
+	if json.Unmarshal(data, &object) == nil && len(object) == 1 {
+		for name := range object {
+			*v = variantName(name)
+		}
+	}
+	return nil
+}
+
 type callContext struct {
 	name     string
 	category event.Category
@@ -222,34 +242,53 @@ func (p *FileParser) base(rl rolloutLine, cat event.Category, name string) *even
 
 func (p *FileParser) parseSessionMeta(rl rolloutLine) (*event.Event, error) {
 	var m struct {
-		ID         string `json:"id"`
-		CWD        string `json:"cwd"`
-		Originator string `json:"originator"`
-		CLIVersion string `json:"cli_version"`
-		Source     string `json:"source"`
+		ID             string          `json:"id"`
+		CWD            string          `json:"cwd"`
+		Originator     string          `json:"originator"`
+		CLIVersion     string          `json:"cli_version"`
+		ParentThreadID string          `json:"parent_thread_id"`
+		Source         json.RawMessage `json:"source"`
 	}
 	if err := json.Unmarshal(rl.Payload, &m); err != nil {
 		return nil, err
 	}
+	// A rollout belongs to its first session_meta. A subagent rollout copies
+	// its parent's session_meta after its own; that one is not this session.
+	if p.sessionID != "" && m.ID != p.sessionID {
+		return nil, nil
+	}
 	p.sessionID, p.cwd = m.ID, m.CWD
+	var source variantName
+	var spawned struct {
+		Subagent struct {
+			ThreadSpawn struct {
+				ParentThreadID string `json:"parent_thread_id"`
+			} `json:"thread_spawn"`
+		} `json:"subagent"`
+	}
+	if len(m.Source) > 0 {
+		_ = source.UnmarshalJSON(m.Source)
+		_ = json.Unmarshal(m.Source, &spawned) // string sources carry no parent
+	}
 	ev := p.base(rl, event.CategorySession, "session_meta")
+	ev.ParentID = firstNonEmpty(spawned.Subagent.ThreadSpawn.ParentThreadID, m.ParentThreadID)
 	ev.Severity = event.SeverityNotice
 	ev.Summary = fmt.Sprintf("codex session started (%s %s)", m.Originator, m.CLIVersion)
 	ev.Payload["originator"] = m.Originator
 	ev.Payload["cli_version"] = m.CLIVersion
-	ev.Payload["session_source"] = m.Source
+	ev.Payload["session_source"] = string(source)
 	return ev, nil
 }
 
 func (p *FileParser) parseTurnContext(rl rolloutLine) (*event.Event, error) {
 	var m struct {
-		TurnID            string `json:"turn_id"`
-		CWD               string `json:"cwd"`
-		Model             string `json:"model"`
-		Effort            string `json:"effort"`
-		ApprovalPolicy    string `json:"approval_policy"`
-		ApprovalsReviewer string `json:"approvals_reviewer"`
-		Personality       string `json:"personality"`
+		TurnID            string      `json:"turn_id"`
+		CWD               string      `json:"cwd"`
+		Model             string      `json:"model"`
+		Effort            string      `json:"effort"`
+		ApprovalPolicy    variantName `json:"approval_policy"`
+		ApprovalsReviewer string      `json:"approvals_reviewer"`
+		Personality       string      `json:"personality"`
 		SandboxPolicy     struct {
 			Type string `json:"type"`
 		} `json:"sandbox_policy"`
@@ -268,10 +307,10 @@ func (p *FileParser) parseTurnContext(rl rolloutLine) (*event.Event, error) {
 	}
 	ev := p.base(rl, event.CategoryMeta, "turn_context")
 	ev.TurnID = m.TurnID
-	ev.Summary = compactJoin(m.Model, m.Effort, m.SandboxPolicy.Type, approvals(m.ApprovalPolicy))
+	ev.Summary = compactJoin(m.Model, m.Effort, m.SandboxPolicy.Type, approvals(string(m.ApprovalPolicy)))
 	ev.Payload["model"] = m.Model
 	ev.Payload["effort"] = m.Effort
-	ev.Payload["approval_policy"] = m.ApprovalPolicy
+	ev.Payload["approval_policy"] = string(m.ApprovalPolicy)
 	ev.Payload["approvals_reviewer"] = m.ApprovalsReviewer
 	ev.Payload["sandbox_mode"] = m.SandboxPolicy.Type
 	ev.Payload["permission_mode"] = m.PermissionProfile.Type
@@ -469,12 +508,12 @@ func (p *FileParser) tokenCount(rl rolloutLine, infoRaw, limitsRaw json.RawMessa
 
 func (p *FileParser) threadSettings(rl rolloutLine, raw json.RawMessage) (*event.Event, error) {
 	var s struct {
-		Model          string `json:"model"`
-		ServiceTier    string `json:"service_tier"`
-		ApprovalPolicy string `json:"approval_policy"`
-		CWD            string `json:"cwd"`
-		Effort         string `json:"reasoning_effort"`
-		Personality    string `json:"personality"`
+		Model          string      `json:"model"`
+		ServiceTier    string      `json:"service_tier"`
+		ApprovalPolicy variantName `json:"approval_policy"`
+		CWD            string      `json:"cwd"`
+		Effort         string      `json:"reasoning_effort"`
+		Personality    string      `json:"personality"`
 		Permission     struct {
 			Type string `json:"type"`
 		} `json:"permission_profile"`
@@ -486,11 +525,11 @@ func (p *FileParser) threadSettings(rl rolloutLine, raw json.RawMessage) (*event
 		return nil, err
 	}
 	ev := p.base(rl, event.CategoryMeta, "thread_settings_applied")
-	ev.Summary = "settings: " + compactJoin(s.Model, s.Effort, s.Permission.Type, approvals(s.ApprovalPolicy))
+	ev.Summary = "settings: " + compactJoin(s.Model, s.Effort, s.Permission.Type, approvals(string(s.ApprovalPolicy)))
 	ev.Payload["model"] = s.Model
 	ev.Payload["service_tier"] = s.ServiceTier
 	ev.Payload["effort"] = s.Effort
-	ev.Payload["approval_policy"] = s.ApprovalPolicy
+	ev.Payload["approval_policy"] = string(s.ApprovalPolicy)
 	ev.Payload["permission_mode"] = s.Permission.Type
 	ev.Payload["collaboration_mode"] = s.Collaboration.Mode
 	ev.Payload["personality"] = s.Personality

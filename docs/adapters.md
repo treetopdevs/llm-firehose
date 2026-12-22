@@ -142,6 +142,9 @@ Codex has two complementary observational transports:
   only the affected cursor. A corrupt checkpoint is quarantined, safely
   re-baselined, and surfaced as a warning instead of disabling capture.
   Rollouts are authoritative for streaming assistant commentary.
+  A rollout belongs to the session in its first `session_meta`. A subagent
+  rollout then copies its parent's `session_meta`, which is skipped; the
+  child's `session_meta` event carries the parent thread id in `parent_id`.
 - `firehose install codex` merges all current lifecycle, permission,
   compaction, subagent, and tool hooks into user-wide `~/.codex/hooks.json`.
   It preserves existing hooks, writes `hooks.json.bak`, and is idempotent;
