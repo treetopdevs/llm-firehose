@@ -16,6 +16,7 @@ import (
 	"strings"
 	"time"
 
+	"agentfirehose/internal/config"
 	"agentfirehose/internal/event"
 	"agentfirehose/internal/livesubscription"
 )
@@ -101,6 +102,28 @@ func (c *Client) Health(ctx context.Context) (Health, error) {
 	return h, err
 }
 
+// Config returns the daemon's effective runtime configuration.
+func (c *Client) Config(ctx context.Context) (config.Config, error) {
+	var cfg config.Config
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.BaseURL+"/config", nil)
+	if err != nil {
+		return cfg, err
+	}
+	resp, err := c.http.Do(req)
+	if err != nil {
+		return cfg, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return cfg, fmt.Errorf("client: GET /config: %s", resp.Status)
+	}
+	// Bounded: a hook reads this from whatever process holds the port.
+	err = json.NewDecoder(io.LimitReader(resp.Body, maxConfigBytes)).Decode(&cfg)
+	return cfg, err
+}
+
+const maxConfigBytes = 1 << 20
+
 // Recent returns up to limit most recent events, oldest first.
 func (c *Client) Recent(ctx context.Context, limit int) ([]event.Event, error) {
 	var evs []event.Event
@@ -124,9 +147,18 @@ func (c *Client) Emit(ctx context.Context, source string, r io.Reader) error {
 // additive `event` query parameter for sources whose payloads do not name
 // their own event (antigravity). An empty eventName omits the parameter.
 func (c *Client) EmitNamed(ctx context.Context, source, eventName string, r io.Reader) error {
+	return c.EmitAs(ctx, source, eventName, "", r)
+}
+
+// EmitAs is EmitNamed with the id the daemon should give the record, carried
+// in the additive `id` query parameter. An empty id omits the parameter.
+func (c *Client) EmitAs(ctx context.Context, source, eventName, id string, r io.Reader) error {
 	u := c.BaseURL + "/emit?source=" + url.QueryEscape(source)
 	if eventName != "" {
 		u += "&event=" + url.QueryEscape(eventName)
+	}
+	if id != "" {
+		u += "&id=" + url.QueryEscape(id)
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, u, r)
 	if err != nil {

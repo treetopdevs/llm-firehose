@@ -21,13 +21,13 @@ import type { UnitAction } from "../actions/model";
 import type { Roots } from "../actions/roots";
 import { formatAge } from "../../spark";
 import { deriveAirspace } from "../airspace/model";
-import { buildDwell, sessionKey } from "../dwell/model";
+import { buildDwell, liveSessions, sessionKey } from "../dwell/model";
 import type { DwellRow } from "../dwell/model";
 import { LANE_WINDOWS_MS, SEP, buildLanes, decodeLaneId } from "../lanes/model";
 import type { SessionDirectory } from "../../session-directory";
-import { needYouCount } from "../../needs";
+import { isFailure, needYouCount } from "../../needs";
 import { airspaceBands, lanesStrip, qualifyLaneInput } from "./encodings";
-import { FORK_GLYPH, IDLE_MARK, NEEDS_MARK, NO_DATA_MARK, NO_PROJECT_MARK } from "../../glyphs";
+import { ERROR_MARK, FORK_GLYPH, IDLE_MARK, NEEDS_MARK, NO_DATA_MARK, NO_PROJECT_MARK } from "../../glyphs";
 import { ENCODINGS, KIND_WORD, NOREPO_KEY, isHostEncoding, buildFleet, childrenOf, forkAriaLabel, longestWaiting, nextNeed, rangeBuckets, repoBuckets, restOf, rowActiveIn, signature, stripOf, summarize } from "./model";
 import type { Encoding, FleetFork, HostEncoding, FleetNeed, FleetOrder, FleetResult, FleetRow } from "./model";
 
@@ -151,7 +151,7 @@ function guard<T>(p: Promise<T>, signal: AbortSignal): Promise<T> {
   });
 }
 
-interface RowRefs { head: HTMLElement; disclose: HTMLButtonElement | undefined; glyph: HTMLElement; label: HTMLElement; needs: HTMLElement; dwell: HTMLElement; counts: HTMLElement; spark: HTMLElement; last: HTMLElement; forks: HTMLElement; rest: HTMLElement; restText: HTMLElement; showAll: HTMLButtonElement; queue: HTMLElement }
+interface RowRefs { head: HTMLElement; disclose: HTMLButtonElement | undefined; glyph: HTMLElement; label: HTMLElement; failure: HTMLElement; needs: HTMLElement; dwell: HTMLElement; counts: HTMLElement; spark: HTMLElement; last: HTMLElement; forks: HTMLElement; rest: HTMLElement; restText: HTMLElement; showAll: HTMLButtonElement; queue: HTMLElement }
 interface ForkRefs { mark: HTMLElement; state: HTMLElement; label: HTMLElement; doing: HTMLElement; age: HTMLElement }
 interface NeedRefs { label: HTMLElement; dwell: HTMLElement; summary: HTMLElement }
 
@@ -241,6 +241,11 @@ export function createFleet(deps: FleetDeps): FleetPanel {
   const forkRefs = new WeakMap<Element, ForkRefs>();
   const dwellRefs = new WeakMap<Element, Record<"label" | "where" | "status" | "bar" | "age" | "text", HTMLElement>>();
   const prevStates = new Map<string, string>();
+  let workingSessions = new Set<string>();
+  /** Row id to the sessions seen failing since the last draw. */
+  const failurePulses = new Map<string, Set<string>>();
+  /** Where each need was last drawn, "row|worktree"; only current while prevStates holds the need. */
+  const needPlaces = new Map<string, string>();
   const expiry = new Map<Element, ReturnType<typeof setTimeout>>();
   let mapEntries: Array<{ row: FleetRow; refs: RowRefs; needs: Array<{ need: FleetNeed; refs: NeedRefs; node: Element }>; kids: Array<{ fork: FleetFork; refs: ForkRefs }> }> = [];
 
@@ -499,8 +504,19 @@ export function createFleet(deps: FleetDeps): FleetPanel {
     return "";
   }
 
+  /** A held redraw can outlast a failure: only a session still live and failing in that row keeps its pulse. */
+  function prunePulses(now: number): void {
+    if (failurePulses.size === 0) return;
+    const failing = new Map(liveSessions(att ?? [], now).filter(({ s }) => isFailure(s)).map(({ s }) => [sessionKey(s), pulseRow(s)]));
+    for (const [repo, keys] of failurePulses) {
+      for (const key of keys) if (failing.get(key) !== repo) keys.delete(key);
+      if (keys.size === 0) failurePulses.delete(repo);
+    }
+  }
+
   function recompute(force = false): void {
     const now = nowFn();
+    prunePulses(now);
     attBy = new Map((att ?? []).map((s) => [sessionKey(s), s]));
     result = buildFleet({ worktrees: wt, sessions: att ?? [], now, order, resolveLabel, isTracked, resolvePath });
     order = result.order;
@@ -516,9 +532,10 @@ export function createFleet(deps: FleetDeps): FleetPanel {
     const key = [encoding, scopeKey(store.get()), selPart, signature(result), expansionKey(), encodingKey(now), windowKey(store.get()), encoding === "map" ? listing().rows.map((r) => r.id).join(SEP) : ""].join("\u0001");
     // A press just happened: data that would shift the rows waits until the double-click window has passed. A selection,
     // a toggle or any other act of the user's own is drawn at once.
-    if (!force && holdTimer !== undefined && encoding === "map" && key !== lastKey && selPart === lastSelPart) {
+    const pulse = encoding === "map" && failurePulses.size > 0;
+    if (!force && holdTimer !== undefined && encoding === "map" && (key !== lastKey || pulse) && selPart === lastSelPart) {
       redrawHeld = true;
-    } else if (force || key !== lastKey || encoding === "lanes" || encoding === "dwell") {
+    } else if (force || key !== lastKey || pulse || encoding === "lanes" || encoding === "dwell") {
       lastKey = key;
       lastSelPart = selPart;
       draw(now);
@@ -621,10 +638,11 @@ export function createFleet(deps: FleetDeps): FleetPanel {
     if (old !== undefined) clearTimeout(old);
     expiry.set(node, setTimeout(() => { expiry.delete(node); setClass(node, "changed", false); }, CHANGE_MS));
   }
-  function track(key: string, sig: string, node: Element): void {
+  /** `pulsed` lists earlier signatures that differ from `sig` only by a failure the marker already pulses for. */
+  function track(key: string, sig: string, node: Element, pulsed: Array<string | undefined> = []): void {
     const prev = prevStates.get(key);
     prevStates.set(key, sig);
-    if (primed && prev !== sig) flash(node);
+    if (primed && prev !== sig && !pulsed.includes(prev)) flash(node);
   }
 
   function updateTimes(row: FleetRow, refs: RowRefs, now: number): void {
@@ -647,6 +665,7 @@ export function createFleet(deps: FleetDeps): FleetPanel {
     setAttr(node, "aria-label", `${n.label}, waiting ${age}`);
   }
 
+  const pulseRow = (s: AttentionSession): string | undefined => s.repo_id || (s.pending ? NOREPO_KEY : undefined);
   const forkSig = (f: { state: string; idle: boolean; needs: number }): string => `${f.state}|${f.idle}|${f.needs}`;
   const rowSig = (r: FleetRow): string => `${r.needsCount}|${r.failed}|${r.known}`;
 
@@ -664,6 +683,7 @@ export function createFleet(deps: FleetDeps): FleetPanel {
         disclose,
         glyph: el("span", { class: "fleet-glyph", "aria-hidden": "true" }),
         label: el("span", { class: "fleet-row-label" }),
+        failure: el("span", { class: "fleet-failure-mark", "aria-hidden": "true", title: "Failed session" }, ERROR_MARK),
         needs: el("span", { class: "fleet-needs-count" }),
         dwell: el("span", { class: "fleet-dwell" }),
         counts: el("span", { class: "fleet-counts" }),
@@ -675,7 +695,7 @@ export function createFleet(deps: FleetDeps): FleetPanel {
         showAll: showAllBtn,
         queue: el("div", { class: "fleet-queue" }),
       };
-      head.append(refs.glyph, refs.label, refs.needs, refs.dwell, refs.counts, refs.spark, refs.last);
+      head.append(refs.glyph, refs.label, refs.failure, refs.needs, refs.dwell, refs.counts, refs.spark, refs.last);
       if (!row.noRepo) {
         head.setAttribute("data-unit", "repo");
         head.setAttribute("data-repo", row.id);
@@ -738,10 +758,19 @@ export function createFleet(deps: FleetDeps): FleetPanel {
     setClass(node, "fog", !row.known && !row.noRepo);
     setClass(node, "norepo", !!row.noRepo);
     setClass(node, "failed", row.failed);
+    setAttr(refs.failure, "hidden", row.failed ? null : "");
+    const pulse = row.failed ? failurePulses.get(row.id) : undefined;
+    if (pulse) {
+      setClass(refs.failure, "changed", false);
+      void refs.failure.offsetWidth; // reflow, so a ring still showing starts over
+      flash(refs.failure);
+    } else if (!row.failed) setClass(refs.failure, "changed", false); // showing it again must not restart the ring
+    // Only needs this failure adds here: one already drawn in the same place is part of the earlier signatures.
+    const addedByPulse = (place: string): FleetNeed[] => row.needs.filter((n) => pulse?.has(n.key) && !(prevStates.has("need:" + n.key) && needPlaces.get(n.key)?.startsWith(place)));
     setClass(node, "current", sc.project === row.id);
     setClass(node, "selected", selRow === row.id);
     setAttr(refs.head, "aria-disabled", navigable ? null : "true");
-    setAttr(refs.head, "aria-label", `${row.label}${row.needsCount ? `, ${needYouCount(row.needsCount)}` : ""}`);
+    setAttr(refs.head, "aria-label", `${row.label}${row.failed ? ", failed session" : ""}${row.needsCount ? `, ${needYouCount(row.needsCount)}` : ""}`);
     setClass(node, "unregistered", row.digest);
     const base = row.noRepo ? "Sessions waiting on you that carry no project" : row.known ? `${row.forks.length} worktrees` : "Seen in the needs-you snapshot only: no worktree data captured for this project";
     setAttr(refs.head, "title", row.digest ? `${base}\nunregistered: only a digest was recorded (balanced/minimal privacy, or the project is not registered)` : base);
@@ -751,7 +780,11 @@ export function createFleet(deps: FleetDeps): FleetPanel {
     setText(refs.counts, summarize(row).text);
     setAttr(refs.counts, "title", "worktrees by status; unknown means no recent evidence was captured" + (row.goneUnknown > 0 ? `\n${row.goneUnknown} gone (age unknown)` : ""));
     updateTimes(row, refs, now);
-    track("row:" + row.id, rowSig(row), node);
+    const needsBefore = row.needsCount - addedByPulse(row.id + "|").length;
+    const before: Array<string | undefined> = [false, true].map((failed) => rowSig({ ...row, needsCount: needsBefore, failed }));
+    // The no-project row holds only needs: with none before the failure, the failure is what created it.
+    if (row.noRepo && needsBefore === 0) before.push(undefined);
+    track("row:" + row.id, rowSig(row), node, pulse && before);
 
     // A start of "open" needs the attention snapshot: until it has answered (or failed), a needs you worktree cannot be known.
     // /attention answering first leaves a provisional row with no worktrees, so the choice also waits for /worktrees (or its absence).
@@ -803,7 +836,7 @@ export function createFleet(deps: FleetDeps): FleetPanel {
       setText(fr.label, f.short);
       setText(fr.doing, doingOf(row, f));
       setText(fr.age, ageOfFork(f, now));
-      track("fork:" + row.id + "|" + f.id, forkSig(f), k.node);
+      track("fork:" + row.id + "|" + f.id, forkSig(f), k.node, [forkSig({ ...f, needs: f.needs - addedByPulse(row.id + "|" + f.id + "|").filter((n) => n.worktreeId === f.id).length })]);
       kidEntries.push({ fork: f, refs: fr });
       return k.node;
     });
@@ -848,7 +881,9 @@ export function createFleet(deps: FleetDeps): FleetPanel {
       setText(nr.label, n.label);
       setText(nr.summary, n.summary);
       updateNeedTimes(n, nr, k.node);
-      track("need:" + n.key, `need|${n.failed}`, k.node);
+      needPlaces.set(n.key, row.id + "|" + (n.worktreeId ?? "") + "|");
+      if (pulse?.has(n.key)) prevStates.set("need:" + n.key, `need|${n.failed}`);
+      else track("need:" + n.key, `need|${n.failed}`, k.node);
       return { need: n, refs: nr, node: k.node };
     });
     reconcile(refs.queue, needEntries.map((e) => e.node));
@@ -866,6 +901,7 @@ export function createFleet(deps: FleetDeps): FleetPanel {
     const view = listing();
     const rows = view.rows.map((r) => rowNode(r, sc, seen, sigSeen, now));
     reconcile(list, rows);
+    failurePulses.clear(); // never replay a pulse on a later redraw or reveal
     // Rows behind a line keep their signatures, so revealing them is not mistaken for a state change.
     const drawn = new Set(view.rows);
     for (const r of result.rows) {
@@ -889,6 +925,7 @@ export function createFleet(deps: FleetDeps): FleetPanel {
       if (!seen.has(k) && !k.startsWith("dwell:")) nodes.delete(k);
     }
     for (const k of [...prevStates.keys()]) if (!seen.has(k) && !sigSeen.has(k)) prevStates.delete(k);
+    for (const k of [...needPlaces.keys()]) if (!prevStates.has("need:" + k)) needPlaces.delete(k);
     for (const k of [...nodes.keys()]) if (k.startsWith("dwell:")) nodes.delete(k);
   }
 
@@ -1041,6 +1078,7 @@ export function createFleet(deps: FleetDeps): FleetPanel {
 
   function setEncoding(next: Encoding): void {
     if (next === encoding || !ENCODINGS.includes(next)) return;
+    failurePulses.clear();
     const wasLanes = encoding === "lanes";
     deactivateHosts();
     encoding = next;
@@ -1097,11 +1135,23 @@ export function createFleet(deps: FleetDeps): FleetPanel {
       (d) => {
         if (!live()) return;
         att = d.sessions ?? []; attStale = false; attFailed = false;
+        const nextWorking = new Set<string>();
+        const seen = liveSessions(att, nowFn());
+        for (const { s } of seen) {
+          const key = sessionKey(s);
+          if (!s.pending && s.state === "working") nextWorking.add(key);
+          if (encoding !== "map" || !workingSessions.has(key) || !isFailure(s)) continue;
+          const repo = pulseRow(s);
+          if (repo !== undefined) failurePulses.set(repo, (failurePulses.get(repo) ?? new Set()).add(key));
+        }
+        workingSessions = nextWorking;
         recompute();
       },
       (e) => {
         if (!live()) return;
         attFailed = true; attStale = true;
+        workingSessions.clear();
+        failurePulses.clear();
         if (!connected && !isAbort(e)) failedOffline = true;
         recompute();
       },
@@ -1423,6 +1473,8 @@ export function createFleet(deps: FleetDeps): FleetPanel {
       lanesTimer = undefined;
       for (const [node, t] of expiry) { clearTimeout(t); setClass(node, "changed", false); }
       expiry.clear();
+      workingSessions.clear();
+      failurePulses.clear();
       loadCtl?.abort();
       loadToken++;
       inflight = false;

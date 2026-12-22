@@ -145,6 +145,12 @@ describe("motion that fights the pointer", () => {
     expect(body(top, ".transport-thumb")).not.toMatch(/transition/);
   });
 
+  test("the Fleet failure ring animates only the marker and is disabled by Reduce Motion", () => {
+    const css = readFileSync(resolve(process.cwd(), "src/styles.css"), "utf8");
+    expect(css).toMatch(/\.fleet \.fleet-failure-mark\.changed \{ animation: fleet-failure-pulse/);
+    expect(css).toMatch(/@media \(prefers-reduced-motion: reduce\) \{[^}]*\.fleet-failure-mark\.changed \{ animation: none/);
+  });
+
   test("the change flash settles on the row's own fill", () => {
     const css = readFileSync(resolve(process.cwd(), "src/styles.css"), "utf8");
     const flash = css.match(/@keyframes fleet-change \{[\s\S]*?\n\}/)?.[0] ?? "";

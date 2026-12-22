@@ -2298,3 +2298,246 @@ describe("select and open (MS-8)", () => {
     expect(panel.root.querySelector(".fleet-showall")!.getAttribute("aria-label")).toBe("Show fewer of the 20 other worktrees");
   });
 });
+
+describe("Fleet Map failure marker", () => {
+  test("pulses only the marker for the same session failing without pending evidence", async () => {
+    const { panel, data, q, byKey } = setup();
+    data.sessions = [S.workA()];
+    await panel.activate();
+    data.sessions = [{ ...S.workA(), state: "failed" }];
+    await panel.refresh();
+    const repo = byKey(key("row", "repoA"));
+    expect(repo.classList.contains("failed")).toBe(true);
+    expect(repo.querySelector(".fleet-row-head")?.getAttribute("aria-label")).toContain("failed session");
+    expect(repo.querySelector(".fleet-needs-count")?.textContent).toBe("");
+    expect(repo.querySelector(".fleet-counts")?.textContent).toBe("2 idle · 1 unknown · 1 landed · 1 never diverged · 1 gone");
+    expect(q(".changed")).toEqual([repo.querySelector(".fleet-failure-mark")]);
+    await vi.advanceTimersByTimeAsync(1600);
+    await panel.refresh();
+    expect(q(".changed")).toHaveLength(0);
+    expect(repo.querySelector(".fleet-failure-mark")?.hasAttribute("hidden")).toBe(false);
+  });
+
+  test.each(["initial failure", "working to idle", "different source", "missing snapshot", "request only", "failed refresh"])("%s does not pulse the failure marker", async (which) => {
+    const { panel, api, data, q } = setup();
+    const working = S.workA();
+    const failed = { ...working, state: "failed" as const };
+    data.sessions = [which === "initial failure" ? failed : working];
+    await panel.activate();
+    expect(q(".fleet-failure-mark.changed")).toHaveLength(0);
+    if (which === "missing snapshot") {
+      data.sessions = [];
+      await panel.refresh();
+    }
+    if (which === "failed refresh") {
+      api.attention.mockRejectedValueOnce(new Error("offline"));
+      await panel.refresh();
+    }
+    data.sessions = [which === "request only" ? { ...working, pending: S.needA().pending } :
+      which === "working to idle" ? { ...working, state: "idle" } :
+      which === "different source" ? { ...failed, source: "codex" } : failed];
+    await panel.refresh();
+    expect(q(".fleet-failure-mark.changed")).toHaveLength(0);
+  });
+
+  test("another failed session cannot mask a same-session transition", async () => {
+    const { panel, data, q } = setup();
+    const alreadyFailed = att({ id: "f0", repo_id: "repoA", state: "failed" });
+    const working = att({ id: "f1", repo_id: "repoA" });
+    data.sessions = [alreadyFailed, working, att({ ...working, id: "idle", state: "idle" })];
+    await panel.activate();
+    expect(q(".fleet-failure-mark.changed")).toHaveLength(0);
+    data.sessions = [alreadyFailed, { ...working, state: "failed" }, att({ ...working, id: "replacement" })];
+    await panel.refresh();
+    expect(q(".fleet-failure-mark.changed")).toHaveLength(1);
+  });
+
+  const pendingFailure = () => ({ ...S.workA(), state: "failed" as const, pending: { ...S.needA().pending!, event_id: "e-sw-failure", kind: "failure" } });
+  const otherNeed = () => att({ id: "sb2", repo_id: "repoA", worktree_id: "wt-open", waitMs: 3 * MIN });
+
+  test("changes the failure does not explain still flash beside the pulse", async () => {
+    const { panel, data, q, byKey } = setup();
+    data.sessions = [S.needA(), S.workA()];
+    await panel.activate();
+    showEverything(panel);
+    data.sessions = [S.needA(), { ...S.workA(), state: "failed" }, otherNeed()];
+    data.wt = FIXTURE_ROWS.map((w) => (w.worktree_id === "wt-landed" ? { ...w, state: "gone" as const } : w));
+    await panel.refresh();
+    const repo = byKey(key("row", "repoA"));
+    expect(q(".changed")).toEqual([
+      repo,
+      repo.querySelector(".fleet-failure-mark"),
+      byKey(key("fork", "repoA", "wt-open")),
+      byKey(key("fork", "repoA", "wt-landed")),
+      byKey(needKey("claude-code", "sb2")),
+    ]);
+  });
+
+  test("a pending failure flashes nothing but the marker", async () => {
+    const { panel, data, q, byKey } = setup();
+    data.sessions = [S.needA(), S.workA()];
+    await panel.activate();
+    showEverything(panel);
+    data.sessions = [S.needA(), pendingFailure()];
+    await panel.refresh();
+    expect(byKey(needKey("claude-code", "sw"))).toBeDefined();
+    expect(q(".changed")).toEqual([byKey(key("row", "repoA")).querySelector(".fleet-failure-mark")]);
+  });
+
+  test("a pending failure does not hide another request arriving with it", async () => {
+    const { panel, data, q, byKey } = setup();
+    data.sessions = [S.needA(), S.workA()];
+    await panel.activate();
+    showEverything(panel);
+    data.sessions = [S.needA(), pendingFailure(), otherNeed()];
+    await panel.refresh();
+    const repo = byKey(key("row", "repoA"));
+    expect(q(".changed")).toEqual([
+      repo,
+      repo.querySelector(".fleet-failure-mark"),
+      byKey(key("fork", "repoA", "wt-open")),
+      byKey(needKey("claude-code", "sb2")),
+    ]);
+  });
+
+  test("a failure that ends while the redraw is held neither pulses nor hides the request that follows it", async () => {
+    const { panel, data, q, byKey } = setup();
+    const alreadyFailed = att({ id: "f0", repo_id: "repoA", state: "failed" });
+    data.sessions = [alreadyFailed, S.workA()];
+    await panel.activate();
+    panel.root.dispatchEvent(new Event("pointerdown", { bubbles: true }));
+    data.sessions = [alreadyFailed, { ...S.workA(), state: "failed" }];
+    await panel.refresh();
+    data.sessions = [alreadyFailed, att({ ...S.workA(), state: "needs_input", waitMs: MIN })];
+    await panel.refresh();
+    await vi.advanceTimersByTimeAsync(700);
+    expect(q(".fleet-failure-mark.changed")).toHaveLength(0);
+    expect(byKey(key("row", "repoA")).classList.contains("changed")).toBe(true);
+    expect(byKey(needKey("claude-code", "sw")).classList.contains("changed")).toBe(true);
+  });
+
+  test("a row that exists only because of the failure flashes nothing but the marker", async () => {
+    const { panel, data, q, byKey } = setup();
+    const working = att({ id: "sn" });
+    data.sessions = [working];
+    await panel.activate();
+    data.sessions = [{ ...working, state: "failed", pending: { ...S.noRepo().pending!, kind: "failure" } }];
+    await panel.refresh();
+    expect(q(".changed")).toEqual([byKey(key("row", "__no_repo__")).querySelector(".fleet-failure-mark")]);
+  });
+
+  test("a hidden marker drops the pulse, so a later failure from idle does not replay it", async () => {
+    const { panel, data, q } = setup();
+    data.sessions = [S.workA()];
+    await panel.activate();
+    data.sessions = [{ ...S.workA(), state: "failed" }];
+    await panel.refresh();
+    data.sessions = [{ ...S.workA(), state: "idle" }];
+    await panel.refresh();
+    data.sessions = [{ ...S.workA(), state: "failed" }];
+    await panel.refresh();
+    expect(q(".fleet-failure-mark.changed")).toHaveLength(0);
+  });
+
+  test("a need already drawn is not discounted again when its failure pulses after a held redraw", async () => {
+    const { panel, data, q, byKey } = setup();
+    data.sessions = [pendingFailure()];
+    await panel.activate();
+    showEverything(panel);
+    panel.root.dispatchEvent(new Event("pointerdown", { bubbles: true }));
+    data.sessions = [S.workA()];
+    await panel.refresh();
+    data.sessions = [pendingFailure(), otherNeed()];
+    await panel.refresh();
+    await vi.advanceTimersByTimeAsync(700);
+    const repo = byKey(key("row", "repoA"));
+    expect(q(".changed")).toEqual([
+      repo,
+      repo.querySelector(".fleet-failure-mark"),
+      byKey(key("fork", "repoA", "wt-open")),
+      byKey(needKey("claude-code", "sb2")),
+    ]);
+  });
+
+  test("a held pulse does not stay on a project its session has left", async () => {
+    const { panel, data, q } = setup();
+    const alreadyFailed = att({ id: "f0", repo_id: "repoA", state: "failed" });
+    data.sessions = [alreadyFailed, S.workA()];
+    await panel.activate();
+    panel.root.dispatchEvent(new Event("pointerdown", { bubbles: true }));
+    data.sessions = [alreadyFailed, { ...S.workA(), state: "failed" }];
+    await panel.refresh();
+    data.sessions = [alreadyFailed, { ...S.workA(), state: "failed", repo_id: "repoB", worktree_id: "wt-b1" }];
+    await panel.refresh();
+    await vi.advanceTimersByTimeAsync(700);
+    expect(q(".fleet-failure-mark.changed")).toHaveLength(0);
+  });
+
+  test("a failure that expires while the redraw is held does not pulse", async () => {
+    const { panel, data, q } = setup();
+    const alreadyFailed = att({ id: "sf", repo_id: "repoA", worktree_id: "wt-open", state: "failed" });
+    const old = { ...S.workA().last!, time: new Date(NOW - 10 * MIN + 100).toISOString() };
+    data.sessions = [alreadyFailed, { ...S.workA(), last: old }];
+    await panel.activate();
+    panel.root.dispatchEvent(new Event("pointerdown", { bubbles: true }));
+    data.sessions = [alreadyFailed, { ...S.workA(), last: old, state: "failed" }];
+    await panel.refresh();
+    nowMs = NOW + 600;
+    await vi.advanceTimersByTimeAsync(700);
+    expect(q(".fleet-failure-mark:not([hidden])")).toHaveLength(1);
+    expect(q(".fleet-failure-mark.changed")).toHaveLength(0);
+  });
+
+  test("a second failure restarts the ring while the first is still showing", async () => {
+    const { panel, data, byKey } = setup();
+    const second = att({ id: "sw2", repo_id: "repoA" });
+    data.sessions = [S.workA(), second];
+    await panel.activate();
+    data.sessions = [{ ...S.workA(), state: "failed" }, second];
+    await panel.refresh();
+    const mark = byKey(key("row", "repoA")).querySelector(".fleet-failure-mark")!;
+    await vi.advanceTimersByTimeAsync(1000);
+    const changes: MutationRecord[] = [];
+    const classChanges = new MutationObserver((r) => changes.push(...r));
+    classChanges.observe(mark, { attributeFilter: ["class"] });
+    data.sessions = [{ ...S.workA(), state: "failed" }, { ...second, state: "failed" }];
+    await panel.refresh();
+    expect([...changes, ...classChanges.takeRecords()]).toHaveLength(2); // removed, then added: CSS starts the animation over
+    expect(mark.classList.contains("changed")).toBe(true);
+    classChanges.disconnect();
+  });
+
+  test("a failure in another worktree after a held redraw discounts that worktree, not the old one", async () => {
+    const { panel, data, q, byKey } = setup();
+    const idleWorktree = { worktree_id: "wt-idle" };
+    data.sessions = [att({ ...S.workA(), state: "needs_input", waitMs: MIN })];
+    await panel.activate();
+    showEverything(panel);
+    panel.root.dispatchEvent(new Event("pointerdown", { bubbles: true }));
+    data.sessions = [{ ...S.workA(), ...idleWorktree }];
+    await panel.refresh();
+    data.sessions = [{ ...pendingFailure(), ...idleWorktree }];
+    await panel.refresh();
+    await vi.advanceTimersByTimeAsync(700);
+    const moved = byKey(key("fork", "repoA", "wt-idle"));
+    expect(moved.classList.contains("changed")).toBe(false);
+    // The worktree it left did change: it no longer needs you.
+    expect(byKey(key("fork", "repoA", "wt-open")).classList.contains("changed")).toBe(true);
+    expect(q(".fleet-failure-mark.changed")).toHaveLength(1);
+  });
+
+  test("a worktree whose id starts another id is not taken for it", async () => {
+    const { panel, data, q, byKey } = setup();
+    data.sessions = [att({ ...S.workA(), worktree_id: "wt-open-old", state: "needs_input", waitMs: MIN })];
+    await panel.activate();
+    showEverything(panel);
+    panel.root.dispatchEvent(new Event("pointerdown", { bubbles: true }));
+    data.sessions = [S.workA()];
+    await panel.refresh();
+    data.sessions = [pendingFailure()];
+    await panel.refresh();
+    await vi.advanceTimersByTimeAsync(700);
+    expect(byKey(key("fork", "repoA", "wt-open")).classList.contains("changed")).toBe(false);
+    expect(q(".fleet-failure-mark.changed")).toHaveLength(1);
+  });
+});

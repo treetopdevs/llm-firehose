@@ -4,6 +4,7 @@ import (
 	"agentfirehose/internal/event"
 	"agentfirehose/internal/privacy"
 	"context"
+	"slices"
 	"testing"
 	"time"
 )
@@ -36,6 +37,44 @@ func TestTimelineStablePagingAndSourceScope(t *testing.T) {
 	scoped, _ := e.Timeline(context.Background(), TimelineQuery{RepoID: "repo", WorkspaceID: "one", Source: "codex", Limit: 10})
 	if len(scoped.Events) != 1 || scoped.Events[0].ID != "a" {
 		t.Fatalf("scope: %+v", scoped)
+	}
+}
+
+// A hook call whose client gave up is stored twice under one id: the fallback
+// first, stamped later, then the daemon's. A page break at the kept copy must
+// not let the other one onto the next page.
+func TestTimelineCursorKeepsDuplicateIDCollapsed(t *testing.T) {
+	e, err := New(Options{SpoolDir: t.TempDir(), Policy: privacy.ModeFull})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, ev := range []event.Event{
+		{ID: "older", Time: time.Unix(90, 0)},
+		{ID: "twice", Time: time.Unix(103, 0)},
+		{ID: "twice", Time: time.Unix(100, 0)},
+	} {
+		ev.Source, ev.Category = "claude-code", event.CategoryMeta
+		if _, err := e.Admit(context.Background(), ev); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var ids []string
+	query := TimelineQuery{Limit: 1}
+	for range 3 {
+		page, err := e.Timeline(context.Background(), query)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, ev := range page.Events {
+			ids = append(ids, ev.ID)
+		}
+		if !page.HasMore {
+			break
+		}
+		query.Cursor = page.NextCursor
+	}
+	if !slices.Equal(ids, []string{"twice", "older"}) {
+		t.Fatalf("paged ids = %v", ids)
 	}
 }
 

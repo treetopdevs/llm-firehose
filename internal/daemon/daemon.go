@@ -398,13 +398,20 @@ func (s *Server) handleEmit(w http.ResponseWriter, r *http.Request) {
 	// carry no event-name field (antigravity) supply the native hook event
 	// name here; every other source ignores it.
 	eventName := r.URL.Query().Get("event")
+	// `id` is additive too: the id the hook client will reuse if it gives up
+	// on this request and writes locally. A malformed one is ignored, not
+	// refused: the client treats a 4xx as final, which would lose the capture.
+	id := r.URL.Query().Get("id")
+	if !event.ValidID(id) {
+		id = ""
+	}
 	r.Body = http.MaxBytesReader(w, r.Body, maxOTLPBodyBytes)
 	raw, err := io.ReadAll(r.Body)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
-	observation, err := push.Parse(source, eventName, raw)
+	observation, err := push.ParseAs(source, eventName, id, raw)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return

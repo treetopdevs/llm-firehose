@@ -21,7 +21,13 @@ import (
 	"agentfirehose/internal/client"
 	"agentfirehose/internal/config"
 	"agentfirehose/internal/event"
+	"agentfirehose/internal/privacy"
 )
+
+// maxDaemonEmitBytes mirrors the daemon's POST /emit body limit. The daemon
+// package imports this one, so the value cannot be shared; a test holds the two
+// together.
+const maxDaemonEmitBytes = 1 << 20
 
 // Emit reads one raw payload from r and hands it to the running daemon so the
 // engine owns all spool writes. When no daemon is reachable it falls back to
@@ -38,8 +44,20 @@ func EmitNamed(cfg config.Config, source, eventName string, r io.Reader) error {
 	if err != nil {
 		return err
 	}
-	if daemonRouteAllowed(cfg.DaemonAddr) {
-		err := client.New("http://"+cfg.DaemonAddr).EmitNamed(context.Background(), source, eventName, bytes.NewReader(raw))
+	// One random id for this hook call. The daemon can finish its write after
+	// the client has given up, and readers collapse the two records by id. Not
+	// a content hash: ids are never redacted.
+	id := event.NewID()
+	switch {
+	case !daemonRouteAllowed(cfg.DaemonAddr):
+	case len(raw) > maxDaemonEmitBytes:
+		// The daemon would refuse this body, so write it here. It may be
+		// running a stricter privacy mode than config.json.
+		if live, err := client.New("http://" + cfg.DaemonAddr).Config(context.Background()); err == nil {
+			cfg.PrivacyMode = stricterMode(cfg.PrivacyMode, live.PrivacyMode)
+		}
+	default:
+		err := client.New("http://"+cfg.DaemonAddr).EmitAs(context.Background(), source, eventName, id, bytes.NewReader(raw))
 		var transport *url.Error
 		var response *client.HTTPError
 		if err == nil {
@@ -49,7 +67,22 @@ func EmitNamed(cfg config.Config, source, eventName string, r io.Reader) error {
 			return err // daemon parse/validation rejections never trigger a second write
 		}
 	}
-	return EmitLocalNamed(cfg, source, eventName, raw)
+	return emitLocal(cfg, source, eventName, id, raw)
+}
+
+// stricterMode returns the mode that keeps less, or configured when reported is
+// not a mode. Any local process can hold the daemon's port, so its answer never
+// loosens privacy, and its spool directory is not used at all.
+func stricterMode(configured, reported string) string {
+	switch privacy.Mode(reported) {
+	case privacy.ModeMinimal:
+		return reported
+	case privacy.ModeBalanced:
+		if privacy.Mode(configured) == privacy.ModeFull {
+			return reported
+		}
+	}
+	return configured
 }
 
 // daemonRouteAllowed reports whether the configured daemon address may
@@ -79,7 +112,11 @@ func daemonRouteAllowed(addr string) bool {
 // not an error. It is EmitNamed's fallback when no loopback daemon accepts
 // the payload; everything else should call Emit or EmitNamed.
 func EmitLocalNamed(cfg config.Config, source, eventName string, raw []byte) error {
-	ev, err := push.Parse(source, eventName, raw)
+	return emitLocal(cfg, source, eventName, "", raw)
+}
+
+func emitLocal(cfg config.Config, source, eventName, id string, raw []byte) error {
+	ev, err := push.ParseAs(source, eventName, id, raw)
 	if err != nil {
 		return err
 	}

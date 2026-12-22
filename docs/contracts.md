@@ -200,7 +200,7 @@ The daemon (`firehose daemon`) serves a localhost-only HTTP API, default
 | `GET /events?limit=N` | recent events, oldest first (default 500) |
 | `GET /events/stream` | live feed, Server-Sent Events (`data: <envelope JSON>`) |
 | `POST /events` | ingest NDJSON envelopes; returns `{ingested: n}` |
-| `POST /emit?source=S` | normalize one raw source payload; 204 on success. Additive optional `event=<name>` parameter (schema v1): the native event name for sources whose payloads carry none (antigravity); other sources ignore it |
+| `POST /emit?source=S` | normalize one raw source payload; 204 on success. Additive optional `event=<name>` parameter (schema v1): the native event name for sources whose payloads carry none (antigravity); other sources ignore it. Additive optional `id=<32 lowercase hex>` parameter (schema v1): a random id the client draws per hook call and reuses in its local fallback, so a daemon write that outlives the client timeout shares it and derived views show one event; the spool and export keep both records. It replaces only an adapter-generated random id (an envelope keeps its own, as does the daily unknown-event warning). A missing or malformed value is ignored, never a 4xx, which the client would treat as final and lose the capture |
 | `POST /v1/logs` | opt-in loopback OTLP/HTTP JSON logs; `{}` on accepted batch |
 | `POST /v1/metrics` | opt-in loopback OTLP/HTTP JSON metrics; `{}` on accepted batch |
 | `GET /attention` | source + native-session scoped attention snapshot `{sessions, warnings, gaps}`; pending captured evidence, uncertainty and last observations; see [attention semantics](attention.md) |

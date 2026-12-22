@@ -112,3 +112,17 @@ func NewID() string {
 	rand.Read(b)
 	return hex.EncodeToString(b)
 }
+
+// ValidID reports whether id has the form NewID returns: 32 lowercase hex
+// characters.
+func ValidID(id string) bool {
+	if len(id) != 32 {
+		return false
+	}
+	for i := range len(id) {
+		if c := id[i]; (c < '0' || c > '9') && (c < 'a' || c > 'f') {
+			return false
+		}
+	}
+	return true
+}
