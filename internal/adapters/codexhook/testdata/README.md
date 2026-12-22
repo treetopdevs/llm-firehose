@@ -24,6 +24,13 @@ envelope instead of claiming fabricated event-specific payloads as captures.
 `post_tool_use_apply_patch.json` was added on 2026-12-22 from a `PostToolUse`
 payload captured in November 2026 and stored by a `full`-mode spool. Ids, paths
 and the patch body were replaced; field names, field order and the response
-header are unchanged. The exit-status cases in `codexhook_test.go` are written
-inline: their header lines follow Codex `exec_command` and `shell_command`
-records, but the commands and output are invented and they are not hook captures.
+header are unchanged.
+
+`post_tool_use_bash.json` was added on 2026-12-22 from a `PostToolUse` payload
+in the same kind of spool. Ids, paths, the command and the output were replaced;
+field names, field order and the bare-output form of the response are unchanged.
+
+No capture has both an exit status header and `error:` in its output, so the
+`Parse` tests for that case replace only `tool_response` in a captured payload.
+The `failed` unit test cases are invented text on header lines that follow Codex
+`exec_command` and `shell_command` records. They are not hook captures.

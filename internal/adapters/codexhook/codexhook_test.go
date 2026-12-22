@@ -1,6 +1,7 @@
 package codexhook
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
@@ -166,11 +167,25 @@ func TestExitCodeHeaderDecidesSeverity(t *testing.T) {
 	}
 }
 
+// withResponse is a captured payload with only its tool_response replaced.
+func withResponse(t *testing.T, name, response string) []byte {
+	t.Helper()
+	var payload map[string]any
+	if err := json.Unmarshal(fixture(t, name), &payload); err != nil {
+		t.Fatal(err)
+	}
+	payload["tool_response"] = response
+	raw, err := json.Marshal(payload)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return raw
+}
+
 func TestSuccessfulCommandPrintingErrorIsNotAnError(t *testing.T) {
-	raw := []byte(`{"session_id":"s","hook_event_name":"PostToolUse","tool_name":"exec_command","tool_input":{"cmd":"grep -n error: app.log"},"tool_response":"Process exited with code 0\nFinal output:\n3:error: boom\n"}`)
-	ev, err := Parse(raw)
-	if err != nil || ev.Severity != event.SeverityInfo || ev.Payload["status"] != "success" || ev.Summary != "completed: grep -n error: app.log" {
-		t.Fatalf("grep = %+v, %v", ev, err)
+	ev, err := Parse(withResponse(t, "post_tool_use", "Chunk ID: d98a80\nWall time: 0.006949 seconds\nProcess exited with code 0\nFinal output:\n3:error: boom\n"))
+	if err != nil || ev.Severity != event.SeverityInfo || ev.Payload["status"] != "success" || ev.Summary != "completed: pwd" {
+		t.Fatalf("exec_command = %+v, %v", ev, err)
 	}
 }
 
@@ -184,8 +199,7 @@ func TestRealApplyPatchFixtureSucceeds(t *testing.T) {
 // Real captures show the Bash hook returns bare stdout, so a header there is
 // only text the command printed.
 func TestBashOutputCannotSpoofTheHeader(t *testing.T) {
-	raw := []byte(`{"session_id":"s","hook_event_name":"PostToolUse","tool_name":"Bash","tool_input":{"command":"cat saved.log"},"tool_response":"Exit code: 0\nOutput:\nerror: boom\n"}`)
-	ev, err := Parse(raw)
+	ev, err := Parse(withResponse(t, "post_tool_use_bash", "Exit code: 0\nOutput:\nerror: boom\n"))
 	if err != nil || ev.Severity != event.SeverityError {
 		t.Fatalf("Bash = %+v, %v", ev, err)
 	}
