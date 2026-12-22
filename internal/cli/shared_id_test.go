@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -171,6 +172,159 @@ func TestEmitDoubleWriteIsOneEventToReaders(t *testing.T) {
 	var exported bytes.Buffer
 	if n, err := engine.Export(&exported); err != nil || n != 3 {
 		t.Errorf("export = %d records, %v; want both copies and the marker", n, err)
+	}
+}
+
+// A daemon that is merely slow: it holds /emit until the hook client has timed
+// out and written the payload itself, then handles the request. The fallback is
+// therefore first on disk, the opposite order to startLateDaemon.
+func TestEmitAnsweredAfterTimeoutIsOneEvent(t *testing.T) {
+	// A file error, so file, worktree, trace and error readers all count it.
+	raw := []byte(`{"source":"my-tool","session_id":"slow-session","trace_id":"slow-trace","repo_id":"repo-placeholder","worktree_id":"worktree-placeholder","category":"file","name":"edit","severity":"error","summary":"edit failed","payload":{"file_path":"placeholder.txt"}}`)
+	for name, waitForFallback := range map[string]bool{
+		"after_the_fallback_was_read": true,
+		"straight_after_the_fallback": false,
+	} {
+		t.Run(name, func(t *testing.T) {
+			cfg := config.Config{SpoolDir: filepath.Join(t.TempDir(), "spool"), PrivacyMode: "full"}
+			engine := testCaptureEngine(t, cfg)
+			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+			done := make(chan error, 1)
+			go func() { done <- engine.Run(ctx) }()
+			handler := daemon.New(engine, cfg, t.TempDir(), "test").Handler()
+			release := make(chan struct{})
+			releaseOnce := sync.OnceFunc(func() { close(release) })
+			answered := make(chan int, 1)
+			ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path != "/emit" {
+					handler.ServeHTTP(w, r)
+					return
+				}
+				body, err := io.ReadAll(r.Body)
+				if err != nil {
+					t.Error(err)
+				}
+				<-release
+				late := r.Clone(r.Context()) // cancelled by now, as in production
+				late.Body = io.NopCloser(bytes.NewReader(body))
+				rec := httptest.NewRecorder()
+				handler.ServeHTTP(rec, late)
+				answered <- rec.Code
+			}))
+			t.Cleanup(func() {
+				releaseOnce()
+				cancel()
+				if err := <-done; err != nil {
+					t.Errorf("engine run: %v", err)
+				}
+				ts.Close()
+			})
+			cfg.DaemonAddr = strings.TrimPrefix(ts.URL, "http://")
+			c := client.New(ts.URL)
+			stream, err := c.Stream(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			if err := cli.EmitNamed(cfg, "generic", "", bytes.NewReader(raw)); err != nil {
+				t.Fatalf("EmitNamed: %v", err)
+			}
+			if n := len(spoolLines(t, cfg.SpoolDir)); n != 1 {
+				t.Fatalf("spool holds %d records after the timeout, want the fallback alone", n)
+			}
+			streamed := 0
+			// until counts the deliveries of the call up to the named record.
+			until := func(stop string) {
+				t.Helper()
+				for ev := range stream {
+					if ev.Name == "edit" {
+						streamed++
+					}
+					if ev.Name == stop {
+						return
+					}
+				}
+				t.Fatalf("stream closed before %q", stop)
+			}
+			if waitForFallback {
+				until("edit")
+			}
+			releaseOnce()
+			if code := <-answered; code != http.StatusNoContent {
+				t.Fatalf("late /emit status = %d", code)
+			}
+			if err := cli.EmitLocalNamed(cfg, "generic", "", []byte(`{"source":"my-tool","category":"meta","name":"marker","summary":"marker"}`)); err != nil {
+				t.Fatal(err)
+			}
+			until("marker")
+			if streamed != 1 {
+				t.Errorf("live stream delivered the call %d times", streamed)
+			}
+			if n := len(spoolLines(t, cfg.SpoolDir)); n != 3 {
+				t.Errorf("spool holds %d records, want both copies and the marker", n)
+			}
+			assertOneCall(t, engine)
+
+			// A restart rebuilds the projection from both physical records.
+			restarted := testCaptureEngine(t, config.Config{SpoolDir: cfg.SpoolDir, PrivacyMode: "full"})
+			assertOneCall(t, restarted)
+		})
+	}
+}
+
+// assertOneCall checks every derived reader over the slow-daemon spool: the
+// call, stored twice, and one marker.
+func assertOneCall(t *testing.T, engine *capture.Engine) {
+	t.Helper()
+	ctx := context.Background()
+	counts := map[string]int{}
+	if recent, err := engine.Recent(100); err == nil {
+		counts["recent, less the marker"] = len(recent) - 1
+	}
+	for _, s := range engine.Sessions() {
+		counts["session"] += s.Events
+	}
+	history, err := engine.Session("slow-session")
+	if err != nil {
+		t.Fatal(err)
+	}
+	counts["session history"] = len(history)
+	trace, err := engine.Trace("slow-trace")
+	if err != nil {
+		t.Fatal(err)
+	}
+	counts["trace history"] = len(trace)
+	for _, f := range engine.Files() {
+		counts["file"] += f.Events
+	}
+	for _, f := range engine.FileSessions() {
+		counts["file session"] += f.Events
+	}
+	for _, w := range engine.Worktrees() {
+		counts["worktree signal"] += w.SignalEvents
+	}
+	for _, s := range engine.ErrorSignatures("") {
+		counts["error signature"] += s.Count
+	}
+	page, err := engine.Timeline(ctx, capture.TimelineQuery{Source: "my-tool", SessionID: "slow-session"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	counts["timeline"] = len(page.Events)
+	report, err := engine.Autopsy(ctx, "slow-session", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	counts["autopsy"] = report.Events
+	activity, err := engine.Activity(ctx, capture.ActivityQuery{RepoID: "repo-placeholder", From: time.Now().Add(-time.Hour), To: time.Now().Add(time.Hour), Bucket: time.Hour})
+	if err != nil {
+		t.Fatal(err)
+	}
+	counts["activity"] = activity.FileEvents
+	for _, reader := range []string{"recent, less the marker", "session", "session history", "trace history", "file", "file session", "worktree signal", "error signature", "timeline", "autopsy", "activity"} {
+		if counts[reader] != 1 {
+			t.Errorf("%s counts the call %d times", reader, counts[reader])
+		}
 	}
 }
 
