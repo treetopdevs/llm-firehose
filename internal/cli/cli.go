@@ -12,6 +12,7 @@ import (
 	"io"
 	"net"
 	"net/url"
+	"path/filepath"
 	"time"
 
 	"agentfirehose/internal/adapters/codexhook"
@@ -46,10 +47,11 @@ func EmitNamed(cfg config.Config, source, eventName string, r io.Reader) error {
 	switch {
 	case !daemonRouteAllowed(cfg.DaemonAddr):
 	case len(raw) > maxDaemonEmitBytes:
-		// The daemon would refuse this body, so write it here. Redact it as the
-		// running daemon would: its mode can differ from config.json.
-		if mode, err := client.New("http://" + cfg.DaemonAddr).PrivacyMode(context.Background()); err == nil && mode != "" {
-			cfg.PrivacyMode = mode
+		// The daemon would refuse this body, so write it here, into the spool
+		// the running daemon watches and under the privacy mode it applies.
+		// Both can differ from config.json.
+		if live, err := client.New("http://" + cfg.DaemonAddr).Config(context.Background()); err == nil {
+			cfg = withRuntimeCapture(cfg, live)
 		}
 	default:
 		err := client.New("http://"+cfg.DaemonAddr).EmitNamed(context.Background(), source, eventName, bytes.NewReader(raw))
@@ -63,6 +65,18 @@ func EmitNamed(cfg config.Config, source, eventName string, r io.Reader) error {
 		}
 	}
 	return EmitLocalNamed(cfg, source, eventName, raw)
+}
+
+// withRuntimeCapture takes the daemon's spool directory and privacy mode where
+// it reports them. A relative directory would resolve against the wrong process.
+func withRuntimeCapture(cfg, live config.Config) config.Config {
+	if live.PrivacyMode != "" {
+		cfg.PrivacyMode = live.PrivacyMode
+	}
+	if filepath.IsAbs(live.SpoolDir) {
+		cfg.SpoolDir = live.SpoolDir
+	}
+	return cfg
 }
 
 // daemonRouteAllowed reports whether the configured daemon address may

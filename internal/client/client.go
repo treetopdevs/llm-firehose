@@ -16,6 +16,7 @@ import (
 	"strings"
 	"time"
 
+	"agentfirehose/internal/config"
 	"agentfirehose/internal/event"
 	"agentfirehose/internal/livesubscription"
 )
@@ -101,13 +102,11 @@ func (c *Client) Health(ctx context.Context) (Health, error) {
 	return h, err
 }
 
-// PrivacyMode returns the privacy mode the daemon is applying right now.
-func (c *Client) PrivacyMode(ctx context.Context) (string, error) {
-	var cfg struct {
-		PrivacyMode string `json:"privacy_mode"`
-	}
+// Config returns the daemon's effective runtime configuration.
+func (c *Client) Config(ctx context.Context) (config.Config, error) {
+	var cfg config.Config
 	err := c.getJSON(ctx, "/config", &cfg)
-	return cfg.PrivacyMode, err
+	return cfg, err
 }
 
 // Recent returns up to limit most recent events, oldest first.

@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -22,7 +23,7 @@ import (
 )
 
 // daemonEmitLimit is what POST /emit accepts today. It is spelled out here, and
-// TestEmitLimitMatchesDaemon holds the CLI\x27s mirror to the real handler.
+// TestEmitLimitMatchesDaemon holds the CLI's mirror to the real handler.
 const daemonEmitLimit = 1 << 20
 
 // bashHook returns the captured Claude Code Bash PostToolUse payload with the
@@ -62,12 +63,27 @@ func bashHook(t *testing.T, callID string, size int) []byte {
 // records that other processes append to its spool. No Sources are configured.
 func startRunningDaemon(t *testing.T, mode string) (addr, spoolDir string) {
 	t.Helper()
+	addr, spoolDir, _ = startCountingDaemon(t, mode)
+	return addr, spoolDir
+}
+
+// startCountingDaemon is startRunningDaemon that also counts the POST /emit
+// requests reaching the daemon.
+func startCountingDaemon(t *testing.T, mode string) (addr, spoolDir string, posts *atomic.Int32) {
+	t.Helper()
 	cfg := config.Config{SpoolDir: filepath.Join(t.TempDir(), "spool"), PrivacyMode: mode}
 	engine := testCaptureEngine(t, cfg)
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
 	go func() { done <- engine.Run(ctx) }()
-	ts := httptest.NewServer(daemon.New(engine, cfg, t.TempDir(), "test").Handler())
+	posts = new(atomic.Int32)
+	handler := daemon.New(engine, cfg, t.TempDir(), "test").Handler()
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/emit" {
+			posts.Add(1)
+		}
+		handler.ServeHTTP(w, r)
+	}))
 	t.Cleanup(func() {
 		cancel()
 		if err := <-done; err != nil {
@@ -75,10 +91,10 @@ func startRunningDaemon(t *testing.T, mode string) (addr, spoolDir string) {
 		}
 		ts.Close()
 	})
-	return strings.TrimPrefix(ts.URL, "http://"), cfg.SpoolDir
+	return strings.TrimPrefix(ts.URL, "http://"), cfg.SpoolDir, posts
 }
 
-// streamCalls subscribes to the daemon\x27s live feed and returns a func that
+// streamCalls subscribes to the daemon's live feed and returns a func that
 // waits for callID, then reports how many events carried it.
 func streamCalls(t *testing.T, addr string) func(callID string) int {
 	t.Helper()
@@ -128,25 +144,40 @@ func spooled(t *testing.T, spoolDir, callID string) event.Event {
 			found = append(found, ev)
 		}
 	}
-	if len(found) != 1 {
-		t.Fatalf("spool holds %d records for %s, want 1", len(found), callID)
+	// History hides duplicate IDs, so count the physical records too.
+	files, err := filepath.Glob(filepath.Join(spoolDir, "*.ndjson"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines := 0
+	for _, file := range files {
+		data, err := os.ReadFile(file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		lines += strings.Count(string(data), `"call_id":"`+callID+`"`)
+	}
+	if len(found) != 1 || lines != 1 {
+		t.Fatalf("spool holds %d records (%d lines) for %s, want 1", len(found), lines, callID)
 	}
 	return found[0]
 }
 
 func TestEmitCapturesPayloadsAroundTheDaemonLimit(t *testing.T) {
-	sizes := map[string]int{
-		"below": daemonEmitLimit - 1,
-		"at":    daemonEmitLimit,
-		"above": daemonEmitLimit + 1,
-	}
-	for name, size := range sizes {
+	for name, tc := range map[string]struct {
+		size  int
+		posts int32
+	}{
+		"below": {daemonEmitLimit - 1, 1},
+		"at":    {daemonEmitLimit, 1},
+		"above": {daemonEmitLimit + 1, 0},
+	} {
 		t.Run(name, func(t *testing.T) {
-			addr, spoolDir := startRunningDaemon(t, "full")
+			addr, spoolDir, posts := startCountingDaemon(t, "full")
 			wait := streamCalls(t, addr)
 			// Daemon and CLI share one spool, as they do on a real machine.
 			cfg := config.Config{SpoolDir: spoolDir, PrivacyMode: "full", DaemonAddr: addr}
-			raw := bashHook(t, "call-"+name, size)
+			raw := bashHook(t, "call-"+name, tc.size)
 			if err := cli.EmitNamed(cfg, "claude-code", "", bytes.NewReader(raw)); err != nil {
 				t.Fatalf("EmitNamed: %v", err)
 			}
@@ -155,6 +186,9 @@ func TestEmitCapturesPayloadsAroundTheDaemonLimit(t *testing.T) {
 			}
 			if n := wait("call-" + name); n != 1 {
 				t.Fatalf("daemon published %d events, want 1", n)
+			}
+			if got := posts.Load(); got != tc.posts {
+				t.Fatalf("POST /emit requests = %d, want %d", got, tc.posts)
 			}
 		})
 	}
@@ -178,7 +212,7 @@ func TestHookForwardCapturesOversizePayloadWithDaemonRunning(t *testing.T) {
 	}
 }
 
-// The daemon\x27s runtime mode can differ from config.json (hand edit, or a
+// The daemon's runtime mode can differ from config.json (hand edit, or a
 // config write the daemon never saw). An oversize payload must be redacted the
 // way the daemon redacts a small one.
 func TestEmitOversizePayloadUsesDaemonPrivacyMode(t *testing.T) {
@@ -209,7 +243,54 @@ func TestEmitOversizePayloadUsesDaemonPrivacyMode(t *testing.T) {
 	}
 }
 
-// Fails if the daemon\x27s /emit cap and the CLI\x27s mirror of it drift apart in
+// A spool_dir change saved through POST /config only applies after a restart,
+// so config.json can name a directory the running daemon does not watch.
+func TestEmitOversizePayloadUsesDaemonSpoolDir(t *testing.T) {
+	addr, spoolDir := startRunningDaemon(t, "balanced")
+	wait := streamCalls(t, addr)
+	cfg := config.Config{
+		SpoolDir:    filepath.Join(t.TempDir(), "pending-spool"),
+		PrivacyMode: "balanced",
+		DaemonAddr:  addr,
+	}
+	raw := bashHook(t, "call-moved", daemonEmitLimit+1)
+	if err := cli.EmitNamed(cfg, "claude-code", "", bytes.NewReader(raw)); err != nil {
+		t.Fatalf("EmitNamed: %v", err)
+	}
+	spooled(t, spoolDir, "call-moved")
+	if n := wait("call-moved"); n != 1 {
+		t.Fatalf("daemon published %d events, want 1", n)
+	}
+}
+
+// Without a usable answer from GET /config the local write follows config.json.
+func TestEmitOversizePayloadFallsBackToConfigFile(t *testing.T) {
+	for name, answer := range map[string]http.HandlerFunc{
+		"error": func(w http.ResponseWriter, _ *http.Request) {
+			http.Error(w, "broken", http.StatusInternalServerError)
+		},
+		"empty": func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte("{}")) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			server := httptest.NewServer(answer)
+			t.Cleanup(server.Close)
+			cfg := config.Config{
+				SpoolDir:    filepath.Join(t.TempDir(), "spool"),
+				PrivacyMode: "full",
+				DaemonAddr:  strings.TrimPrefix(server.URL, "http://"),
+			}
+			raw := bashHook(t, "call-"+name, daemonEmitLimit+1)
+			if err := cli.EmitNamed(cfg, "claude-code", "", bytes.NewReader(raw)); err != nil {
+				t.Fatalf("EmitNamed: %v", err)
+			}
+			if got := spooled(t, cfg.SpoolDir, "call-"+name); got.Raw != string(raw) {
+				t.Fatalf("stored raw is %d bytes, want %d", len(got.Raw), len(raw))
+			}
+		})
+	}
+}
+
+// Fails if the daemon's /emit cap and the CLI's mirror of it drift apart in
 // either direction.
 func TestEmitLimitMatchesDaemon(t *testing.T) {
 	addr, _ := startDaemon(t)
