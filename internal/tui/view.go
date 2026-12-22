@@ -172,7 +172,7 @@ func (m Model) viewFeed(now time.Time) []string {
 
 	listHeight := max(1, m.height-3-len(lines))
 	start := 0
-	sel := m.cursor
+	sel := min(m.cursor, len(rows)-1)
 	if sel < 0 { // follow bottom
 		if len(rows) > listHeight {
 			start = len(rows) - listHeight
