@@ -4,9 +4,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"path/filepath"
+	"runtime/debug"
 	"sync"
 	"time"
 
+	"agentfirehose/internal/capture/internal/projection"
 	"agentfirehose/internal/event"
 )
 
@@ -66,6 +69,9 @@ func (e *Engine) Run(ctx context.Context) error {
 		launch(func() { e.superviseSource(runCtx, source, prepareErr) })
 	}
 	launch(func() { e.advanceIdle(runCtx) })
+	if e.cacheDir != "" {
+		launch(func() { e.advanceSnapshots(runCtx) })
+	}
 	<-runCtx.Done()
 	cancel()
 	workers.Wait()
@@ -78,6 +84,9 @@ const (
 	sourceRetryInitial = 100 * time.Millisecond
 	sourceRetryMaximum = 5 * time.Second
 	idleInterval       = 5 * time.Second
+	// snapshotAdvanceInterval is how often closed days are checked for a new
+	// checkpoint; an unchanged spool costs one stat per day file.
+	snapshotAdvanceInterval = 10 * time.Minute
 )
 
 func (e *Engine) superviseSource(ctx context.Context, source Source, initialErr error) {
@@ -155,6 +164,34 @@ func (e *Engine) captureSourceWarning(ctx context.Context, source string, source
 			"error":          sourceErr.Error(),
 		},
 	})
+}
+
+// advanceSnapshots keeps the Projection checkpoints near the latest closed day
+// so that restart cost does not grow with uptime. It works from the spool on a
+// private Projection and takes no Engine lock, so capture is never blocked. A
+// file lock lets one process do the work when several share a cache; failures
+// are ignored because the cache is disposable.
+func (e *Engine) advanceSnapshots(ctx context.Context) {
+	lock := &sourceLease{path: filepath.Join(e.cacheDir, "advance.lock")}
+	advancer := projection.NewAdvancer(e.spoolDir, e.cacheDir)
+	ticker := time.NewTicker(e.snapshotInterval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			if claimed, err := lock.tryClaim(); err != nil || !claimed {
+				continue
+			}
+			advanced, _ := advancer.Advance(ctx)
+			lock.release()
+			if advanced {
+				// Hand the transient second Projection back to the OS.
+				debug.FreeOSMemory()
+			}
+		}
+	}
 }
 
 func (e *Engine) advanceIdle(ctx context.Context) {
