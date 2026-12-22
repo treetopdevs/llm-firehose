@@ -3,12 +3,14 @@ package livesubscription
 import (
 	"context"
 	"errors"
+	"fmt"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"agentfirehose/internal/event"
+	"agentfirehose/internal/transition"
 )
 
 func TestOpenReturnsCatchupHistoryAndSessionSnapshot(t *testing.T) {
@@ -110,6 +112,147 @@ func TestReconnectWaitsForSessionSnapshot(t *testing.T) {
 	}
 }
 
+func numbered(n int) []event.Event {
+	events := make([]event.Event, n)
+	for i := range events {
+		events[i] = event.Event{ID: fmt.Sprintf("e%04d", i), Time: time.Unix(int64(1000+i), 0).UTC()}
+	}
+	return events
+}
+
+// Reconnect reads a window far wider than the initial history. What was already
+// in the spool at Open is not news, wherever a late record lands in the window.
+func TestReconnectDeliversOnlyWhatArrivedAfterOpen(t *testing.T) {
+	spool := numbered(3000)
+	src := &script{recent: func(int) []event.Event { return spool }}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	sub, err := Open(ctx, src, 500, 10000)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(sub.History) != 500 || sub.History[0].ID != "e2500" || sub.History[499].ID != "e2999" {
+		t.Fatalf("history = %d events", len(sub.History))
+	}
+
+	late := event.Event{ID: "late", Time: time.Unix(5, 0).UTC()}
+	tail := event.Event{ID: "tail", Time: time.Unix(9000, 0).UTC()}
+	src.mu.Lock()
+	grown := append(append(append([]event.Event{}, spool[:1000]...), late), spool[1000:]...)
+	spool = append(grown, tail)
+	src.mu.Unlock()
+	src.drop()
+
+	for _, want := range []string{"late", "tail"} {
+		if got := recv(t, sub.Events); got.ID != want {
+			t.Fatalf("recovered %s, want %s", got.ID, want)
+		}
+	}
+	src.emit(event.Event{ID: "sentinel"})
+	if got := recv(t, sub.Events); got.ID != "sentinel" {
+		t.Fatalf("after recovery %s, want the sentinel", got.ID)
+	}
+}
+
+// The wide read is a refinement of Open, not a new way for it to fail.
+func TestOpenSurvivesAFailingWideRead(t *testing.T) {
+	src := &script{wideFails: 500, recent: func(int) []event.Event { return numbered(20) }}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	sub, err := Open(ctx, src, 500, 10000)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(sub.History) != 20 {
+		t.Fatalf("history = %d events", len(sub.History))
+	}
+}
+
+// Without the wide read the older IDs are unknown, so capture time has to tell
+// old history from what arrived since.
+func TestReconnectAfterFailedWideReadDoesNotReplayOldHistory(t *testing.T) {
+	before := time.Now().Add(-time.Hour)
+	spool := numbered(3000)
+	for i := range spool {
+		spool[i].CaptureTime = &before
+	}
+	src := &script{wideFails: 500, recent: func(int) []event.Event { return spool }}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	sub, err := Open(ctx, src, 500, 10000)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	after := time.Now().Add(time.Hour)
+	src.mu.Lock()
+	src.wideFails = 0
+	spool = append(spool, event.Event{ID: "gap", CaptureTime: &after})
+	src.mu.Unlock()
+	src.drop()
+
+	if got := recv(t, sub.Events); got.ID != "gap" {
+		t.Fatalf("recovered %s, want gap", got.ID)
+	}
+}
+
+// Late arrivals can outnumber the dedupe cache without moving the reload window.
+func TestHistoryStaysSuppressedAfterTheDedupeCacheTurnsOver(t *testing.T) {
+	spool := numbered(3000)
+	src := &script{recent: func(int) []event.Event { return spool }}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	sub, err := Open(ctx, src, 500, 10000)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := range seenCapacity + 1 {
+		src.emit(event.Event{ID: fmt.Sprintf("live%d", i)})
+		recv(t, sub.Events)
+	}
+	src.mu.Lock()
+	spool = append(spool, event.Event{ID: "gap"})
+	src.mu.Unlock()
+	src.drop()
+	if got := recv(t, sub.Events); got.ID != "gap" {
+		t.Fatalf("recovered %s, want gap", got.ID)
+	}
+}
+
+// Attention transitions are never in a reload, so they must not push durable
+// IDs out of the dedupe cache while those are still inside the reload window.
+func TestTransitionsDoNotCrowdOutDurableIDs(t *testing.T) {
+	var spool []event.Event
+	src := &script{recent: func(int) []event.Event { return spool }}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	sub, err := Open(ctx, src, 500, 10000)
+	if err != nil {
+		t.Fatal(err)
+	}
+	deliver := func(ev event.Event) {
+		src.emit(ev)
+		recv(t, sub.Events)
+	}
+	durable := event.Event{ID: "durable"}
+	deliver(durable)
+	for i := range seenCapacity + 1 {
+		deliver(event.Event{ID: fmt.Sprintf("t%d", i), Source: transition.Source, Name: transition.Name})
+	}
+	src.mu.Lock()
+	spool = []event.Event{durable, {ID: "gap"}}
+	src.mu.Unlock()
+	src.drop()
+	if got := recv(t, sub.Events); got.ID != "gap" {
+		t.Fatalf("recovered %s, want gap", got.ID)
+	}
+}
+
 func recv(t *testing.T, events <-chan event.Event) event.Event {
 	t.Helper()
 	select {
@@ -139,6 +282,7 @@ type script struct {
 	mu           sync.Mutex
 	recent       func(call int) []event.Event
 	calls        int
+	wideFails    int // reads above this limit fail when set
 	sessions     []Session
 	sessionFails int
 	failures     atomic.Int32
@@ -153,6 +297,9 @@ func (s *script) Recent(ctx context.Context, limit int) ([]event.Event, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.calls++
+	if s.wideFails > 0 && limit > s.wideFails {
+		return nil, errors.New("read too wide")
+	}
 	if s.recent == nil {
 		return nil, nil
 	}

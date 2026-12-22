@@ -53,24 +53,46 @@ type live struct {
 // Open returns history, the session snapshot, and a live channel together.
 // A replacement channel is adopted only after history, the subscription, and
 // the session snapshot have all succeeded.
+//
+// Open reads the whole reconcile window and remembers every ID in it, returning
+// only the newest initialLimit as History. A later reload therefore recovers
+// what arrived since, not the older history the viewer chose not to show.
 func Open(ctx context.Context, source Source, initialLimit, reconcileLimit int) (Subscription, error) {
 	seen := newSeen(seenCapacity)
-	opened, pending, sessions, err := openBracket(ctx, source, initialLimit, seen)
+	started := time.Now()
+	opened, pending, sessions, err := openBracket(ctx, source, max(initialLimit, reconcileLimit), initialLimit, seen)
 	if err != nil {
 		return Subscription{}, err
 	}
 	for _, ev := range pending {
-		seen.add(ev.ID)
+		seen.pin(ev.ID)
+	}
+	if seen.partial {
+		seen.cutoff = started
 	}
 	out := make(chan event.Event, 256)
 	go pump(ctx, source, opened, reconcileLimit, seen, out)
 	return Subscription{Events: out, History: pending, Sessions: sessions}, nil
 }
 
-func openBracket(ctx context.Context, source Source, limit int, seen *seenIDs) (live, []event.Event, []Session, error) {
-	recovered, err := source.Recent(ctx, limit)
+// openBracket reads history, subscribes, and reads history again. Events of the
+// first read older than its newest limit are marked seen rather than returned.
+func openBracket(ctx context.Context, source Source, firstLimit, limit int, seen *seenIDs) (live, []event.Event, []Session, error) {
+	recovered, err := source.Recent(ctx, firstLimit)
+	if err != nil && firstLimit > limit && ctx.Err() == nil {
+		// A daemon or spool too slow for the wide read must not stop the viewer
+		// from starting.
+		recovered, err = source.Recent(ctx, limit)
+		seen.partial = true
+	}
 	if err != nil {
 		return live{}, nil, nil, err
+	}
+	if older := len(recovered) - limit; older > 0 {
+		for _, ev := range recovered[:older] {
+			seen.pin(ev.ID)
+		}
+		recovered = recovered[older:]
 	}
 	subCtx, cancel := context.WithCancel(ctx)
 	events, err := source.Subscribe(subCtx)
@@ -117,7 +139,7 @@ func pump(ctx context.Context, source Source, current live, reconcileLimit int, 
 			if ctx.Err() != nil {
 				return
 			}
-			next, pending, sessions, err := openBracket(ctx, source, reconcileLimit, seen)
+			next, pending, sessions, err := openBracket(ctx, source, reconcileLimit, reconcileLimit, seen)
 			if err != nil {
 				if ctx.Err() != nil || !sleep(ctx, retryInterval) {
 					return
@@ -153,7 +175,7 @@ func novel(events []event.Event, seen *seenIDs) []event.Event {
 	out := make([]event.Event, 0, len(events))
 	batch := make(map[string]bool, len(events))
 	for _, ev := range events {
-		if ev.ID != "" && (seen.has(ev.ID) || batch[ev.ID]) {
+		if seen.predates(ev) || (ev.ID != "" && (seen.has(ev.ID) || batch[ev.ID])) {
 			continue
 		}
 		if ev.ID != "" {
@@ -171,7 +193,11 @@ func forward(ctx context.Context, out chan<- event.Event, ev event.Event, seen *
 	if !send(ctx, out, ev) {
 		return false
 	}
-	seen.add(ev.ID)
+	// A transition is never reloaded, so remembering it would only crowd out
+	// IDs that are.
+	if !transition.Is(ev) {
+		seen.add(ev.ID)
+	}
 	return true
 }
 
@@ -212,6 +238,24 @@ type seenIDs struct {
 	capacity int
 	set      map[string]bool
 	order    []string
+	// partial means Open could not read the whole reload window, leaving older
+	// IDs unknown. A reload then takes anything captured before cutoff as
+	// history.
+	partial bool
+	cutoff  time.Time
+}
+
+func (s *seenIDs) predates(ev event.Event) bool {
+	return !s.cutoff.IsZero() && (ev.CaptureTime == nil || ev.CaptureTime.Before(s.cutoff))
+}
+
+// pin remembers an ID that was in the spool at Open for as long as the
+// subscription lasts: it can stay inside the reload window however many later
+// IDs pass through.
+func (s *seenIDs) pin(id string) {
+	if id != "" {
+		s.set[id] = true
+	}
 }
 
 func newSeen(capacity int) *seenIDs {
