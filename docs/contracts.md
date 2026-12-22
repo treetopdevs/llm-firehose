@@ -108,8 +108,8 @@ Decision D140 (2026-12-22, `docs/plans/2026-12-22-minimal-summaries.md`). A
 deliberate exception, approved by the maintainer, to the rule that a
 privacy-semantics change needs a `schema_version` bump, including where D101
 says so: no field changes and retention only narrows. Earlier events are not
-rewritten. Codex Error Signature keys captured in `minimal` change at the upgrade
-and are not joined with older keys.
+rewritten. Codex Error Signature keys built from command or error message text
+change in `minimal` at the upgrade and are not joined with older keys.
 
 These modes govern **captured history**: the event spool, the live event stream
 and exports. They do not redact the local workspace-graph views or the

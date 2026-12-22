@@ -182,6 +182,20 @@ func withResponse(t *testing.T, name, response string) []byte {
 	return raw
 }
 
+func without(t *testing.T, name, field string) []byte {
+	t.Helper()
+	var payload map[string]any
+	if err := json.Unmarshal(fixture(t, name), &payload); err != nil {
+		t.Fatal(err)
+	}
+	delete(payload, field)
+	raw, err := json.Marshal(payload)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return raw
+}
+
 func TestSuccessfulCommandPrintingErrorIsNotAnError(t *testing.T) {
 	ev, err := Parse(withResponse(t, "post_tool_use", "Chunk ID: d98a80\nWall time: 0.006949 seconds\nProcess exited with code 0\nFinal output:\n3:error: boom\n"))
 	if err != nil || ev.Severity != event.SeverityInfo || ev.Payload["status"] != "success" || ev.Summary != "completed: pwd" {
@@ -219,6 +233,9 @@ func TestMinimalSummaryCarriesNoPromptOrCommandText(t *testing.T) {
 		{"completed", fixture(t, "post_tool_use"), "completed: pwd", "completed shell tool"},
 		{"failed Bash", fixture(t, "post_tool_use_bash"), "failed: grep -n error: app.log", "failed shell tool"},
 		{"failed exec_command", withResponse(t, "post_tool_use", "Process exited with code 1\nFinal output:\n"), "failed: pwd", "failed shell tool"},
+		// No command means nothing was copied, so the line is kept. The payload is
+		// the captured one with tool_input removed.
+		{"no command", without(t, "pre_tool_use", "tool_input"), "exec_command started", "exec_command started"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
