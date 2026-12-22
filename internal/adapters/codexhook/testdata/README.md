@@ -20,3 +20,10 @@ session and contain no user content. Tests assert on that text.
 The other documented lifecycle names do not fire deterministically in a short
 disposable task. Their tests intentionally exercise only the common hook
 envelope instead of claiming fabricated event-specific payloads as captures.
+
+`post_tool_use_apply_patch.json` was added on 2026-12-22 from a `PostToolUse`
+payload captured in November 2026 and stored by a `full`-mode spool. Ids, paths
+and the patch body were replaced; field names, field order and the response
+header are unchanged. The exit-status cases in `codexhook_test.go` are written
+inline: their header lines follow Codex `exec_command` and `shell_command`
+records, but the commands and output are invented and they are not hook captures.

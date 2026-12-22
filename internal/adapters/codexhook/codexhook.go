@@ -218,22 +218,10 @@ func flatten(value any) string {
 
 func failed(value any) bool {
 	if text, ok := value.(string); ok {
-		lower := strings.ToLower(text)
-		if strings.Contains(lower, "error:") {
-			return true
+		if code, ok := exitCode(text); ok {
+			return code != 0
 		}
-		if idx := strings.Index(lower, "process exited with code "); idx >= 0 {
-			rest := lower[idx+len("process exited with code "):]
-			end := 0
-			for end < len(rest) && rest[end] >= '0' && rest[end] <= '9' {
-				end++
-			}
-			if end > 0 {
-				code, err := strconv.Atoi(rest[:end])
-				return err == nil && code != 0
-			}
-		}
-		return false
+		return strings.Contains(strings.ToLower(text), "error:")
 	}
 	m, ok := value.(map[string]any)
 	if !ok {
@@ -246,6 +234,42 @@ func failed(value any) bool {
 		return true
 	}
 	return m["error"] != nil
+}
+
+// exitCode reads the status Codex writes above a command's output. Only that
+// header counts: the same words inside the output belong to the command.
+func exitCode(response string) (code int, found bool) {
+	// Older releases put the command, which may span lines, before the header.
+	if strings.HasPrefix(response, "Command: ") {
+		if at := strings.Index(response, "\nChunk ID: "); at >= 0 {
+			response = response[at+1:]
+		}
+	}
+	for {
+		line, rest, more := strings.Cut(response, "\n")
+		name, _, _ := strings.Cut(line, ": ")
+		switch {
+		case line == "Output:" || line == "Final output:":
+			return code, found
+		case name == "Chunk ID", name == "Wall time", name == "Original token count",
+			name == "Total output lines", strings.HasPrefix(line, "Process running with session ID "):
+		default:
+			status, ok := strings.CutPrefix(line, "Process exited with code ")
+			if !ok {
+				status, ok = strings.CutPrefix(line, "Exit code: ")
+			}
+			if !ok {
+				return 0, false
+			}
+			if n, err := strconv.Atoi(status); err == nil {
+				code, found = n, true
+			}
+		}
+		if !more {
+			return 0, false
+		}
+		response = rest
+	}
 }
 
 func excerpt(s string, max int) string {

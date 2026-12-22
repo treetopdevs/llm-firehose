@@ -133,3 +133,51 @@ func TestOutputIsTopLevelForFrozenPrivacyModes(t *testing.T) {
 		t.Fatalf("minimal output = %#v", minimal.Payload["output"])
 	}
 }
+
+// The header Codex writes above a command's output decides success. The text
+// heuristic applies only when the response reports no exit code.
+func TestExitCodeHeaderDecidesSeverity(t *testing.T) {
+	const head = "Chunk ID: d98a80\nWall time: 0.0069 seconds\n"
+	tests := []struct {
+		name, response string
+		failed         bool
+	}{
+		{"exit 0 printing error:", head + "Process exited with code 0\nFinal output:\n3:error: boom\n", false},
+		{"exit 0 printing error:, token count header", head + "Process exited with code 0\nOriginal token count: 4\nOutput:\n3:error: boom\n", false},
+		{"shell_command exit 0 printing error:", "Exit code: 0\nWall time: 0 seconds\nTotal output lines: 1\nOutput:\nerror: boom\n", false},
+		{"exit 0 after command preamble", "Command: /bin/zsh -lc 'grep -n error:\napp.log'\n" + head + "Process exited with code 0\nOutput:\nerror: boom\n", false},
+		{"nonzero after command preamble", "Command: /bin/zsh -lc false\n" + head + "Process exited with code 2\nOutput:\n", true},
+		{"negative code", head + "Process exited with code -1\nOriginal token count: 0\nOutput:\n", true},
+		{"signal code", head + "Process exited with code 130\nOutput:\n", true},
+		{"shell_command nonzero", "Exit code: 1\nWall time: 0 seconds\nOutput:\n", true},
+		{"phrase inside output", head + "Process exited with code 0\nOutput:\nProcess exited with code 1\n", false},
+		{"phrase only in headerless output", "ran the tests\nProcess exited with code 1\n", false},
+		{"header without a number", head + "Process exited with code \nOutput:\nerror: boom\n", true},
+		{"still running keeps the heuristic", head + "Process running with session ID 7\nOutput:\nerror: boom\n", true},
+		{"still running ignores phrase in output", head + "Process running with session ID 7\nOutput:\nProcess exited with code 1\n", false},
+		{"headerless error text", "grep: app.log\nerror: boom\n", true},
+		{"headerless output opening like a header", "Exit code: 0\nerror: boom\n", true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := failed(tt.response); got != tt.failed {
+				t.Errorf("failed(%q) = %v, want %v", tt.response, got, tt.failed)
+			}
+		})
+	}
+}
+
+func TestSuccessfulCommandPrintingErrorIsNotAnError(t *testing.T) {
+	raw := []byte(`{"session_id":"s","hook_event_name":"PostToolUse","tool_name":"exec_command","tool_input":{"cmd":"grep -n error: app.log"},"tool_response":"Process exited with code 0\nFinal output:\n3:error: boom\n"}`)
+	ev, err := Parse(raw)
+	if err != nil || ev.Severity != event.SeverityInfo || ev.Payload["status"] != "success" || ev.Summary != "completed: grep -n error: app.log" {
+		t.Fatalf("grep = %+v, %v", ev, err)
+	}
+}
+
+func TestRealApplyPatchFixtureSucceeds(t *testing.T) {
+	ev, err := Parse(fixture(t, "post_tool_use_apply_patch"))
+	if err != nil || ev.Category != event.CategoryFile || ev.Severity != event.SeverityInfo || ev.Payload["status"] != "success" {
+		t.Fatalf("apply_patch = %+v, %v", ev, err)
+	}
+}
