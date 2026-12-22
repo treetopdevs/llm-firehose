@@ -219,7 +219,7 @@ func TestEmitOversizePayloadUsesDaemonPrivacyMode(t *testing.T) {
 	for _, tc := range []struct{ daemon, file string }{
 		{"minimal", "full"},
 		{"balanced", "full"},
-		{"full", "minimal"},
+		{"minimal", "balanced"},
 	} {
 		t.Run("daemon_"+tc.daemon+"_config_"+tc.file, func(t *testing.T) {
 			addr, spoolDir := startRunningDaemon(t, tc.daemon)
@@ -245,23 +245,42 @@ func TestEmitOversizePayloadUsesDaemonPrivacyMode(t *testing.T) {
 	}
 }
 
-// A spool_dir change saved through POST /config only applies after a restart,
-// so config.json can name a directory the running daemon does not watch.
-func TestEmitOversizePayloadUsesDaemonSpoolDir(t *testing.T) {
-	addr, spoolDir := startRunningDaemon(t, "balanced")
-	wait := streamCalls(t, addr)
-	cfg := config.Config{
-		SpoolDir:    filepath.Join(t.TempDir(), "pending-spool"),
-		PrivacyMode: "balanced",
-		DaemonAddr:  addr,
-	}
-	raw := bashHook(t, "call-moved", daemonEmitLimit+1)
-	if err := cli.EmitNamed(cfg, "claude-code", "", bytes.NewReader(raw)); err != nil {
-		t.Fatalf("EmitNamed: %v", err)
-	}
-	spooled(t, spoolDir, "call-moved")
-	if n := wait("call-moved"); n != 1 {
-		t.Fatalf("daemon published %d events, want 1", n)
+// Whatever holds the port answers GET /config, so the answer may only make
+// privacy stricter than config.json and never chooses where to write.
+func TestEmitOversizePayloadDoesNotTrustDaemonForPathOrLooserPrivacy(t *testing.T) {
+	for _, tc := range []struct{ reported, file string }{
+		{"full", "minimal"}, {"full", "balanced"}, {"balanced", "minimal"},
+	} {
+		t.Run("reported_"+tc.reported+"_config_"+tc.file, func(t *testing.T) {
+			elsewhere := t.TempDir()
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				_ = json.NewEncoder(w).Encode(config.Config{PrivacyMode: tc.reported, SpoolDir: elsewhere})
+			}))
+			t.Cleanup(server.Close)
+			cfg := config.Config{
+				SpoolDir:    filepath.Join(t.TempDir(), "spool"),
+				PrivacyMode: tc.file,
+				DaemonAddr:  strings.TrimPrefix(server.URL, "http://"),
+			}
+			raw := bashHook(t, "call-big", daemonEmitLimit+1)
+			if err := cli.EmitNamed(cfg, "claude-code", "", bytes.NewReader(raw)); err != nil {
+				t.Fatalf("EmitNamed: %v", err)
+			}
+			if files, err := os.ReadDir(elsewhere); err != nil || len(files) != 0 {
+				t.Errorf("wrote %v where the daemon said (err %v)", files, err)
+			}
+			got := spooled(t, cfg.SpoolDir, "call-big")
+			want := t.TempDir()
+			local := cfg
+			local.SpoolDir, local.DaemonAddr = want, ""
+			if err := cli.EmitNamed(local, "claude-code", "", bytes.NewReader(raw)); err != nil {
+				t.Fatalf("EmitNamed without a daemon: %v", err)
+			}
+			plain := spooled(t, want, "call-big")
+			if got.Raw != plain.Raw || !reflect.DeepEqual(got.Payload, plain.Payload) {
+				t.Error("stored under a looser mode than config.json")
+			}
+		})
 	}
 }
 

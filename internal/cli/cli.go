@@ -12,7 +12,6 @@ import (
 	"io"
 	"net"
 	"net/url"
-	"path/filepath"
 	"time"
 
 	"agentfirehose/internal/adapters/codexhook"
@@ -48,11 +47,10 @@ func EmitNamed(cfg config.Config, source, eventName string, r io.Reader) error {
 	switch {
 	case !daemonRouteAllowed(cfg.DaemonAddr):
 	case len(raw) > maxDaemonEmitBytes:
-		// The daemon would refuse this body, so write it here, into the spool
-		// the running daemon watches and under the privacy mode it applies.
-		// Both can differ from config.json.
+		// The daemon would refuse this body, so write it here. It may be
+		// running a stricter privacy mode than config.json.
 		if live, err := client.New("http://" + cfg.DaemonAddr).Config(context.Background()); err == nil {
-			cfg = withRuntimeCapture(cfg, live)
+			cfg.PrivacyMode = stricterMode(cfg.PrivacyMode, live.PrivacyMode)
 		}
 	default:
 		err := client.New("http://"+cfg.DaemonAddr).EmitNamed(context.Background(), source, eventName, bytes.NewReader(raw))
@@ -68,16 +66,19 @@ func EmitNamed(cfg config.Config, source, eventName string, r io.Reader) error {
 	return EmitLocalNamed(cfg, source, eventName, raw)
 }
 
-// withRuntimeCapture takes the daemon's spool directory and privacy mode where
-// it reports usable ones. A relative directory would resolve against the wrong process.
-func withRuntimeCapture(cfg, live config.Config) config.Config {
-	if _, err := privacy.ParseMode(live.PrivacyMode); err == nil {
-		cfg.PrivacyMode = live.PrivacyMode
+// stricterMode returns the mode that keeps less, or configured when reported is
+// not a mode. Any local process can hold the daemon's port, so its answer never
+// loosens privacy, and its spool directory is not used at all.
+func stricterMode(configured, reported string) string {
+	switch privacy.Mode(reported) {
+	case privacy.ModeMinimal:
+		return reported
+	case privacy.ModeBalanced:
+		if privacy.Mode(configured) == privacy.ModeFull {
+			return reported
+		}
 	}
-	if filepath.IsAbs(live.SpoolDir) {
-		cfg.SpoolDir = live.SpoolDir
-	}
-	return cfg
+	return configured
 }
 
 // daemonRouteAllowed reports whether the configured daemon address may
