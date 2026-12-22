@@ -730,3 +730,41 @@ func TestDecodedEventCannotChangeTheConnectionStatus(t *testing.T) {
 		t.Fatalf("a decoded event changed the status: %s", header)
 	}
 }
+
+func typed(m Model, msgs ...tea.KeyMsg) Model {
+	for _, msg := range msgs {
+		mm, _ := m.Update(msg)
+		m = mm.(Model)
+	}
+	return m
+}
+
+func TestSearchKeepsTypedSpaces(t *testing.T) {
+	m := newTestModel()
+	m = push(m, mkEv(1, event.CategoryShell, "ran: go test ./..."))
+	m = push(m, mkEv(2, event.CategoryShell, "gotest"))
+	m = key(m, "/")
+	// Bubble Tea delivers a typed space as KeySpace, not KeyRunes.
+	m = typed(m, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("go")},
+		tea.KeyMsg{Type: tea.KeySpace, Runes: []rune(" ")},
+		tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("test")},
+		tea.KeyMsg{Type: tea.KeyEnter})
+	if got := m.Filter().Text; got != "go test" {
+		t.Fatalf("search text = %q, want %q", got, "go test")
+	}
+	if rows := m.visibleRows(); len(rows) != 1 || rows[0].Event.ID != "e1" {
+		t.Fatalf("rows = %+v, want only e1", rows)
+	}
+}
+
+func TestSearchBackspaceRemovesOneCharacter(t *testing.T) {
+	m := key(newTestModel(), "/")
+	// A two-byte and a four-byte character.
+	m = typed(m, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("caf\u00e9\U0001F525")})
+	for _, want := range []string{"caf\u00e9", "caf", "ca", "c", "", ""} {
+		m = typed(m, tea.KeyMsg{Type: tea.KeyBackspace})
+		if m.buf != want {
+			t.Fatalf("after backspace buffer = %q, want %q", m.buf, want)
+		}
+	}
+}

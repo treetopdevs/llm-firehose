@@ -119,14 +119,19 @@ type Row struct {
 // session, turn, call, phase, and tool within window. Starts and completions
 // have different phase keys and can never collapse.
 func Coalesce(evs []event.Event, window time.Duration) []Row {
+	rows, _ := CoalesceMembers(evs, window)
+	return rows
+}
+
+// CoalesceMembers is Coalesce that also reports which row each event id is in.
+func CoalesceMembers(evs []event.Event, window time.Duration) ([]Row, map[string]int) {
 	var rows []Row
-	seen := map[string]bool{}
+	seen := map[string]int{} // event id to row index
 	correlated := map[string]int{}
 	for _, ev := range evs {
-		if ev.ID != "" && seen[ev.ID] {
+		if _, replayed := seen[ev.ID]; replayed && ev.ID != "" {
 			continue
 		}
-		seen[ev.ID] = true
 		key := correlationKey(ev)
 		if key != "" {
 			if index, ok := correlated[key]; ok {
@@ -140,16 +145,18 @@ func Coalesce(evs []event.Event, window time.Duration) []Row {
 						row.Event = ev
 					}
 					row.Count++
+					seen[ev.ID] = index
 					continue
 				}
 			}
 		}
+		seen[ev.ID] = len(rows)
 		rows = append(rows, Row{Event: ev, Count: 1})
 		if key != "" {
 			correlated[key] = len(rows) - 1
 		}
 	}
-	return rows
+	return rows, seen
 }
 
 func correlationKey(ev event.Event) string {

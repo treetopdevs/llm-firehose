@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"slices"
 	"time"
+	"unicode/utf8"
 
 	tea "github.com/charmbracelet/bubbletea"
 
@@ -116,6 +117,7 @@ type Model struct {
 	// the band's state column, and lane labels all read from it.
 	attention map[string]attention
 	help      bool
+	scroll    int  // rows scrolled in the help or call view
 	lanes     bool // the strip over the rows is lanes rather than the band
 	laneIdx   int  // index into laneWindows
 	alt       altitude
@@ -282,16 +284,21 @@ func (m Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		case tea.KeyCtrlC:
 			return m, tea.Quit
 		case tea.KeyEnter:
+			before := m
 			m.search = false
 			m.filter.Text = m.buf
+			m.keepSelection(before)
 		case tea.KeyEsc:
+			before := m
 			m.search = false
 			m.buf = ""
 			m.filter.Text = ""
+			m.keepSelection(before)
 		case tea.KeyBackspace:
-			if len(m.buf) > 0 {
-				m.buf = m.buf[:len(m.buf)-1]
-			}
+			_, size := utf8.DecodeLastRuneInString(m.buf)
+			m.buf = m.buf[:len(m.buf)-size]
+		case tea.KeySpace:
+			m.buf += " "
 		case tea.KeyRunes:
 			m.buf += string(msg.Runes)
 		}
@@ -302,7 +309,11 @@ func (m Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		case "ctrl+c":
 			return m, tea.Quit
 		case "esc", "q":
-			m.detail = nil
+			m.detail, m.scroll = nil, 0
+		case "up", "k":
+			m.scrollPage(-1)
+		case "down", "j":
+			m.scrollPage(1)
 		}
 		return m, nil
 	}
@@ -311,7 +322,11 @@ func (m Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		case "ctrl+c":
 			return m, tea.Quit
 		case "esc", "q", "enter", "?":
-			m.help = false
+			m.help, m.scroll = false, 0
+		case "up", "k":
+			m.scrollPage(-1)
+		case "down", "j":
+			m.scrollPage(1)
 		}
 		return m, nil
 	}
@@ -369,7 +384,7 @@ func (m Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		}
 	case "up", "k":
 		rows := m.visibleRows()
-		if m.cursor < 0 {
+		if m.cursor < 0 || m.cursor >= len(rows) {
 			m.cursor = len(rows) - 1
 		}
 		if m.cursor > 0 {
@@ -383,12 +398,16 @@ func (m Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			m.cursor = -1 // back to follow
 		}
 	case "f":
+		before := m
 		m.catIdx = (m.catIdx + 1) % len(categoryCycle)
 		m.filter.Category = categoryCycle[m.catIdx]
+		m.keepSelection(before)
 	case "a":
+		before := m
 		cycle := append([]string{""}, m.sources...)
 		m.srcIdx = (m.srcIdx + 1) % len(cycle)
 		m.filter.Source = cycle[m.srcIdx]
+		m.keepSelection(before)
 	case "/":
 		m.search = true
 		m.buf = ""
@@ -413,6 +432,38 @@ func (m Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		}
 	}
 	return m, nil
+}
+
+// keepSelection re-places the cursor after a filter change: on the row that
+// now holds the selected event, or else another observation from its old row
+// (a filter can hide the one a row is named after), else at the nearest index.
+// With no rows left the feed follows again.
+func (m *Model) keepSelection(before Model) {
+	if m.cursor < 0 {
+		return
+	}
+	oldEvents := before.filteredEvents()
+	old, oldRow := store.CoalesceMembers(oldEvents, coalesceWindow)
+	if len(old) == 0 {
+		m.cursor = -1
+		return
+	}
+	i := min(m.cursor, len(old)-1)
+	rows, newRow := store.CoalesceMembers(m.filteredEvents(), coalesceWindow)
+	if j, ok := newRow[old[i].Event.ID]; ok && old[i].Event.ID != "" {
+		m.cursor = j
+		return
+	}
+	found := -1
+	for _, ev := range oldEvents {
+		if j, ok := newRow[ev.ID]; ok && ev.ID != "" && oldRow[ev.ID] == i {
+			found = j // the latest one wins, as it names a row
+		}
+	}
+	if found < 0 {
+		found = min(i, len(rows)-1)
+	}
+	m.cursor = found
 }
 
 // handleWorkspaceKey moves between occupied cells in reading order; enter

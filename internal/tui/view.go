@@ -62,11 +62,8 @@ const (
 )
 
 func (m Model) View() string {
-	if m.detail != nil {
-		return m.viewCall(m.now())
-	}
-	if m.help {
-		return m.viewHelp()
+	if m.detail != nil || m.help {
+		return m.viewPage()
 	}
 	var b strings.Builder
 	b.WriteString(m.viewHeader())
@@ -126,7 +123,7 @@ func (m Model) viewHeader() string {
 		parts = append(parts, dimStyle.Render("filter: ")+f)
 	}
 	if m.search {
-		parts = append(parts, "search: "+m.buf+"█")
+		parts = append(parts, "search: "+stripControl(m.buf)+"█")
 	}
 	// Last, because its reason is the one part of unbounded length: a long one
 	// must not push the reader's place off a narrow terminal.
@@ -143,7 +140,7 @@ func (m Model) viewHeader() string {
 func (m Model) filterLabel() string {
 	var parts []string
 	if m.filter.Source != "" {
-		parts = append(parts, "source="+m.filter.Source)
+		parts = append(parts, "source="+stripControl(m.filter.Source))
 	}
 	if m.filter.Category != "" {
 		parts = append(parts, "category="+string(m.filter.Category))
@@ -172,7 +169,7 @@ func (m Model) viewFeed(now time.Time) []string {
 
 	listHeight := max(1, m.height-3-len(lines))
 	start := 0
-	sel := m.cursor
+	sel := min(m.cursor, len(rows)-1)
 	if sel < 0 { // follow bottom
 		if len(rows) > listHeight {
 			start = len(rows) - listHeight
@@ -275,7 +272,7 @@ func stateLabel(state string) string {
 	case "":
 		return strings.Repeat(" ", stateWidth)
 	default:
-		return dimStyle.Render(padRight(state, stateWidth))
+		return dimStyle.Render(padRight(fit(stripControl(state), stateWidth), stateWidth))
 	}
 }
 
@@ -520,9 +517,10 @@ func (m Model) viewFooter() string {
 	return m.footerWith(m.feedHint())
 }
 
-func (m Model) viewHelp() string {
+// helpLines is the help page: its pinned title, then everything else.
+func (m Model) helpLines() (head, body []string) {
+	head = []string{headerStyle.Render("HELP") + dimStyle.Render("  (? or esc to close)"), ""}
 	var b strings.Builder
-	b.WriteString(headerStyle.Render("HELP") + dimStyle.Render("  (? or esc to close)") + "\n\n")
 	b.WriteString("  altitudes\n")
 	b.WriteString("  workspace (repos × agents)  ›  session (band or lanes over rows)  ›  call\n")
 	b.WriteString("  workspace › worktree › session › call   (w adds the worktree rung between workspace and session)\n")
@@ -554,7 +552,7 @@ func (m Model) viewHelp() string {
 	b.WriteString("  enter narrows the session view to one worktree, over the loaded events only; listed sessions with no loaded events say history not loaded\n\n")
 	b.WriteString("  workspace\n")
 	b.WriteString("  one row per workspace, one column per agent · sparkline · ? needs you  ● working  · idle · count when more than one session\n")
-	return b.String()
+	return head, splitLines(b.String())
 }
 
 // eventTone picks the category glyph and the one colour an event may claim:
@@ -573,13 +571,21 @@ func eventTone(ev event.Event) (glyph string, tone lipgloss.Style, loud bool) {
 	return glyph, dimStyle, false
 }
 
-const callKeyWidth = len("severity") + 1
+const (
+	callKeyWidth = len("severity") + 1
+	// minCallText is the least a call value is cut to. A narrower terminal
+	// wraps it onto more rows, which scroll, instead of cutting it to nothing.
+	minCallText = 12
+)
 
-// viewCall is the call altitude: one event as a designed table rather than a
+// callFit cuts a call value to the room left on its line.
+func callFit(s string, room int) string { return fit(s, max(room, minCallText)) }
+
+// callLines is the call altitude: one event as a designed table rather than a
 // marshalled dump. Start and end are paired by call id, the duration is the
 // difference, and the parent session stays on screen as a one-line breadcrumb
 // so context survives the zoom.
-func (m Model) viewCall(now time.Time) string {
+func (m Model) callLines(now time.Time) (head, body []string) {
 	ev := *m.detail
 	var b strings.Builder
 	crumb := joinNonEmpty(" · ", workspaceLabel(ev.Repo, ev.CWD), agentLabel(ev.Agent, ev.Source), prefixed("session ", shortID(ev.SessionID)))
@@ -602,17 +608,20 @@ func (m Model) viewCall(now time.Time) string {
 	} else if ev.Name != "" {
 		title += " / " + ev.Name
 	}
-	b.WriteString("  " + clockMs(ev.Time) + "  " + tone.Render(glyph) + " " + fit(stripControl(title), m.width-16) + "\n")
+	b.WriteString("  " + clockMs(ev.Time) + "  " + tone.Render(glyph) + " " + callFit(stripControl(title), m.width-16) + "\n")
 	if ev.Summary != "" {
-		b.WriteString("  " + fit(stripControl(ev.Summary), m.width-2) + "\n")
+		b.WriteString("  " + callFit(stripControl(ev.Summary), m.width-2) + "\n")
 	}
+	// Everything so far is the headline; the tables below it scroll.
+	head = splitLines(b.String())
+	b.Reset()
 	b.WriteString("\n")
 	var start, end *event.Event
 	if ev.CallID != "" {
 		start, end = pairCall(m.events, ev)
 	}
 	for _, row := range m.callRows(ev, start, end, now) {
-		b.WriteString("  " + padRight(row[0], callKeyWidth) + " " + fit(stripControl(row[1]), m.width-3-callKeyWidth) + "\n")
+		b.WriteString("  " + padRight(row[0], callKeyWidth) + " " + callFit(stripControl(row[1]), m.width-3-callKeyWidth) + "\n")
 	}
 
 	// Request and response are the two halves of one call; keys the headline
@@ -633,9 +642,9 @@ func (m Model) viewCall(now time.Time) string {
 		b.WriteString(m.payloadTable("payload", ev.Payload, omit))
 	}
 	if ev.Raw != "" {
-		b.WriteString("\n  raw\n  " + dimStyle.Render(truncate(stripControl(ev.Raw), 2000)) + "\n")
+		b.WriteString("\n  raw\n  " + dimStyle.Render(strings.ToValidUTF8(truncate(stripControl(ev.Raw), 2000), "")) + "\n")
 	}
-	return b.String()
+	return head, splitLines(b.String())
 }
 
 // payloadTable is one key/value section, keys sorted, one line per value.
@@ -656,7 +665,7 @@ func (m Model) payloadTable(title string, payload map[string]any, omit map[strin
 	var b strings.Builder
 	b.WriteString("\n  " + title + "\n")
 	for _, k := range keys {
-		b.WriteString("  " + padRight(stripControl(k), kw) + "  " + fit(formatValue(payload[k]), m.width-4-kw) + "\n")
+		b.WriteString("  " + padRight(stripControl(k), kw) + "  " + callFit(formatValue(payload[k]), m.width-4-kw) + "\n")
 	}
 	return b.String()
 }
@@ -934,6 +943,8 @@ var ansiEscape = regexp.MustCompile(`\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]
 
 // stripControl removes terminal control sequences and control characters so
 // event-derived text cannot steer the terminal. Tabs and newlines become spaces.
+// Bidi controls and the line and paragraph separators go too:
+// they reorder or break a line without being control characters.
 func stripControl(s string) string {
 	s = ansiEscape.ReplaceAllString(s, "")
 	return strings.Map(func(r rune) rune {
@@ -941,7 +952,7 @@ func stripControl(s string) string {
 		case '\t', '\n', '\r':
 			return ' '
 		}
-		if unicode.IsControl(r) {
+		if unicode.IsControl(r) || unicode.Is(unicode.Bidi_Control, r) || r == 0x2028 || r == 0x2029 {
 			return -1
 		}
 		return r
