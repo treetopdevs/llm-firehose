@@ -269,3 +269,35 @@ func TestT3RejectsUnknownSubcommand(t *testing.T) {
 		}
 	}
 }
+
+// The command must open the right thread from any directory and whatever
+// T3CODE_HOME the shell has.
+func TestT3ThreadCommandDoesNotDependOnTheShell(t *testing.T) {
+	home := t.TempDir()
+	defaultHome := filepath.Join(home, ".t3")
+	defaultLogs := filepath.Join(defaultHome, "userdata", "logs", "provider")
+	t3Log(t, defaultLogs, t3ThreadA, t3Session, "")
+	got := runT3(t, map[string]string{"T3CODE_HOME": t.TempDir()}, home, "--provider-dir", defaultLogs, t3Session)
+	if want := " thread show --base-dir " + shellQuote(defaultHome) + " " + t3ThreadA + "\n"; !strings.Contains(got, want) {
+		t.Fatalf("default logs with another T3CODE_HOME: got %q, want %q", got, want)
+	}
+
+	work := t.TempDir()
+	t3Log(t, filepath.Join(work, "rel", "userdata", "logs", "provider"), t3ThreadA, t3Session, "")
+	t.Chdir(work)
+	cwd, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join("rel", "bin"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join("rel", "bin", "t3"), []byte("#!/bin/sh\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	got = runT3(t, map[string]string{"T3CODE_HOME": "rel"}, home, t3Session)
+	rel := filepath.Join(cwd, "rel")
+	if want := "\n  " + shellQuote(filepath.Join(rel, "bin", "t3")) + " thread show --base-dir " + shellQuote(rel) + " " + t3ThreadA + "\n"; !strings.Contains(got, want) {
+		t.Fatalf("relative T3CODE_HOME: got %q, want %q", got, want)
+	}
+}

@@ -45,6 +45,11 @@ func T3Thread(args []string, getenv func(string) string, home string, w io.Write
 	if t3Home == "" {
 		t3Home = defaultHome
 	}
+	// Absolute, because the printed command can be run from any directory.
+	t3Home, err := filepath.Abs(t3Home)
+	if err != nil {
+		return err
+	}
 	logHome := t3Home
 	if *dir == "" {
 		*dir = filepath.Join(t3Home, "userdata", "logs", "provider")
@@ -85,7 +90,7 @@ func T3Thread(args []string, getenv func(string) string, home string, w io.Write
 			}
 		}
 	}
-	_, err := w.Write(out.Bytes())
+	_, err = w.Write(out.Bytes())
 	return err
 }
 
@@ -105,8 +110,8 @@ func t3HomeOf(dir string) string {
 
 // t3ShowCommand is the command that opens a thread of logHome, without the
 // thread id, or "" when that home is unknown. The program comes from the user's
-// own t3Home, never from beside the logs. A log home other than the default is
-// named, because the shell the command is pasted into may point elsewhere.
+// own t3Home, never from beside the logs. The log home is named unless both homes
+// are the default, because T3CODE_HOME decides otherwise which one t3 reads.
 func t3ShowCommand(t3Home, logHome, defaultHome string) string {
 	if logHome == "" {
 		return ""
@@ -115,7 +120,7 @@ func t3ShowCommand(t3Home, logHome, defaultHome string) string {
 	if path := filepath.Join(t3Home, "bin", "t3"); isRegularFile(path) {
 		launcher = shellQuote(path)
 	}
-	if logHome == defaultHome {
+	if logHome == defaultHome && t3Home == defaultHome {
 		return launcher + " thread show"
 	}
 	return launcher + " thread show --base-dir " + shellQuote(logHome)
