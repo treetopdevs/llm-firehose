@@ -2438,4 +2438,57 @@ describe("Fleet Map failure marker", () => {
     await panel.refresh();
     expect(q(".fleet-failure-mark.changed")).toHaveLength(0);
   });
+
+  test("a need already drawn is not discounted again when its failure pulses after a held redraw", async () => {
+    const { panel, data, q, byKey } = setup();
+    data.sessions = [pendingFailure()];
+    await panel.activate();
+    showEverything(panel);
+    panel.root.dispatchEvent(new Event("pointerdown", { bubbles: true }));
+    data.sessions = [S.workA()];
+    await panel.refresh();
+    data.sessions = [pendingFailure(), otherNeed()];
+    await panel.refresh();
+    await vi.advanceTimersByTimeAsync(700);
+    const repo = byKey(key("row", "repoA"));
+    expect(q(".changed")).toEqual([
+      repo,
+      repo.querySelector(".fleet-failure-mark"),
+      byKey(key("fork", "repoA", "wt-open")),
+      byKey(needKey("claude-code", "sb2")),
+    ]);
+  });
+
+  test("a held pulse does not stay on a project its session has left", async () => {
+    const { panel, data, q } = setup();
+    const alreadyFailed = att({ id: "f0", repo_id: "repoA", state: "failed" });
+    data.sessions = [alreadyFailed, S.workA()];
+    await panel.activate();
+    panel.root.dispatchEvent(new Event("pointerdown", { bubbles: true }));
+    data.sessions = [alreadyFailed, { ...S.workA(), state: "failed" }];
+    await panel.refresh();
+    data.sessions = [alreadyFailed, { ...S.workA(), state: "failed", repo_id: "repoB", worktree_id: "wt-b1" }];
+    await panel.refresh();
+    await vi.advanceTimersByTimeAsync(700);
+    expect(q(".fleet-failure-mark.changed")).toHaveLength(0);
+  });
+
+  test("a second failure restarts the ring while the first is still showing", async () => {
+    const { panel, data, byKey } = setup();
+    const second = att({ id: "sw2", repo_id: "repoA" });
+    data.sessions = [S.workA(), second];
+    await panel.activate();
+    data.sessions = [{ ...S.workA(), state: "failed" }, second];
+    await panel.refresh();
+    const mark = byKey(key("row", "repoA")).querySelector(".fleet-failure-mark")!;
+    await vi.advanceTimersByTimeAsync(1000);
+    const changes: MutationRecord[] = [];
+    const classChanges = new MutationObserver((r) => changes.push(...r));
+    classChanges.observe(mark, { attributeFilter: ["class"] });
+    data.sessions = [{ ...S.workA(), state: "failed" }, { ...second, state: "failed" }];
+    await panel.refresh();
+    expect([...changes, ...classChanges.takeRecords()]).toHaveLength(2); // removed, then added: CSS starts the animation over
+    expect(mark.classList.contains("changed")).toBe(true);
+    classChanges.disconnect();
+  });
 });

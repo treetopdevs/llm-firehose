@@ -652,6 +652,7 @@ export function createFleet(deps: FleetDeps): FleetPanel {
     setAttr(node, "aria-label", `${n.label}, waiting ${age}`);
   }
 
+  const pulseRow = (s: AttentionSession): string | undefined => s.repo_id || (s.pending ? NOREPO_KEY : undefined);
   const forkSig = (f: { state: string; idle: boolean; needs: number }): string => `${f.state}|${f.idle}|${f.needs}`;
   const rowSig = (r: FleetRow): string => `${r.needsCount}|${r.failed}|${r.known}`;
 
@@ -746,9 +747,13 @@ export function createFleet(deps: FleetDeps): FleetPanel {
     setClass(node, "failed", row.failed);
     setAttr(refs.failure, "hidden", row.failed ? null : "");
     const pulse = row.failed ? failurePulses.get(row.id) : undefined;
-    if (pulse) flash(refs.failure);
-    else if (!row.failed) setClass(refs.failure, "changed", false); // showing it again must not restart the ring
-    const pulseNeeds = row.needs.filter((n) => pulse?.has(n.key));
+    if (pulse) {
+      setClass(refs.failure, "changed", false);
+      void refs.failure.offsetWidth; // reflow, so a ring still showing starts over
+      flash(refs.failure);
+    } else if (!row.failed) setClass(refs.failure, "changed", false); // showing it again must not restart the ring
+    // Only needs this failure adds: one already drawn is part of the earlier signatures.
+    const pulseNeeds = row.needs.filter((n) => pulse?.has(n.key) && !prevStates.has("need:" + n.key));
     setClass(node, "current", sc.project === row.id);
     setClass(node, "selected", selRow === row.id);
     setAttr(refs.head, "aria-disabled", navigable ? null : "true");
@@ -1118,16 +1123,16 @@ export function createFleet(deps: FleetDeps): FleetPanel {
         const nextWorking = new Set<string>();
         const seen = liveSessions(att, nowFn());
         // A held redraw can outlast a failure: only a session still failing keeps its pulse.
-        const failing = new Set(seen.filter(({ s }) => isFailure(s)).map(({ s }) => sessionKey(s)));
+        const failing = new Map(seen.filter(({ s }) => isFailure(s)).map(({ s }) => [sessionKey(s), pulseRow(s)]));
         for (const [repo, keys] of failurePulses) {
-          for (const key of keys) if (!failing.has(key)) keys.delete(key);
+          for (const key of keys) if (failing.get(key) !== repo) keys.delete(key);
           if (keys.size === 0) failurePulses.delete(repo);
         }
         for (const { s } of seen) {
           const key = sessionKey(s);
           if (!s.pending && s.state === "working") nextWorking.add(key);
           if (encoding !== "map" || !workingSessions.has(key) || !isFailure(s)) continue;
-          const repo = s.repo_id || (s.pending ? NOREPO_KEY : undefined);
+          const repo = pulseRow(s);
           if (repo !== undefined) failurePulses.set(repo, (failurePulses.get(repo) ?? new Set()).add(key));
         }
         workingSessions = nextWorking;
