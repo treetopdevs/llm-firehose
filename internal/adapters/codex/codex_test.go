@@ -858,7 +858,8 @@ func TestDurableWatcherRetriesInitializationAndWarningPersistence(t *testing.T) 
 // Every rollout record whose summary copies content supplies a content-free
 // line for minimal mode. The first three lines are the checked-in capture;
 // exec_command_end and error are the inline shapes testdata/README.md records,
-// and stream_error and turn_aborted replace only the error line's type.
+// turn_aborted is a sanitized 0.179.0 record, which carries no message, and
+// stream_error replaces only the error line's type because none was captured.
 // web_search_end has no capture at all: that line is a synthetic probe holding
 // just the two fields the parser reads, not a claim about Codex's record shape.
 func TestMinimalSummaryCarriesNoRolloutContent(t *testing.T) {
@@ -888,7 +889,7 @@ func TestMinimalSummaryCarriesNoRolloutContent(t *testing.T) {
 		{"web_search_end", msg(`{"type":"web_search_end","action":{"query":"SENTINEL query"}}`), "web search: SENTINEL query", "web search"},
 		{"error", msg(`{"type":"error","message":"stream disconnected"}`), "stream disconnected", "error"},
 		{"stream_error", msg(`{"type":"stream_error","message":"stream disconnected"}`), "stream disconnected", "stream_error"},
-		{"turn_aborted", msg(`{"type":"turn_aborted","message":"stream disconnected"}`), "stream disconnected", "turn_aborted"},
+		{"turn_aborted", msg(`{"type":"turn_aborted","root_turn_id":"00000000-0000-7000-8000-000000000001","turn_id":"00000000-0000-7000-8000-000000000001","reason":"interrupted","started_at":1778166700,"completed_at":1778166726,"duration_ms":26000}`), "turn_aborted", "turn_aborted"},
 	}
 	// The captured records' balanced summaries, as they were before the change.
 	excerpts := map[string]string{

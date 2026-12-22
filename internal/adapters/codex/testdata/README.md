@@ -53,8 +53,9 @@ not retained, so the rollout capture corpus is the provenance record for these
 shapes; no shape was invented.
 
 The minimal-summary test reuses the `exec_command_end` and `error` shapes, and
-gets `stream_error` and `turn_aborted` by replacing only the `error` line's
-`type`. No capture holds a `web_search_end` or `stream_error` record. The
+gets `stream_error` by replacing only the `error` line's `type`. Its
+`turn_aborted` line is a Codex CLI 0.179.0 record with ids and times replaced;
+real ones carry no message. No capture holds a `web_search_end` or `stream_error` record. The
 `web_search_end` line in that test is a synthetic probe holding the two fields the
 parser reads (`type` and `action.query`), not a captured shape.
 

@@ -7,8 +7,8 @@ existing history left as is, and caller envelopes left as sent. The sections bel
 was before the change.
 
 Fixture gaps: no capture holds a failed hook command, `web_search_end` or `stream_error`. The failed
-`exec_command` test replaces only `tool_response` in the captured `post_tool_use.json`, `stream_error` and
-`turn_aborted` replace only `type` on the inline `error` line, and the `web_search_end` test is a synthetic
+`exec_command` test replaces only `tool_response` in the captured `post_tool_use.json`, `stream_error`
+replaces only `type` on the inline `error` line, and the `web_search_end` test is a synthetic
 probe of the two fields the parser reads.
 
 ## Problem and goal
