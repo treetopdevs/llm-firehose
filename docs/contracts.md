@@ -222,6 +222,17 @@ CORS: browser origins are allowlisted to the desktop shell
 Requests carrying any other browser origin are rejected with `403` — a random
 website must not read or write the local event feed. Non-browser clients are
 unaffected. The daemon refuses to bind a non-loopback listen address.
+Requests must also address the daemon as `localhost` or a loopback IP, with any
+port: every route answers any other `Host` with `403`, whatever the `Origin`.
+
+The `Host` rule was added on 2026-12-22 and narrows what the API accepts. It is
+a deliberate exception to the version-bump rule above: `schema_version` describes
+the event envelope, which is unchanged, so a bump would make clients report an
+incompatibility that does not exist. The browser-origin rule was added the same
+way. Migration: a client that reached the daemon through another name must
+address it as `localhost`, `127.0.0.1` or `[::1]`. A container that connects
+through `host.docker.internal` can keep that connection address and send
+`Host: localhost`.
 The OTLP endpoints reject every browser `Origin`, accept only bounded
 `application/json` bodies, and never retain raw OTLP or resource attributes.
 

@@ -22,7 +22,7 @@ func TestGraphTimelineRejectsUnscopedSession(t *testing.T) {
 	cfg := testConfig(t)
 	s := New(testEngine(t, cfg), cfg, t.TempDir(), "test")
 	w := httptest.NewRecorder()
-	s.Handler().ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/workspace-graph/timeline?session_id=shared", nil))
+	s.Handler().ServeHTTP(w, httptest.NewRequest(http.MethodGet, "http://127.0.0.1/workspace-graph/timeline?session_id=shared", nil))
 	if w.Code != 400 {
 		t.Fatalf("status %d", w.Code)
 	}
@@ -31,7 +31,7 @@ func TestGraphTimelineEmptyIsExplicit(t *testing.T) {
 	cfg := testConfig(t)
 	s := New(testEngine(t, cfg), cfg, t.TempDir(), "test")
 	w := httptest.NewRecorder()
-	s.Handler().ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/workspace-graph/timeline?repo_id=unknown", nil))
+	s.Handler().ServeHTTP(w, httptest.NewRequest(http.MethodGet, "http://127.0.0.1/workspace-graph/timeline?repo_id=unknown", nil))
 	var page capture.TimelinePage
 	if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &page) != nil || page.Events == nil || page.Order != "newest_first" {
 		t.Fatalf("response %d %s", w.Code, w.Body)
@@ -44,7 +44,7 @@ func TestGraphTimelineAbandonedRequestStopsWithoutAClientError(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	w := httptest.NewRecorder()
-	s.Handler().ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/workspace-graph/timeline?repo_id=unknown", nil).WithContext(ctx))
+	s.Handler().ServeHTTP(w, httptest.NewRequest(http.MethodGet, "http://127.0.0.1/workspace-graph/timeline?repo_id=unknown", nil).WithContext(ctx))
 	if w.Code == 400 || w.Body.Len() != 0 {
 		t.Fatalf("an abandoned timeline request is not a bad request and has no reader: %d %q", w.Code, w.Body)
 	}
@@ -62,7 +62,7 @@ func TestGraphRegistrationPrivatePersistenceAndOrigin(t *testing.T) {
 	s := New(testEngine(t, cfg), cfg, home, "test")
 	body, _ := json.Marshal(map[string]string{"root": root, "vcs": "git"})
 	w := httptest.NewRecorder()
-	s.Handler().ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/workspace-graph/repos", bytes.NewReader(body)))
+	s.Handler().ServeHTTP(w, httptest.NewRequest(http.MethodPost, "http://127.0.0.1/workspace-graph/repos", bytes.NewReader(body)))
 	if w.Code != 200 {
 		t.Fatalf("register %d %s", w.Code, w.Body)
 	}
@@ -76,7 +76,7 @@ func TestGraphRegistrationPrivatePersistenceAndOrigin(t *testing.T) {
 		t.Fatalf("root mode: %v", info.Mode())
 	}
 	w = httptest.NewRecorder()
-	req := httptest.NewRequest(http.MethodGet, "/workspace-graph/repos", nil)
+	req := httptest.NewRequest(http.MethodGet, "http://127.0.0.1/workspace-graph/repos", nil)
 	req.Header.Set("Origin", "https://attacker.example")
 	s.Handler().ServeHTTP(w, req)
 	if w.Code != 403 {
@@ -118,7 +118,7 @@ func TestGraphBalancedModeReadableLabelsKeepSessionAssociation(t *testing.T) {
 		t.Fatalf("readable label, digest id: %+v", repos)
 	}
 	w := httptest.NewRecorder()
-	s.Handler().ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/workspace-graph?repo_id="+repos[0].ID, nil))
+	s.Handler().ServeHTTP(w, httptest.NewRequest(http.MethodGet, "http://127.0.0.1/workspace-graph?repo_id="+repos[0].ID, nil))
 	var snapshot struct {
 		Repository workspacegraph.Repository  `json:"repository"`
 		Workspaces []workspacegraph.Workspace `json:"workspaces"`
@@ -186,7 +186,7 @@ func TestPrivacyChangeWaitsForInFlightGraphResponse(t *testing.T) {
 	writer := &heldGraphWriter{httptest.NewRecorder(), make(chan struct{}), make(chan struct{})}
 	graphDone := make(chan struct{})
 	go func() {
-		s.Handler().ServeHTTP(writer, httptest.NewRequest(http.MethodGet, "/workspace-graph/repos", nil))
+		s.Handler().ServeHTTP(writer, httptest.NewRequest(http.MethodGet, "http://127.0.0.1/workspace-graph/repos", nil))
 		close(graphDone)
 	}()
 	<-writer.entered
@@ -195,7 +195,7 @@ func TestPrivacyChangeWaitsForInFlightGraphResponse(t *testing.T) {
 	configDone := make(chan struct{})
 	go func() {
 		w := httptest.NewRecorder()
-		s.Handler().ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/config", strings.NewReader(`{"privacy_mode":"balanced"}`)))
+		s.Handler().ServeHTTP(w, httptest.NewRequest(http.MethodPost, "http://127.0.0.1/config", strings.NewReader(`{"privacy_mode":"balanced"}`)))
 		close(configDone)
 	}()
 	select {
@@ -239,7 +239,7 @@ func TestUnavailableKnownRepositoryDoesNotDuplicateDescriptor(t *testing.T) {
 	}
 	s.graph.unavailable = map[string]string{root: "git"}
 	w := httptest.NewRecorder()
-	s.Handler().ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/workspace-graph/repos", nil))
+	s.Handler().ServeHTTP(w, httptest.NewRequest(http.MethodGet, "http://127.0.0.1/workspace-graph/repos", nil))
 	var repos []struct {
 		ID     string `json:"id"`
 		Status string `json:"status"`
@@ -272,7 +272,7 @@ func gitRepo(t *testing.T) string {
 func listedRepos(t *testing.T, s *Server) []workspacegraph.Repository {
 	t.Helper()
 	w := httptest.NewRecorder()
-	s.Handler().ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/workspace-graph/repos", nil))
+	s.Handler().ServeHTTP(w, httptest.NewRequest(http.MethodGet, "http://127.0.0.1/workspace-graph/repos", nil))
 	var repos []workspacegraph.Repository
 	if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &repos) != nil {
 		t.Fatalf("repos %d %s", w.Code, w.Body)
@@ -304,7 +304,7 @@ func TestRegisteredGraphRootsPersistAndSurviveRestartInEveryMode(t *testing.T) {
 			s := New(testEngine(t, cfg), cfg, home, "test")
 			body, _ := json.Marshal(map[string]string{"root": root, "vcs": "git"})
 			w := httptest.NewRecorder()
-			s.Handler().ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/workspace-graph/repos", bytes.NewReader(body)))
+			s.Handler().ServeHTTP(w, httptest.NewRequest(http.MethodPost, "http://127.0.0.1/workspace-graph/repos", bytes.NewReader(body)))
 			if w.Code != 200 {
 				t.Fatalf("register %d %s", w.Code, w.Body)
 			}
@@ -377,7 +377,7 @@ func TestPrivacyModeChangeKeepsPersistedGraphRoots(t *testing.T) {
 	}
 	for _, mode := range []string{"minimal", "full", "balanced"} {
 		w := httptest.NewRecorder()
-		s.Handler().ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/config", strings.NewReader(`{"privacy_mode":"`+mode+`"}`)))
+		s.Handler().ServeHTTP(w, httptest.NewRequest(http.MethodPost, "http://127.0.0.1/config", strings.NewReader(`{"privacy_mode":"`+mode+`"}`)))
 		if w.Code != 200 {
 			t.Fatalf("config %d %s", w.Code, w.Body)
 		}
@@ -459,7 +459,7 @@ func TestGraphJSONChangeFieldsMatchContract(t *testing.T) {
 	s := New(testEngine(t, cfg), cfg, t.TempDir(), "test")
 	body, _ := json.Marshal(map[string]string{"root": root, "vcs": "git"})
 	w := httptest.NewRecorder()
-	s.Handler().ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/workspace-graph/repos", bytes.NewReader(body)))
+	s.Handler().ServeHTTP(w, httptest.NewRequest(http.MethodPost, "http://127.0.0.1/workspace-graph/repos", bytes.NewReader(body)))
 	var repo struct {
 		ID string `json:"id"`
 	}
@@ -470,7 +470,7 @@ func TestGraphJSONChangeFieldsMatchContract(t *testing.T) {
 	get := func(path string) map[string]any {
 		t.Helper()
 		w := httptest.NewRecorder()
-		s.Handler().ServeHTTP(w, httptest.NewRequest(http.MethodGet, path, nil))
+		s.Handler().ServeHTTP(w, httptest.NewRequest(http.MethodGet, "http://127.0.0.1"+path, nil))
 		var out map[string]any
 		if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &out) != nil {
 			t.Fatalf("%s: %d %s", path, w.Code, w.Body)
@@ -545,7 +545,7 @@ func TestGraphJSONChangeFieldsMatchContract(t *testing.T) {
 
 	// privacy transition: identities become digests, display data stays readable
 	w = httptest.NewRecorder()
-	s.Handler().ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/config", strings.NewReader(`{"privacy_mode":"minimal"}`)))
+	s.Handler().ServeHTTP(w, httptest.NewRequest(http.MethodPost, "http://127.0.0.1/config", strings.NewReader(`{"privacy_mode":"minimal"}`)))
 	if w.Code != 200 {
 		t.Fatalf("config %d %s", w.Code, w.Body)
 	}
@@ -556,7 +556,7 @@ func TestGraphJSONChangeFieldsMatchContract(t *testing.T) {
 		t.Fatalf("minimal: id must be a digest of the full-mode id, label the readable root: %+v (full id %q)", repos, repo.ID)
 	}
 	w = httptest.NewRecorder()
-	s.Handler().ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/workspace-graph?refresh=true&repo_id="+repos[0].ID, nil))
+	s.Handler().ServeHTTP(w, httptest.NewRequest(http.MethodGet, "http://127.0.0.1/workspace-graph?refresh=true&repo_id="+repos[0].ID, nil))
 	text := w.Body.String()
 	if w.Code != 200 || !strings.Contains(text, `"path":"graph.go"`) || !strings.Contains(text, `"path":"scratch.txt"`) || !strings.Contains(text, `"default_target_ref":"main"`) || !strings.Contains(text, `"refs":["refs/heads/agent/cache-fix"]`) || !strings.Contains(text, `"label":"`+canonicalDirty+`"`) {
 		t.Fatalf("minimal response must keep names, paths and refs readable: %d %s", w.Code, text)

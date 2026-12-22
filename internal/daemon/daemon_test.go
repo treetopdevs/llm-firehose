@@ -404,7 +404,7 @@ func TestEmitCompletesAdmissionAfterRequestCancellation(t *testing.T) {
 	server := New(engine, cfg, t.TempDir(), "test-version")
 	reader, writer := io.Pipe()
 	requestCtx, cancel := context.WithCancel(context.Background())
-	req, err := http.NewRequestWithContext(requestCtx, http.MethodPost, "/emit?source=generic", reader)
+	req, err := http.NewRequestWithContext(requestCtx, http.MethodPost, "http://127.0.0.1/emit?source=generic", reader)
 	if err != nil {
 		t.Fatal(err)
 	}
