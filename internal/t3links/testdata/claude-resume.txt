@@ -1,0 +1,1 @@
+[2026-11-23T11:09:44.449Z] NTIVE: {"provider":"claudeAgent","protocol":"claude-agent-sdk.query","kind":"protocol","providerSessionId":"sample-t3-runtime-session","event":{"direction":"outgoing","stage":"decoded","payload":{"type":"query.open","options":{"resume":"sample-native-session"}}}}
