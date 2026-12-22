@@ -42,6 +42,7 @@ Usage:
   firehose install AGENT       wire an adapter (claude-code | claude-otel [--forward|--replace] | codex | opencode | antigravity)
   firehose uninstall claude-otel  remove the OTLP block (restores a forwarded collector)
   firehose doctor              validate adapter wiring
+  firehose t3 thread SESSION   find the T3 Code thread of a Claude session (id or 8+ characters)
   firehose version             print version
 `
 
@@ -135,6 +136,11 @@ func main() {
 		if bad > 0 {
 			os.Exit(1)
 		}
+	case "t3":
+		if len(args) == 0 || args[0] != "thread" {
+			fatal(fmt.Errorf("usage: firehose t3 thread [--provider-dir DIR] [--json] SESSION"))
+		}
+		fatalIf(cli.T3Thread(args[1:], os.Getenv, home, os.Stdout))
 	case "version":
 		fmt.Println("firehose " + version)
 	case "help", "-h", "--help":

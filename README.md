@@ -46,6 +46,7 @@ firehose install claude-otel   # optional local-only Claude usage/diagnostic str
 firehose install codex         # adds lifecycle/tool hooks; review trust in Codex /hooks
 firehose install opencode      # writes a plugin into ~/.config/opencode/plugin/
 firehose doctor                # verify everything is wired
+firehose t3 thread 22222222    # which T3 Code thread ran this Claude session (see the adapter guide)
 firehose                       # open the live view
 ```
 
