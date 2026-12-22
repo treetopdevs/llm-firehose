@@ -29,10 +29,13 @@ type Client struct {
 }
 
 func New(baseURL string) *Client {
+	// A stream has no overall timeout, but the daemon must still answer it.
+	transport := http.DefaultTransport.(*http.Transport).Clone()
+	transport.ResponseHeaderTimeout = 3 * time.Second
 	return &Client{
 		BaseURL: strings.TrimRight(baseURL, "/"),
 		http:    &http.Client{Timeout: 3 * time.Second},
-		stream:  &http.Client{},
+		stream:  &http.Client{Transport: transport},
 	}
 }
 

@@ -16,6 +16,7 @@ import (
 	"agentfirehose/internal/config"
 	"agentfirehose/internal/daemon"
 	"agentfirehose/internal/event"
+	"agentfirehose/internal/livesubscription"
 	"agentfirehose/internal/privacy"
 	"agentfirehose/internal/transition"
 )
@@ -128,6 +129,9 @@ func TestEngineFeedReloadsDurableHistoryAfterSubscriptionOverflow(t *testing.T) 
 	for len(seen) < total {
 		select {
 		case ev := <-feed.Events:
+			if _, status := livesubscription.ConnectionFrom(ev); status {
+				continue
+			}
 			if seen[ev.ID] {
 				t.Fatalf("duplicate after reconciliation: %s", ev.ID)
 			}

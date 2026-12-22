@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"encoding/json"
 	"fmt"
 	"strings"
 	"testing"
@@ -9,6 +10,7 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 
 	"agentfirehose/internal/event"
+	"agentfirehose/internal/livesubscription"
 	"agentfirehose/internal/transition"
 )
 
@@ -674,5 +676,57 @@ func assertNewestRoutine(t *testing.T, m Model) {
 		if _, ok := m.attention[fmt.Sprintf("s%03d", i)]; !ok {
 			t.Fatalf("newest routine session s%03d was evicted", i)
 		}
+	}
+}
+
+func TestHeaderFollowsTheConnection(t *testing.T) {
+	m := push(newTestModel(), mkEv(1, event.CategoryShell, "before the drop"))
+	lost := livesubscription.ConnectionFrame(livesubscription.Connection{Reconnecting: true})
+	mm, cmd := m.Update(EventMsg{Event: lost})
+	m = mm.(Model)
+	header := m.viewHeader()
+	if strings.Contains(header, "LIVE") || !strings.Contains(header, "RECONNECTING") {
+		t.Fatalf("header while lost: %s", header)
+	}
+	if strings.Contains(header, "run firehose again") {
+		t.Fatalf("advice before the first retry failed: %s", header)
+	}
+	if len(m.events) != 1 || m.total != 1 {
+		t.Fatalf("status reached the timeline: %d events, total %d", len(m.events), m.total)
+	}
+	m.ch = make(chan event.Event)
+	if _, cmd = m.Update(EventMsg{Event: lost}); cmd == nil {
+		t.Fatal("a status frame must keep the viewer reading the feed")
+	}
+
+	m = key(m, "space")
+	m = push(m, livesubscription.ConnectionFrame(livesubscription.Connection{Reconnecting: true, Failures: 3}))
+	header = m.viewHeader()
+	for _, want := range []string{"PAUSED · 0 new", "RECONNECTING", "q, then run firehose again"} {
+		if !strings.Contains(header, want) {
+			t.Fatalf("header while paused and still down lacks %q: %s", want, header)
+		}
+	}
+
+	m = push(m, livesubscription.ConnectionFrame(livesubscription.Connection{}))
+	m = key(m, "space")
+	header = m.viewHeader()
+	if !strings.Contains(header, "LIVE") || strings.Contains(header, "RECONNECTING") {
+		t.Fatalf("header after recovery: %s", header)
+	}
+}
+
+// The frame is recognised by a Go type, which no event off the wire can carry.
+func TestDecodedEventCannotChangeTheConnectionStatus(t *testing.T) {
+	data, err := json.Marshal(livesubscription.ConnectionFrame(livesubscription.Connection{Reconnecting: true}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var decoded event.Event
+	if err := json.Unmarshal(data, &decoded); err != nil {
+		t.Fatal(err)
+	}
+	if header := push(newTestModel(), decoded).viewHeader(); strings.Contains(header, "RECONNECTING") {
+		t.Fatalf("a decoded event changed the status: %s", header)
 	}
 }

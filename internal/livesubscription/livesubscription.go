@@ -12,8 +12,9 @@ import (
 )
 
 const (
-	seenCapacity  = 20000
-	retryInterval = 250 * time.Millisecond
+	seenCapacity     = 20000
+	retryInterval    = 250 * time.Millisecond
+	maxRetryInterval = 5 * time.Second
 )
 
 // Session is the session Projection a Live Subscription reconciles.
@@ -58,6 +59,13 @@ type live struct {
 // only the newest initialLimit as History. A later reload therefore recovers
 // what arrived since, not the older history the viewer chose not to show.
 func Open(ctx context.Context, source Source, initialLimit, reconcileLimit int) (Subscription, error) {
+	return open(ctx, source, initialLimit, reconcileLimit, sleep, time.Now)
+}
+
+// waitFunc pauses between reconnect attempts and reports false once ctx ends.
+type waitFunc func(context.Context, time.Duration) bool
+
+func open(ctx context.Context, source Source, initialLimit, reconcileLimit int, wait waitFunc, now func() time.Time) (Subscription, error) {
 	seen := newSeen(seenCapacity)
 	started := time.Now()
 	opened, pending, sessions, err := openBracket(ctx, source, max(initialLimit, reconcileLimit), initialLimit, seen)
@@ -71,7 +79,7 @@ func Open(ctx context.Context, source Source, initialLimit, reconcileLimit int) 
 		seen.cutoff = started
 	}
 	out := make(chan event.Event, 256)
-	go pump(ctx, source, opened, reconcileLimit, seen, out)
+	go pump(ctx, source, opened, reconcileLimit, seen, out, wait, now)
 	return Subscription{Events: out, History: pending, Sessions: sessions}, nil
 }
 
@@ -116,9 +124,12 @@ func openBracket(ctx context.Context, source Source, firstLimit, limit int, seen
 	return live{events: events, cancel: cancel}, novel(combined, seen), sessions, nil
 }
 
-func pump(ctx context.Context, source Source, current live, reconcileLimit int, seen *seenIDs, out chan<- event.Event) {
+func pump(ctx context.Context, source Source, current live, reconcileLimit int, seen *seenIDs, out chan<- event.Event, wait waitFunc, now func() time.Time) {
 	defer close(out)
 	defer func() { current.cancel() }()
+	delay, failures := retryInterval, 0
+	var adopted time.Time // when the current stream replaced a lost one
+	heard := false        // whether it has delivered anything
 	for {
 		for current.events != nil {
 			select {
@@ -129,21 +140,44 @@ func pump(ctx context.Context, source Source, current live, reconcileLimit int, 
 					current.events = nil
 					continue
 				}
+				heard = heard || !seen.has(ev.ID)
 				if !forward(ctx, out, ev, seen) {
 					return
 				}
 			}
 		}
 		current.cancel()
+		// A replacement that died at once and said nothing counts as one more
+		// failed attempt: every read succeeding would otherwise reconnect in a
+		// tight loop.
+		dropped := !adopted.IsZero() && !heard && now().Sub(adopted) < maxRetryInterval
+		if dropped {
+			failures++
+		} else {
+			delay, failures = retryInterval, 0
+		}
+		if !send(ctx, out, ConnectionFrame(Connection{Reconnecting: true, Failures: failures})) {
+			return
+		}
+		if dropped {
+			if !wait(ctx, delay) {
+				return
+			}
+			delay = min(2*delay, maxRetryInterval)
+		}
 		for {
 			if ctx.Err() != nil {
 				return
 			}
 			next, pending, sessions, err := openBracket(ctx, source, reconcileLimit, reconcileLimit, seen)
 			if err != nil {
-				if ctx.Err() != nil || !sleep(ctx, retryInterval) {
+				failures++
+				if ctx.Err() != nil ||
+					!send(ctx, out, ConnectionFrame(Connection{Reconnecting: true, Failures: failures})) ||
+					!wait(ctx, delay) {
 					return
 				}
+				delay = min(2*delay, maxRetryInterval)
 				continue
 			}
 			delivered := true
@@ -156,11 +190,14 @@ func pump(ctx context.Context, source Source, current live, reconcileLimit int, 
 			if delivered && len(sessions) > 0 {
 				delivered = send(ctx, out, sessionSnapshot(sessions))
 			}
+			if delivered {
+				delivered = send(ctx, out, ConnectionFrame(Connection{}))
+			}
 			if !delivered {
 				next.cancel()
 				return
 			}
-			current = next
+			current, adopted, heard = next, now(), false
 			break
 		}
 	}

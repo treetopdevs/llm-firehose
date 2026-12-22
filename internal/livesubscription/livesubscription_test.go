@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -87,10 +88,16 @@ func TestReconnectWaitsForSessionSnapshot(t *testing.T) {
 	src.drop()
 
 	waitUntil(t, func() bool { return src.failures.Load() >= 1 })
-	select {
-	case ev := <-sub.Events:
-		t.Fatalf("emitted before session snapshot succeeded: %+v", ev)
-	case <-time.After(40 * time.Millisecond):
+	quiet := time.After(40 * time.Millisecond)
+	for waiting := true; waiting; {
+		select {
+		case ev := <-sub.Events:
+			if _, status := ConnectionFrom(ev); !status {
+				t.Fatalf("emitted before session snapshot succeeded: %+v", ev)
+			}
+		case <-quiet:
+			waiting = false
+		}
 	}
 
 	got := recv(t, sub.Events)
@@ -114,6 +121,112 @@ func TestReconnectWaitsForSessionSnapshot(t *testing.T) {
 	}
 	if state.Payload["has_error"] != true || state.Payload["last_time"] != last || state.Payload["source"] != "claude-code" || state.Payload["reconciled"] != true {
 		t.Fatalf("transition payload = %+v", state.Payload)
+	}
+}
+
+// A lost stream is announced at once, retries back off to a cap, and "live"
+// follows everything recovered, so a viewer never sits on a stale status.
+func TestLostStreamReportsReconnectingAndBacksOff(t *testing.T) {
+	recovered := event.Event{ID: "recovered"}
+	src := &script{sessions: []Session{{ID: "s1", State: "idle"}}}
+	var delays []time.Duration // written by pump, read after its frames arrive
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	var clock time.Time // every stream outlives the backoff cap
+	sub, err := open(ctx, src, 500, 10000, func(_ context.Context, d time.Duration) bool {
+		delays = append(delays, d)
+		return true
+	}, func() time.Time {
+		clock = clock.Add(time.Minute)
+		return clock
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	status := func(want Connection) {
+		t.Helper()
+		got, ok := ConnectionFrom(recvAny(t, sub.Events))
+		if !ok || got != want {
+			t.Fatalf("status = %+v (%v), want %+v", got, ok, want)
+		}
+	}
+	for outage := range 2 {
+		src.mu.Lock()
+		src.sessionFails = 7
+		if outage == 1 {
+			src.sessionFails = 1
+		}
+		failures := src.sessionFails
+		src.recent = func(int) []event.Event { return []event.Event{recovered} }
+		src.mu.Unlock()
+		src.drop()
+
+		for n := range failures + 1 {
+			status(Connection{Reconnecting: true, Failures: n})
+		}
+		if outage == 0 {
+			if got := recvAny(t, sub.Events); got.ID != recovered.ID {
+				t.Fatalf("recovered = %+v", got)
+			}
+		}
+		if _, ok := transition.Batch(recvAny(t, sub.Events)); !ok {
+			t.Fatal("missing session snapshot")
+		}
+		status(Connection{})
+	}
+
+	ms := time.Millisecond
+	want := []time.Duration{250 * ms, 500 * ms, 1000 * ms, 2000 * ms, 4000 * ms, 5000 * ms, 5000 * ms, 250 * ms}
+	if !slices.Equal(delays, want) {
+		t.Fatalf("delays = %v, want %v", delays, want)
+	}
+}
+
+// A daemon that accepts a stream and drops it at once passes every read, so
+// success alone must not reset the backoff.
+func TestStreamThatDropsAtOnceIsBackedOff(t *testing.T) {
+	src := &script{}
+	var delays []time.Duration
+	var elapsed atomic.Int64
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	sub, err := open(ctx, src, 500, 10000, func(_ context.Context, d time.Duration) bool {
+		delays = append(delays, d)
+		return true
+	}, func() time.Time { return time.Unix(0, elapsed.Load()) })
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	outage := func(failures int) {
+		t.Helper()
+		src.drop()
+		for _, want := range []Connection{{Reconnecting: true, Failures: failures}, {}} {
+			if got, ok := ConnectionFrom(recvAny(t, sub.Events)); !ok || got != want {
+				t.Fatalf("status = %+v (%v), want %+v", got, ok, want)
+			}
+		}
+	}
+	outage(0) // the stream opened with the history is retried at once
+	outage(1)
+	outage(2)
+
+	src.emit(event.Event{ID: "heard"})
+	recv(t, sub.Events)
+	outage(0) // a stream that delivered was working
+
+	src.emit(event.Event{ID: "heard"}) // suppressed, so it shows nothing works
+	outage(1)
+
+	elapsed.Add(int64(time.Minute))
+	outage(0) // so was one that stayed open
+
+	want := []time.Duration{250 * time.Millisecond, 500 * time.Millisecond, 250 * time.Millisecond}
+	if !slices.Equal(delays, want) {
+		t.Fatalf("delays = %v, want %v", delays, want)
 	}
 }
 
@@ -288,7 +401,18 @@ func TestTransitionsDoNotCrowdOutDurableIDs(t *testing.T) {
 	}
 }
 
+// recv returns the next frame that is not a connection status.
 func recv(t *testing.T, events <-chan event.Event) event.Event {
+	t.Helper()
+	for {
+		ev := recvAny(t, events)
+		if _, status := ConnectionFrom(ev); !status {
+			return ev
+		}
+	}
+}
+
+func recvAny(t *testing.T, events <-chan event.Event) event.Event {
 	t.Helper()
 	select {
 	case ev, ok := <-events:

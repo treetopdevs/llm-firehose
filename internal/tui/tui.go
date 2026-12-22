@@ -10,6 +10,7 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 
 	"agentfirehose/internal/event"
+	"agentfirehose/internal/livesubscription"
 	"agentfirehose/internal/store"
 	"agentfirehose/internal/transition"
 )
@@ -90,12 +91,14 @@ func tick() tea.Cmd {
 
 // Model is the Bubble Tea model for the firehose view.
 type Model struct {
-	ch       <-chan event.Event
-	events   []event.Event
-	filter   store.Filter
-	catIdx   int
-	srcIdx   int
-	sources  []string // discovered source families, for cycling
+	ch      <-chan event.Event
+	events  []event.Event
+	filter  store.Filter
+	catIdx  int
+	srcIdx  int
+	sources []string // discovered source families, for cycling
+	// conn is the feed this view reads, not capture: hooks record regardless.
+	conn     livesubscription.Connection
 	paused   bool
 	frozen   int // len(events) at pause time
 	unread   int
@@ -220,6 +223,10 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case WorktreesMsg:
 		return m.applyWorktrees(msg), nil
 	case EventMsg:
+		if conn, ok := livesubscription.ConnectionFrom(msg.Event); ok {
+			m.conn = conn
+			return m, m.wait()
+		}
 		m.noteAttention(msg.Event)
 		if transition.IsReconciled(msg.Event) {
 			return m, m.wait()

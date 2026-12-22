@@ -57,6 +57,8 @@ const (
 	minBandHeight = 12
 	// minBandText is the text budget below which the band drops the dwell bar.
 	minBandText = 12
+	// adviseAfterFailures keeps a brief outage from asking anything of the reader.
+	adviseAfterFailures = 3
 )
 
 func (m Model) View() string {
@@ -89,10 +91,23 @@ func (m Model) View() string {
 
 func (m Model) viewHeader() string {
 	mode := liveStyle.Render("● LIVE")
-	if m.paused {
-		mode = pauseStyle.Render(fmt.Sprintf("⏸ PAUSED · %d new", m.unread))
+	if m.conn.Reconnecting {
+		mode = pauseStyle.Render("◌ RECONNECTING")
 	}
-	parts := []string{headerStyle.Render("AGENT FIREHOSE"), mode, dimStyle.Render(fmt.Sprintf("%d events", m.total))}
+	if m.paused {
+		paused := pauseStyle.Render(fmt.Sprintf("⏸ PAUSED · %d new", m.unread))
+		if m.conn.Reconnecting {
+			mode = paused + "  " + mode
+		} else {
+			mode = paused
+		}
+	}
+	parts := []string{headerStyle.Render("AGENT FIREHOSE"), mode}
+	// Rerunning falls back to local capture when the daemon stays gone.
+	if m.conn.Failures >= adviseAfterFailures {
+		parts = append(parts, "still down? q, then run firehose again")
+	}
+	parts = append(parts, dimStyle.Render(fmt.Sprintf("%d events", m.total)))
 	switch {
 	case m.alt == altWorkspace:
 		parts = append(parts, dimStyle.Render("workspace"))
