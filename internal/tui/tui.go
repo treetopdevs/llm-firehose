@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"slices"
 	"time"
+	"unicode/utf8"
 
 	tea "github.com/charmbracelet/bubbletea"
 
@@ -289,9 +290,10 @@ func (m Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			m.buf = ""
 			m.filter.Text = ""
 		case tea.KeyBackspace:
-			if len(m.buf) > 0 {
-				m.buf = m.buf[:len(m.buf)-1]
-			}
+			_, size := utf8.DecodeLastRuneInString(m.buf)
+			m.buf = m.buf[:len(m.buf)-size]
+		case tea.KeySpace:
+			m.buf += " "
 		case tea.KeyRunes:
 			m.buf += string(msg.Runes)
 		}
