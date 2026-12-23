@@ -286,6 +286,14 @@ echo '{"source":"my-agent","category":"shell","summary":"ran make"}' \
   | firehose emit --source my-agent
 ```
 
+If a serialized record exceeds 8 MiB after privacy filtering, `firehose ingest`
+stores a warning, continues reading, then exits with status 1. It reports the
+number of recorded events separately from oversized records and identifies the
+first affected input line. Keep the original input. A warning cannot recover
+the missing content, and retrying the entire stream can duplicate other events.
+Normal privacy filtering and importing an existing warning both count as
+successful imports.
+
 ## T3 Code thread lookup
 
 Not a capture source: it admits no events and nothing is added to the spool,

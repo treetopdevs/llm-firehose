@@ -370,6 +370,23 @@ func TestConcurrentConfigUpdatesKeepPersistedAndActivePolicyOrdered(t *testing.T
 	}
 }
 
+func TestIngestEndpointReportsOversizedSubstitutions(t *testing.T) {
+	cfg := testConfig(t)
+	cfg.PrivacyMode = "full"
+	ts := testServer(t, cfg)
+	// Both the raw and parsed strings expand when encoded into the spool.
+	body := `{"body":"` + strings.Repeat("<", 750000) + `"}` + "\n" + `{"after":true}`
+	resp, err := testPOST(t, ts.URL+"/events", "application/x-ndjson", strings.NewReader(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	var got map[string]int
+	if err := json.NewDecoder(resp.Body).Decode(&got); err != nil || resp.StatusCode != 200 || got["ingested"] != 2 || got["substituted"] != 1 {
+		t.Fatalf("want two committed records including one substitution, got %d %v, %v", resp.StatusCode, got, err)
+	}
+}
+
 func TestIngestEndpoint(t *testing.T) {
 	cfg := testConfig(t)
 	ts := testServer(t, cfg)

@@ -208,7 +208,7 @@ The daemon (`firehose daemon`) serves a localhost-only HTTP API, default
 | `POST /config` | persist a partial config update; `privacy_mode` applies live, other fields are echoed in `restart_required` |
 | `GET /events?limit=N` | recent events, oldest first (default 500) |
 | `GET /events/stream` | live feed, Server-Sent Events (`data: <envelope JSON>`) |
-| `POST /events` | ingest NDJSON envelopes; returns `{ingested: n}` |
+| `POST /events` | Ingest NDJSON envelopes. `ingested` counts all committed records, including size warnings. When oversized input requires a replacement warning, the response also includes `substituted`, the number of such replacements within that total. Omitted means zero. |
 | `POST /emit?source=S` | normalize one raw source payload; 204 on success. Additive optional `event=<name>` parameter (schema v1): the native event name for sources whose payloads carry none (antigravity); other sources ignore it. Additive optional `id=<32 lowercase hex>` parameter (schema v1): a random id the client draws per hook call and reuses in its local fallback, so a daemon write that outlives the client timeout shares it and derived views show one event; the spool and export keep both records. It replaces only an adapter-generated random id (an envelope keeps its own, as does the daily unknown-event warning). A missing or malformed value is ignored, never a 4xx, which the client would treat as final and lose the capture |
 | `POST /v1/logs` | opt-in loopback OTLP/HTTP JSON logs; `{}` on accepted batch |
 | `POST /v1/metrics` | opt-in loopback OTLP/HTTP JSON metrics; `{}` on accepted batch |

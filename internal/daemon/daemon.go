@@ -367,7 +367,7 @@ func (s *Server) handleIngest(w http.ResponseWriter, r *http.Request) {
 	r.Body = http.MaxBytesReader(w, r.Body, maxOTLPBodyBytes)
 	scanner := bufio.NewScanner(r.Body)
 	scanner.Buffer(make([]byte, 0, 64*1024), 4*1024*1024)
-	n := 0
+	var n, substituted int
 	for scanner.Scan() {
 		if len(scanner.Bytes()) == 0 {
 			continue
@@ -376,9 +376,13 @@ func (s *Server) handleIngest(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			continue
 		}
-		if _, err := s.engine.Admit(context.WithoutCancel(r.Context()), observation); err != nil {
+		result, err := s.engine.AdmitWithResult(context.WithoutCancel(r.Context()), observation)
+		if err != nil {
 			http.Error(w, err.Error(), http.StatusInternalServerError)
 			return
+		}
+		if result.Substituted {
+			substituted++
 		}
 		n++
 	}
@@ -386,7 +390,11 @@ func (s *Server) handleIngest(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
-	writeJSON(w, map[string]int{"ingested": n})
+	counts := map[string]int{"ingested": n}
+	if substituted > 0 {
+		counts["substituted"] = substituted
+	}
+	writeJSON(w, counts)
 }
 
 func (s *Server) handleEmit(w http.ResponseWriter, r *http.Request) {

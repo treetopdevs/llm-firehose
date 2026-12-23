@@ -202,12 +202,21 @@ func reportHookCaptureError(cfg config.Config, source string, captureErr error) 
 // Ingest records NDJSON lines from r through One-shot Admission, returning
 // how many events were recorded. A line holding a valid envelope passes through and any
 // other JSON object is wrapped as a generic meta event; a line that is not
-// JSON at all is skipped and not counted.
+// JSON at all is skipped and not counted. Oversized records replaced with
+// warnings are excluded from the count and reported after the stream ends.
 func Ingest(cfg config.Config, r io.Reader) (int, error) {
 	sc := bufio.NewScanner(r)
 	sc.Buffer(make([]byte, 0, 64*1024), 4*1024*1024)
-	n := 0
+	var n, lineNumber, substituted, first int
+	finish := func(err error) (int, error) {
+		if substituted == 0 {
+			return n, err
+		}
+		report := fmt.Errorf("incomplete import (%d recorded, %d oversized, first at line %d). Firehose stored warnings in place of oversized records. Keep the original input", n, substituted, first)
+		return n, errors.Join(report, err)
+	}
 	for sc.Scan() {
+		lineNumber++
 		line := sc.Bytes()
 		if len(line) == 0 {
 			continue
@@ -216,15 +225,23 @@ func Ingest(cfg config.Config, r io.Reader) (int, error) {
 		if err != nil {
 			continue
 		}
-		if _, err := capture.AdmitOnce(context.Background(), capture.OneShotOptions{
+		result, err := capture.AdmitOnceWithResult(context.Background(), capture.OneShotOptions{
 			SpoolDir: cfg.SpoolDir,
 			Policy:   cfg.Mode(),
-		}, ev); err != nil {
-			return n, err
+		}, ev)
+		if err != nil {
+			return finish(err)
+		}
+		if result.Substituted {
+			if substituted == 0 {
+				first = lineNumber
+			}
+			substituted++
+			continue
 		}
 		n++
 	}
-	return n, sc.Err()
+	return finish(sc.Err())
 }
 
 // Export writes all spooled events to w as NDJSON, returning the count.
