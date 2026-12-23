@@ -381,9 +381,18 @@ func TestIngestEndpointReportsOversizedSubstitutions(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer resp.Body.Close()
-	var got map[string]int
-	if err := json.NewDecoder(resp.Body).Decode(&got); err != nil || resp.StatusCode != 200 || got["ingested"] != 2 || got["substituted"] != 1 {
-		t.Fatalf("want two committed records including one substitution, got %d %v, %v", resp.StatusCode, got, err)
+	var got struct {
+		Ingested    int    `json:"ingested"`
+		Substituted int    `json:"substituted"`
+		Error       string `json:"error"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&got); err != nil || resp.StatusCode != http.StatusRequestEntityTooLarge ||
+		got.Ingested != 1 || got.Substituted != 1 || !strings.Contains(got.Error, "8 MiB") {
+		t.Fatalf("want incomplete import with one ingested event and one substitution, got %d %v, %v", resp.StatusCode, got, err)
+	}
+	events, err := capturehistory.Recent(cfg.SpoolDir, 10)
+	if err != nil || len(events) != 2 || events[0].Name != "capture.oversized_record" || events[1].Payload["after"] != true {
+		t.Fatalf("want warning and following record, got %d events, %v", len(events), err)
 	}
 }
 

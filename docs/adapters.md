@@ -294,6 +294,11 @@ the missing content, and retrying the entire stream can duplicate other events.
 Normal privacy filtering and importing an existing warning both count as
 successful imports.
 
+Manual `firehose emit` also exits with status 1 if the event exceeds the
+spool limit and only a warning was saved. This applies both through the
+daemon and when writing locally. Installed `hook-forward` commands keep
+returning a neutral decision so capture cannot interrupt the agent.
+
 ## T3 Code thread lookup
 
 Not a capture source: it admits no events and nothing is added to the spool,

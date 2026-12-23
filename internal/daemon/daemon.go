@@ -383,6 +383,7 @@ func (s *Server) handleIngest(w http.ResponseWriter, r *http.Request) {
 		}
 		if result.Substituted {
 			substituted++
+			continue
 		}
 		n++
 	}
@@ -390,11 +391,18 @@ func (s *Server) handleIngest(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
-	counts := map[string]int{"ingested": n}
 	if substituted > 0 {
-		counts["substituted"] = substituted
+		// An older importer must see a failed request even if it ignores
+		// the new counts. Other records in the batch have already committed.
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusRequestEntityTooLarge)
+		json.NewEncoder(w).Encode(map[string]any{
+			"ingested": n, "substituted": substituted,
+			"error": "Incomplete import. Records exceeding 8 MiB were replaced with warnings. Keep the input and avoid retrying the whole batch.",
+		})
+		return
 	}
-	writeJSON(w, counts)
+	writeJSON(w, map[string]int{"ingested": n})
 }
 
 func (s *Server) handleEmit(w http.ResponseWriter, r *http.Request) {
@@ -425,8 +433,14 @@ func (s *Server) handleEmit(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if observation != nil {
-		if _, err := s.engine.Admit(context.WithoutCancel(r.Context()), *observation); err != nil {
+		result, err := s.engine.AdmitWithResult(context.WithoutCancel(r.Context()), *observation)
+		if err != nil {
 			http.Error(w, err.Error(), http.StatusServiceUnavailable)
+			return
+		}
+		if result.Substituted {
+			w.Header().Set("Firehose-Substituted", "1")
+			http.Error(w, "Record exceeded 8 MiB. Firehose stored a warning instead. Keep the original input.", http.StatusRequestEntityTooLarge)
 			return
 		}
 	}

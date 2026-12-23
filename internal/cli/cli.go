@@ -115,6 +115,8 @@ func EmitLocalNamed(cfg config.Config, source, eventName string, raw []byte) err
 	return emitLocal(cfg, source, eventName, "", raw)
 }
 
+var errEmitSubstituted = errors.New("record exceeded 8 MiB. Firehose stored a warning instead. Keep the original input")
+
 func emitLocal(cfg config.Config, source, eventName, id string, raw []byte) error {
 	ev, err := push.ParseAs(source, eventName, id, raw)
 	if err != nil {
@@ -123,10 +125,13 @@ func emitLocal(cfg config.Config, source, eventName, id string, raw []byte) erro
 	if ev == nil {
 		return nil
 	}
-	_, err = capture.AdmitOnce(context.Background(), capture.OneShotOptions{
+	result, err := capture.AdmitOnceWithResult(context.Background(), capture.OneShotOptions{
 		SpoolDir: cfg.SpoolDir,
 		Policy:   cfg.Mode(),
 	}, *ev)
+	if result.Substituted {
+		return errEmitSubstituted
+	}
 	return err
 }
 
@@ -137,7 +142,11 @@ func emitLocal(cfg config.Config, source, eventName, id string, raw []byte) erro
 // (antigravity) and ignored by every other source.
 func HookForward(cfg config.Config, source, eventName string, r io.Reader, w io.Writer) error {
 	if err := EmitNamed(cfg, source, eventName, r); err != nil {
-		reportHookCaptureError(cfg, source, err)
+		// Avoid a second warning when capture already committed one.
+		var response *client.HTTPError
+		if !errors.Is(err, errEmitSubstituted) && !(errors.As(err, &response) && response.Substituted) {
+			reportHookCaptureError(cfg, source, err)
+		}
 	}
 	_, _ = io.WriteString(w, "{}\n")
 	return nil
