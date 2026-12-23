@@ -46,8 +46,13 @@ func (s *Server) handleSessionByID(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	// Validate the view before touching the spool so a typo never scans.
 	view := r.URL.Query().Get("view")
-	if view != "" && view != "full" && view != "timeline" && view != "correlation" {
-		http.Error(w, fmt.Sprintf("unknown view %q (want full, timeline or correlation)", view), http.StatusBadRequest)
+	if view != "" && view != "full" && view != "timeline" && view != "correlation" && view != "transcript" {
+		http.Error(w, fmt.Sprintf("unknown view %q (want full, timeline, correlation or transcript)", view), http.StatusBadRequest)
+		return
+	}
+	source := r.URL.Query().Get("source")
+	if view == "transcript" && source == "" {
+		http.Error(w, "transcript requires a source", http.StatusBadRequest)
 		return
 	}
 	evs, err := s.engine.SessionContext(r.Context(), id)
@@ -60,6 +65,10 @@ func (s *Server) handleSessionByID(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	if view == "transcript" {
+		writeJSON(w, capture.Transcript(evs, source))
 		return
 	}
 	if view == "timeline" || view == "correlation" {

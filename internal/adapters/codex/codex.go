@@ -392,6 +392,32 @@ func (p *FileParser) parseEventMsg(rl rolloutLine) (*event.Event, error) {
 		ev.Payload["status"] = "completed"
 		ev.Payload["item_type"] = item.Type
 		ev.Payload["item_id"] = item.ID
+		// Newer rollouts deliver chat as completed items instead of
+		// user_message/agent_message. Keep the existing event identity and
+		// metadata-only summary. Only chat text goes through payload redaction.
+		if item.Type == "UserMessage" || item.Type == "AgentMessage" {
+			var msg struct {
+				Phase   string `json:"phase"`
+				Content []struct {
+					Type string `json:"type"`
+					Text string `json:"text"`
+				} `json:"content"`
+			}
+			if json.Unmarshal(m.Item, &msg) == nil {
+				var parts []string
+				for _, part := range msg.Content {
+					if part.Type == "text" || part.Type == "Text" {
+						parts = append(parts, part.Text)
+					}
+				}
+				if len(parts) > 0 {
+					ev.Payload["message"] = strings.Join(parts, "\n")
+				}
+				if msg.Phase == "commentary" || msg.Phase == "final_answer" {
+					ev.Payload["phase"] = msg.Phase
+				}
+			}
+		}
 		return ev, nil
 	case "token_count":
 		return p.tokenCount(rl, m.Info, m.RateLimits)

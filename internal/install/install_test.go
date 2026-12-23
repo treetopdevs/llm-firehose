@@ -1021,6 +1021,12 @@ func TestDoctorReportsChecks(t *testing.T) {
 	if len(checks) == 0 {
 		t.Fatal("doctor returned no checks")
 	}
+	if runtime.GOOS != "windows" {
+		info, err := os.Stat(cfg.SpoolDir)
+		if err != nil || info.Mode().Perm()&0o077 != 0 {
+			t.Fatalf("doctor must create a private spool directory, got %v, %v", info, err)
+		}
+	}
 	byName := map[string]Check{}
 	for _, c := range checks {
 		byName[c.Name] = c

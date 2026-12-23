@@ -202,6 +202,15 @@ export const recent = (limit = 500) => getJSON<FirehoseEvent[]>(`/events?limit=$
 export const sessions = (signal?: AbortSignal) => getCachedJSON<SessionSummary[]>("/sessions", signal);
 export const sessionEvents = (id: string, view?: "timeline" | "correlation", signal?: AbortSignal) =>
   getJSON<FirehoseEvent[]>(`/sessions/${encodeURIComponent(id)}${view ? `?view=${view}` : ""}`, signal);
+export interface TranscriptLine {
+  id: string;
+  time?: string;
+  role: "user" | "commentary" | "assistant";
+  text: string;
+  omitted?: "size_limit";
+}
+export const sessionTranscript = (id: string, source: string, signal: AbortSignal) =>
+  getJSON<TranscriptLine[]>(`/sessions/${encodeURIComponent(id)}?view=transcript&source=${encodeURIComponent(source)}`, signal);
 export const traceEvents = (id: string) =>
   getJSON<FirehoseEvent[]>(`/traces/${encodeURIComponent(id)}`);
 export const errorSignatures = (session = "", signal?: AbortSignal) =>

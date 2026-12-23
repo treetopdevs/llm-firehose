@@ -160,6 +160,13 @@ approval, permission, collaboration, and sandbox settings. Tool starts and
 ends preserve `turn_id` and `call_id`. Output is normalized to a top-level
 string before privacy filtering.
 
+Newer rollouts can deliver chat via `item_completed`. These events retain
+their existing meta category, item identifiers and metadata summary.
+For `UserMessage` and `AgentMessage` only, text parts are joined with
+newlines into `payload.message` before privacy filtering. The assistant
+phase, when observed, distinguishes commentary from a final answer.
+Existing spooled items without text stay unchanged.
+
 Duplicate `response_item` messages, reasoning/encrypted reasoning, instruction
 bodies, and complete world-state contents are skipped. World state emits only
 changed section names and the full/update flag. Unknown meaningful record
@@ -278,6 +285,19 @@ my-agent --log-json | firehose ingest
 echo '{"source":"my-agent","category":"shell","summary":"ran make"}' \
   | firehose emit --source my-agent
 ```
+
+If a serialized record exceeds 8 MiB after privacy filtering, `firehose ingest`
+stores a warning, continues reading, then exits with status 1. It reports the
+number of recorded events separately from oversized records and identifies the
+first affected input line. Keep the original input. A warning cannot recover
+the missing content, and retrying the entire stream can duplicate other events.
+Normal privacy filtering and importing an existing warning both count as
+successful imports.
+
+Manual `firehose emit` also exits with status 1 if the event exceeds the
+spool limit and only a warning was saved. This applies both through the
+daemon and when writing locally. Installed `hook-forward` commands keep
+returning a neutral decision so capture cannot interrupt the agent.
 
 ## T3 Code thread lookup
 

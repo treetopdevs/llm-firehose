@@ -149,6 +149,26 @@ func TestCurrentSanitizedRolloutFixture(t *testing.T) {
 	}
 }
 
+func TestCompletedMessageText(t *testing.T) {
+	data, err := os.ReadFile("testdata/completed_messages.jsonl")
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := newParser(t)
+	for n, line := range strings.Split(strings.TrimSpace(string(data)), "\n") {
+		ev, err := p.ParseLine([]byte(line))
+		if err != nil || ev == nil {
+			t.Fatalf("line %d: %v", n, err)
+		}
+		phase := []string{"prompt", "commentary", "final_answer"}[n]
+		if ev.Name != "item_completed" || ev.Category != event.CategoryMeta || ev.TurnID != "fixture-turn" ||
+			ev.Payload["message"] != "fixture "+phase || ev.Payload["item_id"] != "fixture-"+phase ||
+			(n > 0 && ev.Payload["phase"] != phase) || strings.Contains(ev.Summary, "fixture") {
+			t.Errorf("line %d: %+v", n, ev)
+		}
+	}
+}
+
 func TestUserAndAgentMessages(t *testing.T) {
 	p := newParser(t)
 	ev, _ := p.ParseLine([]byte(`{"timestamp":"2026-05-07T15:12:05.227Z","type":"event_msg","payload":{"type":"user_message","message":"deploy this app"}}`))

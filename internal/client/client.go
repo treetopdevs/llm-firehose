@@ -67,6 +67,8 @@ type HTTPError struct {
 	Status     string
 	StatusCode int
 	Body       string
+	// Substituted means the daemon already committed a capture warning.
+	Substituted bool
 }
 
 func (e *HTTPError) Error() string {
@@ -177,7 +179,8 @@ func (c *Client) EmitAs(ctx context.Context, source, eventName, id string, r io.
 		body, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
 		return &HTTPError{
 			Operation: "POST /emit", Status: resp.Status, StatusCode: resp.StatusCode,
-			Body: strings.TrimSpace(string(body)),
+			Body:        strings.TrimSpace(string(body)),
+			Substituted: resp.StatusCode == http.StatusRequestEntityTooLarge && resp.Header.Get("Firehose-Substituted") == "1",
 		}
 	}
 	return nil

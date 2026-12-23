@@ -367,8 +367,10 @@ func (s *Server) handleIngest(w http.ResponseWriter, r *http.Request) {
 	r.Body = http.MaxBytesReader(w, r.Body, maxOTLPBodyBytes)
 	scanner := bufio.NewScanner(r.Body)
 	scanner.Buffer(make([]byte, 0, 64*1024), 4*1024*1024)
-	n := 0
+	var n, lineNumber int
+	var substitutedLines []int
 	for scanner.Scan() {
+		lineNumber++ // Physical NDJSON lines, including blanks and invalid input.
 		if len(scanner.Bytes()) == 0 {
 			continue
 		}
@@ -376,14 +378,32 @@ func (s *Server) handleIngest(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			continue
 		}
-		if _, err := s.engine.Admit(context.WithoutCancel(r.Context()), observation); err != nil {
+		result, err := s.engine.AdmitWithResult(context.WithoutCancel(r.Context()), observation)
+		if err != nil {
 			http.Error(w, err.Error(), http.StatusInternalServerError)
 			return
+		}
+		if result.Substituted {
+			substitutedLines = append(substitutedLines, lineNumber)
+			continue
 		}
 		n++
 	}
 	if err := scanner.Err(); err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	if len(substitutedLines) > 0 {
+		// An older importer must see a failed request even if it ignores
+		// the new counts. Other records in the batch have already committed.
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusRequestEntityTooLarge)
+		json.NewEncoder(w).Encode(map[string]any{
+			"ingested":          n,
+			"substituted":       len(substitutedLines),
+			"substituted_lines": substitutedLines,
+			"error":             "Incomplete import. Records exceeding 8 MiB were replaced with warnings. Correct and retry only the listed input lines.",
+		})
 		return
 	}
 	writeJSON(w, map[string]int{"ingested": n})
@@ -417,8 +437,14 @@ func (s *Server) handleEmit(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if observation != nil {
-		if _, err := s.engine.Admit(context.WithoutCancel(r.Context()), *observation); err != nil {
+		result, err := s.engine.AdmitWithResult(context.WithoutCancel(r.Context()), *observation)
+		if err != nil {
 			http.Error(w, err.Error(), http.StatusServiceUnavailable)
+			return
+		}
+		if result.Substituted {
+			w.Header().Set("Firehose-Substituted", "1")
+			http.Error(w, "Record exceeded 8 MiB. Firehose stored a warning instead. Keep the original input.", http.StatusRequestEntityTooLarge)
 			return
 		}
 	}

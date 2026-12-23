@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -136,6 +137,49 @@ func TestConcurrentAppendReturnsWholeOrderedRecords(t *testing.T) {
 		if want, ok := byID[ev.ID]; !ok || !reflect.DeepEqual(ev, want) {
 			t.Fatalf("record was interleaved or differed from append result: %+v", ev)
 		}
+	}
+}
+
+func TestAppendCreatesPrivateSpool(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows uses ACLs instead of Unix permission bits")
+	}
+	dir := filepath.Join(t.TempDir(), "spool")
+	ev := mkEvent(1, time.Now().UTC())
+	if _, err := openWriter(t, dir).Append(ev); err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{dir, fileFor(dir, ev.Time)} {
+		info, err := os.Stat(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if info.Mode().Perm()&0o077 != 0 {
+			t.Errorf("expected owner-only permissions on %s, got %o", path, info.Mode().Perm())
+		}
+	}
+}
+
+func TestAppendRecordLimitIncludesNewline(t *testing.T) {
+	dir := t.TempDir()
+	w := openWriter(t, dir)
+	ev := mkEvent(1, time.Now().UTC())
+	ev.CaptureTime, ev.SchemaVersion = &ev.Time, event.CurrentSchemaVersion
+	data, err := json.Marshal(ev)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ev.Summary += strings.Repeat("x", maxRecordBytes-len(data)-1)
+	if _, err := w.Append(ev); err != nil {
+		t.Fatal(err)
+	}
+	ev.Summary += "x"
+	if _, err := w.Append(ev); err == nil {
+		t.Fatal("accepted a record one byte over the reader limit")
+	}
+	got, gap, err := ReadForProjection(dir)
+	if err != nil || gap || len(got) != 1 || got[0].ID != ev.ID {
+		t.Fatalf("read %d events, gap=%v, err=%v", len(got), gap, err)
 	}
 }
 

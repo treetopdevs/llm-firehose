@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test, vi } from "vitest";
-import { ApiError, DAEMON_URL, attention, capturedEvent, clearResponseCache, sessionEvents, errorSignatureSessions, sessions, worktrees, worktree } from "./api";
+import { ApiError, DAEMON_URL, attention, capturedEvent, clearResponseCache, sessionEvents, sessionTranscript, errorSignatureSessions, sessions, worktrees, worktree } from "./api";
 import type { WorktreeDetail, WorktreeLifetimeView, WorktreeState } from "./api";
 
 function stubFetch() {
@@ -14,6 +14,14 @@ afterEach(() => {
 });
 
 describe("session timeline requests", () => {
+  test("transcript requires an exact source and forwards cancellation", async () => {
+    const f = stubFetch();
+    const ctl = new AbortController();
+    await sessionTranscript("a/b", "agent & 2", ctl.signal);
+    expect(f.mock.calls[0][0]).toBe(`${DAEMON_URL}/sessions/a%2Fb?view=transcript&source=agent%20%26%202`);
+    expect((f.mock.calls[0] as unknown as [string, RequestInit])[1].signal).toBe(ctl.signal);
+  });
+
   test("sessionEvents builds the plain path and the timeline view path", async () => {
     const f = stubFetch();
     await sessionEvents("a/b c");

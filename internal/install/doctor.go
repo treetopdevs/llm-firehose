@@ -33,7 +33,7 @@ func Doctor(cfg config.Config, home string) []Check {
 	var checks []Check
 
 	// spool writable
-	err := os.MkdirAll(cfg.SpoolDir, 0o755)
+	err := os.MkdirAll(cfg.SpoolDir, 0o700)
 	if err == nil {
 		probe := filepath.Join(cfg.SpoolDir, ".doctor-probe")
 		err = os.WriteFile(probe, []byte("ok"), 0o644)

@@ -150,6 +150,39 @@ func TestEmitUnknownEventWritesSafeWarning(t *testing.T) {
 	}
 }
 
+func TestIngestReportsOversizedSubstitutionsAndContinues(t *testing.T) {
+	cfg := testConfig(t)
+	cfg.PrivacyMode = "full"
+	// A generic object keeps both payload and raw in full mode. Each '<'
+	// expands to six bytes in JSON, well past the limit after wrapping.
+	line := `{"body":"` + strings.Repeat("<", 750000) + `"}` + "\n"
+	// Importing an existing warning is a normal write, not a substitution.
+	warning := `{"source":"generic","category":"meta","severity":"warn","name":"capture.oversized_record"}` + "\n"
+	n, err := Ingest(cfg, strings.NewReader(warning+line+line+"{\"after\":true}\n"))
+	if n != 2 || err == nil || !strings.Contains(err.Error(), "2 oversized") || !strings.Contains(err.Error(), "line 2") {
+		t.Fatalf("want two recorded events and two oversized records starting at line 2, got %d, %v", n, err)
+	}
+	evs, err := capturehistory.Recent(cfg.SpoolDir, 10)
+	if err != nil || len(evs) != 4 || evs[1].Name != "capture.oversized_record" || evs[3].Payload["after"] != true {
+		t.Fatalf("want existing warning, two replacements and following event, got %d, %v", len(evs), err)
+	}
+	cfg.PrivacyMode = "balanced"
+	if n, err = Ingest(cfg, strings.NewReader(line)); err != nil || n != 1 {
+		t.Fatalf("normal privacy filtering must count as success, got %d, %v", n, err)
+	}
+}
+
+func TestIngestReportsOmittedCompletedMessage(t *testing.T) {
+	cfg := testConfig(t)
+	cfg.PrivacyMode = "full"
+	line := `{"source":"codex","category":"meta","name":"item_completed","payload":{"message":"` +
+		strings.Repeat("<", 1500000) + `","item_type":"UserMessage"}}`
+	n, err := Ingest(cfg, strings.NewReader(line))
+	if err == nil || n != 0 || !strings.Contains(err.Error(), "1 oversized") {
+		t.Fatalf("want an omitted message reported as a substitution, got %d, %v", n, err)
+	}
+}
+
 func TestIngestStreamsLines(t *testing.T) {
 	cfg := testConfig(t)
 	in := strings.NewReader(

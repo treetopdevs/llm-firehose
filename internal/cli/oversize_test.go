@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -312,6 +313,54 @@ func TestEmitOversizePayloadFallsBackToConfigFile(t *testing.T) {
 				t.Fatalf("stored raw is %d bytes, want %d", len(got.Raw), len(raw))
 			}
 		})
+	}
+}
+
+func TestEmitReportsSpoolSubstitutionWithoutRetryingOrInterruptingHooks(t *testing.T) {
+	// The generic wrapper serializes both the parsed payload and the raw
+	// input. JSON escaping takes the record over 8 MiB after normalization.
+	raw := `{"body":"` + strings.Repeat("<", 750000) + `"}`
+	for _, route := range []string{"daemon", "local"} {
+		t.Run(route, func(t *testing.T) {
+			cfg := config.Config{SpoolDir: t.TempDir(), PrivacyMode: "full"}
+			if route == "daemon" {
+				cfg.DaemonAddr, cfg.SpoolDir = startRunningDaemon(t, "full")
+			}
+			err := cli.Emit(cfg, "generic", strings.NewReader(raw))
+			if err == nil || !strings.Contains(err.Error(), "8 MiB") {
+				t.Fatalf("manual emit should report the oversized record, got %v", err)
+			}
+			if route == "daemon" {
+				var response *client.HTTPError
+				if !errors.As(err, &response) || response.StatusCode != http.StatusRequestEntityTooLarge {
+					t.Fatalf("want HTTP 413, got %v", err)
+				}
+			}
+			var out bytes.Buffer
+			if err := cli.HookForward(cfg, "generic", "", strings.NewReader(raw), &out); err != nil || out.String() != "{}\n" {
+				t.Fatalf("hook must stay neutral, got %q, %v", out.String(), err)
+			}
+			events, err := capturehistory.Recent(cfg.SpoolDir, 10)
+			if err != nil || len(events) != 2 || events[0].Name != "capture.oversized_record" || events[1].Name != "capture.oversized_record" {
+				t.Fatalf("want exactly one warning per call, got %d, %v", len(events), err)
+			}
+		})
+	}
+}
+
+func TestHookForwardWarnsWhenServerRejectsWithoutStoring(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, "payload too large", http.StatusRequestEntityTooLarge)
+	}))
+	defer server.Close()
+	cfg := config.Config{SpoolDir: t.TempDir(), PrivacyMode: "balanced", DaemonAddr: strings.TrimPrefix(server.URL, "http://")}
+	var out bytes.Buffer
+	if err := cli.HookForward(cfg, "generic", "", strings.NewReader("{}"), &out); err != nil || out.String() != "{}\n" {
+		t.Fatalf("hook must stay neutral, got %q, %v", out.String(), err)
+	}
+	events, err := capturehistory.Recent(cfg.SpoolDir, 10)
+	if err != nil || len(events) != 1 || events[0].Name != "hook_capture_error" {
+		t.Fatalf("want hook warning for plain HTTP 413, got %d events, %v", len(events), err)
 	}
 }
 

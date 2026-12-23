@@ -53,6 +53,10 @@ func fileFor(dir string, t time.Time) string {
 	return filepath.Join(dir, t.UTC().Format("2006-01-02")+".ndjson")
 }
 
+// ErrRecordTooLarge means the serialized line cannot be read back. No bytes
+// have been written, so Admission can substitute a warning.
+var ErrRecordTooLarge = errors.New("spool: record exceeds reader limit")
+
 // Append writes ev as one NDJSON line to today's spool file and returns the
 // exact event represented by that durable record. The caller's value is not
 // mutated. Callers that need repository identity must Enrich before privacy
@@ -74,6 +78,9 @@ func (w *Writer) Append(ev event.Event) (event.Event, error) {
 	data, err := json.Marshal(ev)
 	if err != nil {
 		return event.Event{}, fmt.Errorf("spool: marshal: %w", err)
+	}
+	if len(data)+1 > maxRecordBytes { // readLineInto counts the newline too.
+		return event.Event{}, ErrRecordTooLarge
 	}
 	day := ev.Time.UTC().Format("2006-01-02")
 	line := append(data, '\n')
@@ -98,19 +105,19 @@ func (w *Writer) Append(ev event.Event) (event.Event, error) {
 			w.curInfo = nil
 		}
 		if !w.dirReady {
-			if err := os.MkdirAll(w.Dir, 0o755); err != nil {
+			if err := os.MkdirAll(w.Dir, 0o700); err != nil {
 				return event.Event{}, fmt.Errorf("spool: mkdir: %w", err)
 			}
 			w.dirReady = true
 		}
 		path := filepath.Join(w.Dir, day+".ndjson")
-		f, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR|os.O_APPEND, 0o644)
+		f, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR|os.O_APPEND, 0o600)
 		if err != nil {
 			// Directory may have been removed; retry after MkdirAll once.
-			if mkErr := os.MkdirAll(w.Dir, 0o755); mkErr != nil {
+			if mkErr := os.MkdirAll(w.Dir, 0o700); mkErr != nil {
 				return event.Event{}, fmt.Errorf("spool: mkdir: %w", mkErr)
 			}
-			f, err = os.OpenFile(path, os.O_CREATE|os.O_RDWR|os.O_APPEND, 0o644)
+			f, err = os.OpenFile(path, os.O_CREATE|os.O_RDWR|os.O_APPEND, 0o600)
 			if err != nil {
 				return event.Event{}, fmt.Errorf("spool: open: %w", err)
 			}
@@ -991,7 +998,7 @@ func (t *Tailer) RunAck(ctx context.Context, deliver func(event.Event) error) {
 	}
 }
 
-// maxRecordBytes caps a single NDJSON record during reads. It sits above the
+// maxRecordBytes caps a single NDJSON record including its newline. It sits above the
 // 5 MiB large-record round-trip tests while still bounding live-tail memory.
 const maxRecordBytes = 8 << 20
 

@@ -69,6 +69,10 @@ class Firehose < Formula
 
   def caveats
     <<~EOS
+      Balanced mode saves up to 240 characters of each new Codex chat message
+      in local history and exports. For digests only, run firehose privacy minimal
+      before starting the updated engine. Earlier history and exports remain.
+
       Run the capture daemon in the background (and at login):
         brew services start firehose
       Then wire up the agents you use, e.g.:
@@ -115,6 +119,10 @@ cask "agent-firehose" do
   # does not strip the quarantine flag on the user's behalf; caveats explain
   # the one-time approval instead.
   caveats <<~EOS
+    Balanced mode saves up to 240 characters of each new Codex chat message
+    in local history and exports. Choose Minimal in Settings for future digests only.
+    If you run the firehose service, upgrade it and run brew services restart firehose.
+
     Agent Firehose is not yet signed or notarized, so macOS blocks the first launch.
     Approve it once in System Settings > Privacy & Security ("Open Anyway"), or run:
       xattr -dr com.apple.quarantine "/Applications/Agent Firehose.app"

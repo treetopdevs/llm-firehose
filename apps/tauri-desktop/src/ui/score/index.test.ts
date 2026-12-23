@@ -2,9 +2,11 @@
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 
 const sessionEvents = vi.fn();
+const sessionTranscript = vi.fn();
 const errorSignatures = vi.fn();
 const capturedEvent = vi.fn();
 vi.mock("../../api", () => ({
+  sessionTranscript: (...args: unknown[]) => sessionTranscript(...args),
   sessionEvents: (id: string, view?: string) => sessionEvents(id, view),
   capturedEvent: (id: string, signal?: AbortSignal) => capturedEvent(id, signal),
   errorSignatures: (id: string, signal?: AbortSignal) => errorSignatures(id, signal),
@@ -75,6 +77,7 @@ const MIX_SIG: ErrorSignature = {
 };
 
 beforeEach(() => {
+  sessionTranscript.mockReset();
   sessionEvents.mockReset();
   sessionEvents.mockResolvedValue(session);
   errorSignatures.mockReset();
@@ -96,6 +99,115 @@ const pick = (panel: { root: HTMLElement }) => {
 afterEach(() => document.body.replaceChildren());
 
 describe("session score view", () => {
+  test("transcript follows play, seeks to messages and only shows this score's captured text", async () => {
+    const events = bigSession(4, 4000);
+    sessionEvents.mockResolvedValue([...events, { ...events[0], source: "other", id: "foreign" }]);
+    sessionTranscript.mockResolvedValue([
+      { id: "e0", role: "user", text: "hello\n<img src=x>" },
+      { id: "e2", role: "commentary", text: "checking" },
+      { id: "e3", role: "assistant", text: "done" },
+      { id: "foreign", role: "assistant", text: "foreign" },
+    ]);
+    const panel = createScore(() => {});
+    document.body.append(panel.root);
+    await panel.open("big", "codex");
+    expect(sessionTranscript).not.toHaveBeenCalled();
+    button(panel.root, "Transcript").click();
+    const pane = panel.root.querySelector<HTMLElement>(".score-transcript")!;
+    await vi.waitFor(() => expect(pane.textContent).toContain("hello\n<img src=x>"));
+    expect(sessionTranscript).toHaveBeenCalledWith("big", "codex", expect.any(AbortSignal));
+    expect(pane.querySelector("img")).toBeNull();
+    expect(pane.textContent).not.toContain("foreign");
+    const current = () => pane.querySelector('[aria-current="true"]')?.textContent;
+    expect(current()).toContain("hello");
+    button(panel.root, "play").click();
+    panel.tick(2100);
+    expect(current()).toContain("checking");
+    pane.querySelector<HTMLButtonElement>("li button")!.click();
+    expect(panel.playhead()).toBe(t(events[0].time));
+    expect(button(panel.root, "play").getAttribute("aria-pressed")).toBe("false");
+    expect(current()).toContain("hello");
+    button(panel.root, "Transcript").click();
+    expect(pane.hidden).toBe(true);
+    expect(pane.textContent).not.toContain("hello");
+  });
+
+  test("Score keeps an oversized message's place without presenting a warning as chat", async () => {
+    sessionEvents.mockResolvedValue(bigSession(3, 3000));
+    sessionTranscript.mockResolvedValue([
+      { id: "e0", role: "user", text: "start" },
+      { id: "e1", role: "assistant", text: "", omitted: "size_limit" },
+    ]);
+    const panel = createScore(() => {});
+    await panel.open("big", "codex");
+    button(panel.root, "Transcript").click();
+    const pane = panel.root.querySelector<HTMLElement>(".score-transcript")!;
+    await vi.waitFor(() => expect(pane.querySelectorAll("li")).toHaveLength(2));
+    const gap = pane.querySelector<HTMLElement>("li:last-child")!;
+    expect(gap.textContent).toContain("8 MiB");
+    expect(pane.textContent).toContain("1 captured message");
+    gap.querySelector("button")!.click();
+    expect(gap.getAttribute("aria-current")).toBe("true");
+  });
+
+  test("returning to a cached score can reopen its transcript", async () => {
+    sessionEvents.mockResolvedValue(bigSession(3, 3000));
+    sessionTranscript.mockResolvedValue([{ id: "e0", role: "user", text: "cached question" }]);
+    const panel = createScore(() => {});
+    await panel.open("big", "codex");
+    const toggle = button(panel.root, "Transcript");
+    const pane = panel.root.querySelector<HTMLElement>(".score-transcript")!;
+    toggle.click();
+    await vi.waitFor(() => expect(pane.textContent).toContain("cached question"));
+    panel.deactivate();
+    expect(pane.hidden).toBe(true);
+    expect(pane.textContent).not.toContain("cached question");
+    expect(sessionTranscript.mock.calls[0][2].aborted).toBe(true);
+    panel.activate();
+    expect(sessionEvents).toHaveBeenCalledTimes(1);
+    expect(toggle.disabled).toBe(false);
+    toggle.click();
+    await vi.waitFor(() => expect(pane.textContent).toContain("cached question"));
+    expect(sessionTranscript).toHaveBeenCalledTimes(2);
+  });
+
+  test("message timestamps seek by ID even when the clocks tie", async () => {
+    const events = bigSession(3, 3000);
+    events[1].time = events[0].time;
+    sessionEvents.mockResolvedValue(events);
+    sessionTranscript.mockResolvedValue([
+      { id: "e0", role: "user", text: "question" },
+      { id: "e1", role: "assistant", text: "reply" },
+    ]);
+    const panel = createScore(() => {});
+    await panel.open("big");
+    button(panel.root, "Transcript").click();
+    const list = panel.root.querySelector(".score-transcript ol")!;
+    await vi.waitFor(() => expect(list.childElementCount).toBe(2));
+    for (const row of list.children) {
+      row.querySelector("button")!.click();
+      expect(list.querySelector('[aria-current="true"]')).toBe(row);
+    }
+  });
+
+  test("a late transcript never carries text into another session", async () => {
+    let finish!: (v: unknown) => void;
+    sessionTranscript.mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
+    const panel = createScore(() => {});
+    await panel.open(SID);
+    button(panel.root, "Transcript").click();
+    const signal = sessionTranscript.mock.calls[0][2];
+    sessionEvents.mockResolvedValue(bigSession(3, 3000));
+    await panel.open("big", "codex");
+    expect(signal.aborted).toBe(true);
+    finish([{ id: session[0].id, role: "user", text: "prior session" }]);
+    await Promise.resolve();
+    expect(panel.root.textContent).not.toContain("prior session");
+    sessionTranscript.mockResolvedValue([]);
+    button(panel.root, "Transcript").click();
+    await vi.waitFor(() => expect(panel.root.textContent).toContain("No chat text"));
+  });
+
   test("with no session open it says where to open one from", async () => {
     const panel = createScore(() => {});
     await panel.refresh();
