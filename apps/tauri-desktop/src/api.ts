@@ -207,6 +207,7 @@ export interface TranscriptLine {
   time?: string;
   role: "user" | "commentary" | "assistant";
   text: string;
+  omitted?: "size_limit";
 }
 export const sessionTranscript = (id: string, source: string, signal: AbortSignal) =>
   getJSON<TranscriptLine[]>(`/sessions/${encodeURIComponent(id)}?view=transcript&source=${encodeURIComponent(source)}`, signal);

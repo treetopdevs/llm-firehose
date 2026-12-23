@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import { afterEach, expect, test, vi } from "vitest";
-import { sessions, sessionTranscript } from "../api";
+import { sessions, sessionTranscript, type TranscriptLine } from "../api";
 import { createScope } from "../scope";
 import { createTranscripts } from "./transcripts";
 
@@ -24,7 +24,7 @@ test("opens the scoped thread across pages and ignores a superseded response", a
   const store = createScope();
   store.narrow({ session: { id: "older", source: "claude-code" } });
   vi.mocked(sessions).mockResolvedValue([...Array.from({length: 100}, (_, n) => thread(String(n))), thread("older", "claude-code")]);
-  let finish!: (value: []) => void;
+  let finish!: (value: TranscriptLine[]) => void;
   vi.mocked(sessionTranscript).mockReturnValueOnce(new Promise(resolve => { finish = resolve; })).mockResolvedValue([...lines]);
   const open = vi.fn();
   const panel = createTranscripts(store, open);
@@ -34,12 +34,24 @@ test("opens the scoped thread across pages and ignores a superseded response", a
   expect(panel.root.querySelectorAll(".thread-row").length).toBeLessThan(100);
   panel.root.querySelector<HTMLButtonElement>(".thread-row:not([aria-current])")!.click();
   expect(vi.mocked(sessionTranscript).mock.calls[0][2].aborted).toBe(true);
-  finish([]);
+  finish([{ id: "stale", role: "user", text: "Obsolete thread" }]);
   await Promise.resolve();
+  expect(panel.root.textContent).not.toContain("Obsolete thread");
+  expect(panel.root.querySelector(".thread-row[aria-current]")?.textContent).toContain("0");
+  expect(panel.root.querySelector<HTMLElement>(".thread-controls")!.hidden).toBe(false);
   expect(panel.root.querySelector(".thread-messages")?.textContent).toContain("Good morning");
   panel.root.querySelector<HTMLButtonElement>(".thread-head strong + button")!.click();
   expect(open).toHaveBeenCalledWith("0", "codex");
   panel.deactivate();
+});
+
+test("the thread reader identifies messages omitted at capture", async () => {
+  vi.mocked(sessions).mockResolvedValue([thread("a")]);
+  vi.mocked(sessionTranscript).mockResolvedValue([{ id: "a", role: "user", text: "", omitted: "size_limit" }]);
+  const panel = createTranscripts(createScope(), vi.fn());
+  await panel.refresh();
+  expect(panel.root.querySelector(".thread-messages li")?.textContent).toContain("8 MiB");
+  expect(panel.root.textContent).not.toContain("1 captured message");
 });
 
 test("play advances by message, stops at the last, and leaving clears the timer and chat", async () => {

@@ -132,6 +132,24 @@ describe("session score view", () => {
     expect(pane.textContent).not.toContain("hello");
   });
 
+  test("Score keeps an oversized message's place without presenting a warning as chat", async () => {
+    sessionEvents.mockResolvedValue(bigSession(3, 3000));
+    sessionTranscript.mockResolvedValue([
+      { id: "e0", role: "user", text: "start" },
+      { id: "e1", role: "assistant", text: "", omitted: "size_limit" },
+    ]);
+    const panel = createScore(() => {});
+    await panel.open("big", "codex");
+    button(panel.root, "Transcript").click();
+    const pane = panel.root.querySelector<HTMLElement>(".score-transcript")!;
+    await vi.waitFor(() => expect(pane.querySelectorAll("li")).toHaveLength(2));
+    const gap = pane.querySelector<HTMLElement>("li:last-child")!;
+    expect(gap.textContent).toContain("8 MiB");
+    expect(pane.textContent).toContain("1 captured message");
+    gap.querySelector("button")!.click();
+    expect(gap.getAttribute("aria-current")).toBe("true");
+  });
+
   test("returning to a cached score can reopen its transcript", async () => {
     sessionEvents.mockResolvedValue(bigSession(3, 3000));
     sessionTranscript.mockResolvedValue([{ id: "e0", role: "user", text: "cached question" }]);

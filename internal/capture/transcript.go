@@ -11,10 +11,11 @@ import (
 // TranscriptLine includes the clock for standalone reading. Score still
 // uses the event ID to seek when several events share a timestamp.
 type TranscriptLine struct {
-	ID   string    `json:"id"`
-	Time time.Time `json:"time"`
-	Role string    `json:"role"`
-	Text string    `json:"text"`
+	ID      string    `json:"id"`
+	Time    time.Time `json:"time"`
+	Role    string    `json:"role"`
+	Text    string    `json:"text"`
+	Omitted string    `json:"omitted,omitempty"`
 }
 
 // Transcript projects one source from chronological SessionContext history.
@@ -28,6 +29,12 @@ func Transcript(events []event.Event, source string) []TranscriptLine {
 		}
 		role, text := chatText(ev)
 		if strings.TrimSpace(text) == "" {
+			// Only an explicit capture warning marks a gap. Older metadata
+			// and privacy digests must never be interpreted as missing chat.
+			if source == "codex" && ev.Name == "item_completed" && role != "" &&
+				ev.Severity == event.SeverityWarn && ev.Payload["message_omitted"] == "size_limit" {
+				lines = append(lines, TranscriptLine{ID: ev.ID, Time: ev.Time, Role: role, Omitted: "size_limit"})
+			}
 			continue
 		}
 		// Codex may repeat a rollout message in a hook or turn completion.

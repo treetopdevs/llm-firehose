@@ -64,8 +64,9 @@ func TestOversizedCompletedMessageSurvivesRebuildAsWarning(t *testing.T) {
 	if err != nil || len(events) != 2 || events[0].Severity != event.SeverityWarn {
 		t.Fatalf("rebuilt history has %d events, want warning and next message: %v", len(events), err)
 	}
-	if got := Transcript(events, "codex"); len(got) != 1 || got[0].Text != "fixture commentary" {
-		t.Fatal("expected only the following readable message")
+	got := Transcript(events, "codex")
+	if len(got) != 2 || got[0].ID != events[0].ID || got[0].Role != "user" || got[0].Text != "" || got[0].Omitted != "size_limit" || got[1].Text != "fixture commentary" {
+		t.Fatal("expected an omission marker at the original event followed by the next message")
 	}
 }
 

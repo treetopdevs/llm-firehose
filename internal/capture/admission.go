@@ -103,11 +103,13 @@ func appendProtected(writer appender, ev event.Event) (event.Event, error) {
 	if !errors.Is(err, spool.ErrRecordTooLarge) {
 		return stored, err
 	}
-	if ev.Source == "codex" && ev.Category == event.CategoryMeta && ev.Name == "item_completed" && ev.Payload["message"] != nil {
+	_, readable := ev.Payload["message"].(string)
+	if readable && ev.Source == "codex" && ev.Category == event.CategoryMeta && ev.Name == "item_completed" {
 		// Keep the original completed item and its identifiers when the new
 		// chat body alone put it over the limit. Full mode shares the input map.
 		ev.Payload = maps.Clone(ev.Payload)
 		delete(ev.Payload, "message")
+		ev.Payload["message_omitted"] = "size_limit"
 		ev.Severity = event.SeverityWarn
 		ev.Summary = "Codex item completed (message exceeds spool limit)"
 		stored, err = writer.Append(ev)

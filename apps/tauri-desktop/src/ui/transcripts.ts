@@ -103,7 +103,7 @@ export function createTranscripts(store: ScopeStore, openScore: (id: string, sou
         rows.append(messageRow(line, stamp, () => seek(i)));
       });
       list.append(rows);
-      status.textContent = transcriptNotice(lines.length, s.source);
+      status.textContent = transcriptNotice(lines.length, s.source, lines.filter(line => line.omitted).length);
       controls.hidden = lines.length < 2;
       mark(0);
     } catch (err) {

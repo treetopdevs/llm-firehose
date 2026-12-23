@@ -9,15 +9,20 @@ const labels = { user: "You", assistant: "Assistant", commentary: "Assistant · 
 export function messageRow(line: TranscriptLine, stamp: string, seek: () => void) {
   const jump = el("button", { type: "button", "aria-label": `Jump to ${labels[line.role]} at ${stamp}` }, stamp);
   jump.addEventListener("click", seek);
-  return el("li", {}, el("header", {}, jump, labels[line.role]), el("div", { dir: "auto" }, line.text));
+  const body = line.omitted
+    ? el("div", { class: "dim" }, "Firehose skipped this message because the record exceeded 8 MiB.")
+    : el("div", { dir: "auto" }, line.text);
+  return el("li", {}, el("header", {}, jump, labels[line.role]), body);
 }
 
-export function transcriptNotice(count: number, source: string): string {
-  if (!count) return "No chat text was saved for this session. Capture depends on the agent and privacy mode.";
+export function transcriptNotice(total: number, source: string, omitted: number): string {
+  if (!total) return "No chat text was saved for this session. Capture depends on the agent and privacy mode.";
+  const count = total - omitted;
+  const gaps = omitted ? ` · ${omitted} omitted` : "";
   const coverage = source === "claude-code"
     ? "Claude hooks capture prompts and final replies only."
     : "Earlier captures may omit prompts or progress. Balanced mode shortens long messages.";
-  return `${count} captured ${count === 1 ? "message" : "messages"} · ${coverage}`;
+  return `${count} captured ${count === 1 ? "message" : "messages"}${gaps} · ${coverage}`;
 }
 
 export function transcriptError(err: unknown): string {
@@ -83,17 +88,19 @@ export function createTranscript(currentId: () => string | undefined, seek: (eve
       // Join in score order, including ties. Ignore events that arrived after
       // the score loaded. Tool events keep the last message highlighted.
       let row: HTMLElement | undefined;
+      let omitted = 0;
       for (const target of events) {
         const ev = target.event;
         if (ev.source !== source || ev.session_id !== id) continue;
         const line = byId.get(ev.id);
         if (line) {
+          if (line.omitted) omitted++;
           row = messageRow(line, formatClockMs(ev.time), () => seek(target));
           list.append(row);
         }
         if (row) rowAt.set(ev.id, row);
       }
-      status.textContent = transcriptNotice(list.childElementCount, source);
+      status.textContent = transcriptNotice(list.childElementCount, source, omitted);
       follow();
     } catch (err) {
       if (ctl.signal.aborted) return;
