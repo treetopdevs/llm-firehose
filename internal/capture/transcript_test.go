@@ -50,9 +50,9 @@ func TestOversizedCompletedMessageSurvivesRebuildAsWarning(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if i == 0 && (stored.ID != ev.ID || stored.Severity != event.SeverityWarn || stored.Payload["message"] != nil ||
+		if i == 0 && (stored.ID == ev.ID || stored.ID == "" || stored.Severity != event.SeverityWarn || stored.Payload["message"] != nil ||
 			stored.Payload["item_id"] != ev.Payload["item_id"] || ev.Payload["message"] != body) {
-			t.Fatal("expected a warning retaining the item identity without mutating the input")
+			t.Fatal("expected a separate warning retaining the native item ID without mutating the input")
 		}
 	}
 	rebuilt, err := New(opts)

@@ -375,24 +375,26 @@ func TestIngestEndpointReportsOversizedSubstitutions(t *testing.T) {
 	cfg.PrivacyMode = "full"
 	ts := testServer(t, cfg)
 	// Both the raw and parsed strings expand when encoded into the spool.
-	body := `{"body":"` + strings.Repeat("<", 750000) + `"}` + "\n" + `{"after":true}`
+	body := "{\"before\":true}\r\n\r\nnot json\n" +
+		`{"body":"` + strings.Repeat("<", 750000) + `"}` + "\n" + `{"after":true}`
 	resp, err := testPOST(t, ts.URL+"/events", "application/x-ndjson", strings.NewReader(body))
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer resp.Body.Close()
 	var got struct {
-		Ingested    int    `json:"ingested"`
-		Substituted int    `json:"substituted"`
-		Error       string `json:"error"`
+		Ingested         int    `json:"ingested"`
+		Substituted      int    `json:"substituted"`
+		SubstitutedLines []int  `json:"substituted_lines"`
+		Error            string `json:"error"`
 	}
 	if err := json.NewDecoder(resp.Body).Decode(&got); err != nil || resp.StatusCode != http.StatusRequestEntityTooLarge ||
-		got.Ingested != 1 || got.Substituted != 1 || !strings.Contains(got.Error, "8 MiB") {
-		t.Fatalf("want incomplete import with one ingested event and one substitution, got %d %v, %v", resp.StatusCode, got, err)
+		got.Ingested != 2 || got.Substituted != 1 || len(got.SubstitutedLines) != 1 || got.SubstitutedLines[0] != 4 || !strings.Contains(got.Error, "8 MiB") {
+		t.Fatalf("want two ingested events and a substitution on input line 4, got %d %v, %v", resp.StatusCode, got, err)
 	}
 	events, err := capturehistory.Recent(cfg.SpoolDir, 10)
-	if err != nil || len(events) != 2 || events[0].Name != "capture.oversized_record" || events[1].Payload["after"] != true {
-		t.Fatalf("want warning and following record, got %d events, %v", len(events), err)
+	if err != nil || len(events) != 3 || events[0].Payload["before"] != true || events[1].Name != "capture.oversized_record" || events[2].Payload["after"] != true {
+		t.Fatalf("want records on both sides of the warning, got %d events, %v", len(events), err)
 	}
 }
 

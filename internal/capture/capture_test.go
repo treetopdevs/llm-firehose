@@ -37,14 +37,53 @@ func TestOversizedOneShotEventStoresWarning(t *testing.T) {
 	ev.ID = "large"
 	ev.Raw = strings.Repeat("x", 8<<20)
 	stored, err := capture.AdmitOnce(t.Context(), opts, ev)
-	if err != nil || stored.ID != ev.ID || stored.Category != event.CategoryMeta || stored.Severity != event.SeverityWarn || stored.Raw != "" {
+	if err != nil || stored.ID == ev.ID || stored.ID == "" || stored.Category != event.CategoryMeta || stored.Severity != event.SeverityWarn || stored.Raw != "" {
 		t.Fatalf("expected a bounded warning, err=%v", err)
 	}
 	// Even the warning must fit if an identifier itself is too large.
 	ev.ID, ev.SessionID, ev.Raw = "large-session", ev.Raw, ""
 	stored, err = capture.AdmitOnce(t.Context(), opts, ev)
-	if err != nil || stored.ID != ev.ID || stored.Severity != event.SeverityWarn || len(stored.SessionID) >= len(ev.SessionID) {
+	if err != nil || stored.ID == ev.ID || stored.ID == "" || stored.Severity != event.SeverityWarn || len(stored.SessionID) >= len(ev.SessionID) {
 		t.Fatalf("expected an oversized identifier not to block admission, err=%v", err)
+	}
+}
+
+func TestOversizeRetryDoesNotHideCorrectedEvent(t *testing.T) {
+	opts := capture.Options{SpoolDir: t.TempDir(), Policy: privacy.ModeFull}
+	engine, err := capture.New(opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer engine.Close()
+	ev := observation()
+	ev.SessionID, ev.ID = "session", "original"
+	ev.Raw = strings.Repeat("x", 8<<20)
+	first, err := engine.Admit(t.Context(), ev)
+	if err != nil {
+		t.Fatal(err)
+	}
+	retry, err := engine.Admit(t.Context(), ev)
+	if err != nil || retry.ID != first.ID {
+		t.Fatalf("warning ID changed on retry: %q, %q, %v", first.ID, retry.ID, err)
+	}
+	ev.Raw = "corrected"
+	if _, err := engine.Admit(t.Context(), ev); err != nil {
+		t.Fatal(err)
+	}
+	rebuilt, err := capture.New(opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rebuilt.Close()
+	for _, e := range []*capture.Engine{engine, rebuilt} {
+		history, err := e.Session(ev.SessionID)
+		if err != nil || len(history) != 2 || history[0].Name != "capture.oversized_record" || history[1].ID != ev.ID || history[1].Raw != "corrected" {
+			t.Fatalf("want one warning and the correction, got %d events, %v", len(history), err)
+		}
+		got, err := e.Event(t.Context(), ev.ID)
+		if err != nil || got.Raw != "corrected" {
+			t.Fatalf("original ID did not resolve to the correction: %v", err)
+		}
 	}
 }
 

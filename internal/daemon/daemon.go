@@ -367,8 +367,10 @@ func (s *Server) handleIngest(w http.ResponseWriter, r *http.Request) {
 	r.Body = http.MaxBytesReader(w, r.Body, maxOTLPBodyBytes)
 	scanner := bufio.NewScanner(r.Body)
 	scanner.Buffer(make([]byte, 0, 64*1024), 4*1024*1024)
-	var n, substituted int
+	var n, lineNumber int
+	var substitutedLines []int
 	for scanner.Scan() {
+		lineNumber++ // Physical NDJSON lines, including blanks and invalid input.
 		if len(scanner.Bytes()) == 0 {
 			continue
 		}
@@ -382,7 +384,7 @@ func (s *Server) handleIngest(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if result.Substituted {
-			substituted++
+			substitutedLines = append(substitutedLines, lineNumber)
 			continue
 		}
 		n++
@@ -391,14 +393,16 @@ func (s *Server) handleIngest(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
-	if substituted > 0 {
+	if len(substitutedLines) > 0 {
 		// An older importer must see a failed request even if it ignores
 		// the new counts. Other records in the batch have already committed.
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusRequestEntityTooLarge)
 		json.NewEncoder(w).Encode(map[string]any{
-			"ingested": n, "substituted": substituted,
-			"error": "Incomplete import. Records exceeding 8 MiB were replaced with warnings. Keep the input and avoid retrying the whole batch.",
+			"ingested":          n,
+			"substituted":       len(substitutedLines),
+			"substituted_lines": substitutedLines,
+			"error":             "Incomplete import. Records exceeding 8 MiB were replaced with warnings. Correct and retry only the listed input lines.",
 		})
 		return
 	}

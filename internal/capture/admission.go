@@ -118,6 +118,12 @@ func appendProtected(writer appender, ev event.Event) (AdmissionResult, error) {
 	if !errors.Is(err, spool.ErrRecordTooLarge) {
 		return AdmissionResult{Event: stored}, err
 	}
+	// History keeps the first event with each ID. A warning must not claim
+	// the original ID if a corrected version arrives later. Derive its own
+	// stable ID for retries, leaving ID-less writes to the spool as usual.
+	if ev.ID != "" {
+		ev.ID = "oversized-" + privacy.HashIdentity(ev.ID)
+	}
 	_, readable := ev.Payload["message"].(string)
 	if readable && ev.Source == "codex" && ev.Category == event.CategoryMeta && ev.Name == "item_completed" {
 		// Keep the original completed item and its identifiers when the new
@@ -132,7 +138,7 @@ func appendProtected(writer appender, ev event.Event) (AdmissionResult, error) {
 			return AdmissionResult{Event: stored, Substituted: err == nil}, err
 		}
 	}
-	// Even the identifiers can be oversized. Four 256 KiB strings fit
+	// Even the identifiers can be oversized. Three 256 KiB strings fit
 	// comfortably in 8 MiB at JSON's worst-case sixfold expansion.
 	bounded := func(id string) string {
 		if len(id) > 256<<10 {
@@ -141,7 +147,7 @@ func appendProtected(writer appender, ev event.Event) (AdmissionResult, error) {
 		return id
 	}
 	stored, err = writer.Append(event.Event{
-		ID: bounded(ev.ID), Time: ev.Time, SourceTime: ev.SourceTime, CaptureTime: ev.CaptureTime,
+		ID: ev.ID, Time: ev.Time, SourceTime: ev.SourceTime, CaptureTime: ev.CaptureTime,
 		Source: bounded(ev.Source), SessionID: bounded(ev.SessionID), TurnID: bounded(ev.TurnID),
 		Category: event.CategoryMeta, Severity: event.SeverityWarn,
 		Name: "capture.oversized_record", Summary: "Event omitted because the record exceeded the spool limit",

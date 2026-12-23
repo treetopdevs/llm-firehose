@@ -133,8 +133,12 @@ bump.
   newline. If a record exceeds it after privacy filtering, capture stores a
   readable `meta` warning in its place. For a completed Codex chat item,
   capture first tries to keep the item metadata and omit just the message.
-  The fallback `capture.oversized_record` warning keeps the event, source,
-  session and turn identifiers, using a SHA-256 digest for any over 256 KiB.
+  Both warning forms use a separate event ID so a corrected event can be
+  imported with its original ID. For inputs with a stable ID, the warning ID
+  is `oversized-` followed by the SHA-256 digest of that ID. Repeat warnings
+  therefore collapse in history. The fallback `capture.oversized_record`
+  warning keeps source, session and turn identifiers, using a SHA-256 digest
+  for any over 256 KiB.
 - The spool is the canonical, append-only source of truth. Derived stores
   (Projections, caches) must be rebuildable from it.
 - Capture is at-least-once across a crash window: the spool may contain the
@@ -208,7 +212,7 @@ The daemon (`firehose daemon`) serves a localhost-only HTTP API, default
 | `POST /config` | persist a partial config update; `privacy_mode` applies live, other fields are echoed in `restart_required` |
 | `GET /events?limit=N` | recent events, oldest first (default 500) |
 | `GET /events/stream` | live feed, Server-Sent Events (`data: <envelope JSON>`) |
-| `POST /events` | Ingest NDJSON envelopes. Success returns `{ingested: n}`. If a record cannot be stored within 8 MiB after privacy filtering, the daemon continues processing the batch and returns 413 with `{ingested, substituted, error}`. The counts are separate. `ingested` counts successfully imported events and `substituted` counts records replaced with warnings. Keep the input and avoid retrying the whole batch. |
+| `POST /events` | Ingest NDJSON envelopes. Success returns `{ingested: n}`. If a record exceeds 8 MiB after privacy filtering, the daemon continues processing the batch and returns 413 with `{ingested, substituted, substituted_lines, error}`. `ingested` counts successfully imported events. `substituted` counts records replaced with warnings. `substituted_lines` lists their one-based input line numbers, counting blank and invalid lines when numbering. Other valid records are already committed. Correct and retry only the listed lines, keeping any original event IDs. |
 | `POST /emit?source=S` | normalize one raw source payload; 204 on success. If the serialized record exceeds 8 MiB and capture stores a warning instead, the daemon returns 413 with `Firehose-Substituted: 1`. The client must not retry this as a transport failure. Additive optional `event=<name>` parameter (schema v1): the native event name for sources whose payloads carry none (antigravity); other sources ignore it. Additive optional `id=<32 lowercase hex>` parameter (schema v1): a random id the client draws per hook call and reuses in its local fallback, so a daemon write that outlives the client timeout shares it and derived views show one event; the spool and export keep both records. It replaces only an adapter-generated random id (an envelope keeps its own, as does the daily unknown-event warning). A missing or malformed value is ignored, never a 4xx, which the client would treat as final and lose the capture |
 | `POST /v1/logs` | opt-in loopback OTLP/HTTP JSON logs; `{}` on accepted batch |
 | `POST /v1/metrics` | opt-in loopback OTLP/HTTP JSON metrics; `{}` on accepted batch |
