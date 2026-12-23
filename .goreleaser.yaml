@@ -41,6 +41,18 @@ archives:
 checksum:
   name_template: checksums.txt
 
+release:
+  header: |
+    {{ if eq .Version "0.9.0" -}}
+    ## Before upgrading
+
+    The updated engine captures text from new Codex completed items even if you never open Transcripts. Balanced (default) saves up to 240 characters per prompt, progress message or reply. Full saves the body when the record fits within 8 MiB. Local history and exports can include this text.
+
+    To keep only digests of new message bodies, choose **Minimal** in Settings or run `firehose privacy minimal` before upgrading. Changing modes or downgrading leaves earlier history and exports intact.
+
+    If you use the Homebrew service, upgrade both the formula and desktop cask, then run `brew services restart firehose` and check `firehose status`.
+    {{ end }}
+
 changelog:
   use: github
   filters:

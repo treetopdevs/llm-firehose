@@ -105,19 +105,19 @@ func (w *Writer) Append(ev event.Event) (event.Event, error) {
 			w.curInfo = nil
 		}
 		if !w.dirReady {
-			if err := os.MkdirAll(w.Dir, 0o755); err != nil {
+			if err := os.MkdirAll(w.Dir, 0o700); err != nil {
 				return event.Event{}, fmt.Errorf("spool: mkdir: %w", err)
 			}
 			w.dirReady = true
 		}
 		path := filepath.Join(w.Dir, day+".ndjson")
-		f, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR|os.O_APPEND, 0o644)
+		f, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR|os.O_APPEND, 0o600)
 		if err != nil {
 			// Directory may have been removed; retry after MkdirAll once.
-			if mkErr := os.MkdirAll(w.Dir, 0o755); mkErr != nil {
+			if mkErr := os.MkdirAll(w.Dir, 0o700); mkErr != nil {
 				return event.Event{}, fmt.Errorf("spool: mkdir: %w", mkErr)
 			}
-			f, err = os.OpenFile(path, os.O_CREATE|os.O_RDWR|os.O_APPEND, 0o644)
+			f, err = os.OpenFile(path, os.O_CREATE|os.O_RDWR|os.O_APPEND, 0o600)
 			if err != nil {
 				return event.Event{}, fmt.Errorf("spool: open: %w", err)
 			}

@@ -21,6 +21,15 @@ Everything runs on-device. No backend, no accounts, no sync, no telemetry.
 
 ## Install
 
+**Before upgrading to 0.9.0**, check your Codex capture setting. As soon as
+the updated engine runs, it saves new prompts, progress messages and replies
+from completed items, even if you never open Transcripts. Balanced (the
+default) saves up to 240 characters per message. Full saves the message when
+the record fits within 8 MiB. Local history and exports can include this text.
+To keep only digests of new message bodies, choose **Minimal** in Settings
+or run `firehose privacy minimal` before upgrading. Changing modes or
+downgrading leaves existing history and exported copies intact.
+
 macOS / Linux via Homebrew (installs `firehose` and `firehosed`):
 
 ```sh
@@ -245,8 +254,10 @@ Or set it in `~/.agentfirehose/config.json` (`{"privacy_mode": "balanced"}`):
 - `full` — everything, including raw source payloads and raw local paths
   (`cwd`, repository and worktree identities) in captured events
 
-Captured events live in `~/.agentfirehose/spool/*.ndjson`. Delete the
-directory to delete your history.
+Captured events live in `~/.agentfirehose/spool/*.ndjson`. On Unix, new
+spool directories and day files are private to the owner. Check permissions
+on existing files, including the current day's file, on shared machines.
+Deleting the directory removes your history but leaves exported copies.
 
 ## Export
 
