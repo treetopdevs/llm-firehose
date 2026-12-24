@@ -15,7 +15,7 @@ import (
 )
 
 // blameFixture commits one file and captures the Claude call that did it.
-func blameFixture(t *testing.T, prompt string) (cfg config.Config, file string) {
+func blameFixture(t *testing.T, prompt string, more ...string) (cfg config.Config, file string) {
 	t.Helper()
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Skip("git unavailable")
@@ -30,8 +30,9 @@ func blameFixture(t *testing.T, prompt string) (cfg config.Config, file string) 
 	}
 	for _, args := range [][]string{{"init", "-q"}, {"add", "."}, {"-c", "user.name=T", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false", "commit", "-qm", "fix: the row \x1b[31mred"}} {
 		cmd := exec.Command("git", append([]string{"-C", root}, args...)...)
-		// An inherited GIT_DIR would point these commands at a real repository.
-		cmd.Env = []string{"GIT_AUTHOR_DATE=1700000000 +0000"}
+		// An inherited GIT_DIR would point these commands at a real repository,
+		// and the user's own configuration can add commit hooks.
+		cmd.Env = []string{"GIT_AUTHOR_DATE=1700000000 +0000", "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=" + filepath.Join(t.TempDir(), "none")}
 		for _, kv := range os.Environ() {
 			if !strings.HasPrefix(strings.ToUpper(kv), "GIT_") {
 				cmd.Env = append(cmd.Env, kv)
@@ -46,6 +47,7 @@ func blameFixture(t *testing.T, prompt string) (cfg config.Config, file string) 
 	}
 	at := time.Unix(1700000000, 0).UTC()
 	rewrites := []string{"SECRET-PROMPT-MARKER", prompt, "printf SECRET-TOOL-INPUT-MARKER", "git commit -qF msg"}
+	rewrites = append(rewrites, more...)
 	names := []string{"user_prompt_submit", "pre_tool_use_bash", "post_tool_use_bash"}
 	offsets := []time.Duration{-time.Minute, -time.Second, time.Second}
 	cfg = autopsyConfig(t)
@@ -78,6 +80,21 @@ func TestBlameCommandNamesTheSessionBehindALine(t *testing.T) {
 	}
 	if strings.Contains(out, "\x1b") {
 		t.Errorf("terminal control reached the output: %q", out)
+	}
+}
+
+// The follow-up is meant to be pasted, so an ID a shell or autopsy would read
+// differently gets none.
+func TestBlameCommandOffersOnlyAPasteableFollowUp(t *testing.T) {
+	for id, want := range map[string]bool{"0a1b-2c.d_e:f": true, "a;id": false, "$(id)": false, "a  b": false, "-json": false} {
+		cfg, file := blameFixture(t, "fix it", "session-fixture", id)
+		out, err := blameRun(t, cfg, file+":2")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(out, "session  claude-code ") || strings.Contains(out, "firehose autopsy") != want {
+			t.Errorf("%q: follow-up offered = %v, want %v\n%s", id, !want, want, out)
+		}
 	}
 }
 

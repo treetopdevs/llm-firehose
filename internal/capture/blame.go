@@ -68,9 +68,22 @@ var blamePrinted = regexp.MustCompile(`\[[^\]\n]{1,200} ([0-9a-f]{7,64})\]`)
 // value, a quoted here-document or an inline printf. It captures a -m value.
 var blameMessage = regexp.MustCompile(`(?:^|\s)-[A-Za-z]*m\s*\\?(?:"([^"$\\` + "`" + `]{3,})|'([^'\\]{3,})|([\w.:/-]{3,}))|<<-?\s*\\?["']|<\(\s*printf\s+["']`)
 
-// blameInline captures the first line of a quoted here-document or an inline
-// printf that the git commit it starts at reads its message from.
-var blameInline = regexp.MustCompile(`^[^\n;&|]*?(?:<<-?\s*\\?["'][^"'\n]+["'][^\n\\]*(?:\n|\\n)([^\n\\]+)|<\(\s*printf\s+["'](?:%s(?:\\{1,2}n)?["']\s+["'])?([^"'\n\\]+))`)
+// blameInline captures the first line of a message that git commit reads from a
+// quoted here-document or an inline printf, through the -m or -F that starts the
+// match's second half. The first group is what stands before that option. Each
+// form must be complete: part of a message is evidence for another subject.
+var blameInline = regexp.MustCompile(`^([^\n;&|]*?)\s(?:` +
+	`(?:-[A-Za-z]*m|--message)[\s=]*\\?"\$\(\s*cat\s*` + blameHeredoc +
+	`|(?:-[A-Za-z]*F|--file)[\s=]*(?:-[^\n;&|<]*|<\(\s*cat\s*)` + blameHeredoc +
+	`|(?:-[A-Za-z]*F|--file)[\s=]*<\(\s*printf\s+(?:\\?["']%s(?:\\{1,2}n)?\\?["']\s+)?` +
+	`(?:'([^'\\]*)(?:\\{1,2}n[^']*)?'|\\?"([^"\\$` + "`" + `]*)(?:\\{1,2}n[^"]*)?\\?")\s*\))`)
+
+// blameHeredoc captures the first body line of a quoted here-document, whose
+// newlines are real or, inside a string literal, escaped.
+const blameHeredoc = `<<-?\s*\\?["'][^"'\n]+["'][^\n\\]*(?:\n([^\n]*)\n|\\n((?:[^\n\\]|\\[^n])*)\\n)`
+
+// blameMessageOption finds an option that already gave git commit its subject.
+var blameMessageOption = regexp.MustCompile(`(?:^|\s)(?:-[A-Za-z]*[mF]|--message|--file)`)
 
 // blameShortSubject is the length below which a subject such as "wip" can sit in
 // a command by accident, so it must equal a whole message or its first line.
@@ -265,19 +278,42 @@ func (f *blameFold) addCall(key blameKey, turn string, ev event.Event) {
 				call.reverts = true
 			case !strings.Contains(args, "--no-edit"): // amends, or concludes a merge
 				call.commits = true
-				if v := blameInline.FindStringSubmatch(command[m[4]:]); v != nil {
-					call.messages = append(call.messages, blameWords(v[1]+v[2]))
+				if v := blameInline.FindStringSubmatch(command[m[4]:]); v != nil && !blameMessageOption.MatchString(v[1]) {
+					call.messages = append(call.messages, blameWords(strings.Join(v[2:], "")))
 				}
-				found := blameMessage.FindAllStringSubmatch(args, -1)
+				found := blameMessage.FindAllStringSubmatchIndex(args, -1)
 				call.literal = call.literal && len(found) > 0
 				for _, v := range found {
-					call.messages = append(call.messages, blameWords(v[1]+v[2]+v[3]))
+					for g := 2; g < len(v); g += 2 {
+						if v[g] >= 0 && blameValueEnds(args[v[g]-1], args[v[g+1]:]) {
+							call.messages = append(call.messages, blameWords(args[v[g]:v[g+1]]))
+						}
+					}
 				}
 			}
 		}
 	} else if slices.Contains(shellverbs.KindsFromSummary(ev.Summary), shellverbs.KindCommit) && command == "" {
 		call.commits = true
 	}
+}
+
+// blameValueEnds reports whether a -m value opened by the byte before it ends
+// where rest begins, rather than at an escape, a variable or a cut-off line.
+func blameValueEnds(open byte, rest string) bool {
+	switch open {
+	case '"':
+		rest = strings.TrimPrefix(rest, `\`)
+		if !strings.HasPrefix(rest, `"`) {
+			return false
+		}
+		rest = rest[1:]
+	case '\'':
+		if !strings.HasPrefix(rest, "'") {
+			return false
+		}
+		rest = rest[1:]
+	}
+	return rest == "" || strings.ContainsRune(" \t\r\n)\\\"'`", rune(rest[0]))
 }
 
 // names reports whether the call's command holds a normalized commit subject.

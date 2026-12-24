@@ -13,7 +13,8 @@ import (
 func blameGit(t *testing.T, root string, args ...string) string {
 	t.Helper()
 	cmd := exec.Command("git", append([]string{"-C", root, "-c", "user.name=T", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false"}, args...)...)
-	cmd.Env = append(scanEnv(os.Environ()), "GIT_AUTHOR_DATE=1700000000 +0000", "GIT_COMMITTER_DATE=1700009999 +0000")
+	cmd.Env = append(scanEnv(os.Environ()), "GIT_AUTHOR_DATE=1700000000 +0000", "GIT_COMMITTER_DATE=1700009999 +0000",
+		"GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL="+filepath.Join(t.TempDir(), "none"))
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		t.Fatalf("git %v: %v\n%s", args, err, out)

@@ -127,11 +127,33 @@ func TestBlameDoesNotMatchShortSubjectsByAccident(t *testing.T) {
 		`git commit -qF <(printf 'wip')`:                                      "message",
 		`git commit -qF <(printf '%s\\n' 'wip')`:                              "message",
 		`git add wip.go && git commit -qF <(printf 'fix typo')`:               "none",
+		`git commit -qF - <<'EOF'\nwip\nEOF`:                                  "message",
+		`git commit -qF <(printf '%s' \"wip\")`:                               "message",
+		`git commit -qF <(printf 'wip\\n\\nbody')`:                            "message",
+		// Only part of the message, or not the message at all.
+		`git commit -qF <(printf 'wip \"parser\"')`:                   "none",
+		`git commit -qF - <<'EOF'\nwip\\parser\nEOF`:                  "none",
+		`git commit -qm 'fix typo' <<'EOF'\nwip\nEOF`:                 "none",
+		`git commit -qm 'fix typo' -m \"$(cat <<'EOF'\nwip\nEOF\n)\"`: "none",
+		`git commit -qm 'fix typo' <(printf 'wip')`:                   "none",
+		`git commit -qm \"wip $REST\"`:                                "none",
+		`git commit -qm 'wip; more'`:                                  "none",
 	} {
 		c := capture.BlameCommit{SHA: blameSHA, AuthorTime: blameAt, Subject: "wip"}
 		got := blameLink(t, privacy.ModeFull, c, blameCall(t, "a", command, "", blameAt.Add(-time.Second), blameAt.Add(time.Second))...)
 		if got.Link != link {
 			t.Errorf("%s: link = %q, want %q", command, got.Link, link)
+		}
+	}
+	for command, link := range map[string]string{
+		`git commit -qF - <<'EOF'\\nwip\\nEOF`:        "message",
+		`git commit -qF - <<'EOF'\\nwip\\\\new\\nEOF`: "none",
+		`git commit -qm \\\"wip\\\"\\ngit status`:     "message",
+	} {
+		c := capture.BlameCommit{SHA: blameSHA, AuthorTime: blameAt, Subject: "wip"}
+		got := blameLink(t, privacy.ModeFull, c, blameCall(t, "a", command, "", blameAt.Add(-time.Second), blameAt.Add(time.Second))...)
+		if got.Link != link {
+			t.Errorf("escaped %s: link = %q, want %q", command, got.Link, link)
 		}
 	}
 	// A longer subject must match whole words.

@@ -23,6 +23,9 @@ const blameUsage = "usage: firehose blame [--json] PATH[:LINE[-LINE]]"
 
 var blameTarget = regexp.MustCompile(`^(.+?):([0-9]{1,9})(?:-([0-9]{1,9}))?$`)
 
+// blamePasteable matches a word that a shell and autopsy both take literally.
+var blamePasteable = regexp.MustCompile(`^[A-Za-z0-9][\w.:-]*$`)
+
 // blameReport is what --json prints. Its shape is not a frozen contract.
 type blameReport struct {
 	Path        string        `json:"path"`
@@ -191,7 +194,9 @@ func blameText(r blameReport, detailed bool) string {
 			} else {
 				row("file", "no file tool call on this file was captured before the commit")
 			}
-			row("more", "firehose autopsy --source "+s.Source+" "+s.SessionID)
+			if blamePasteable.MatchString(s.Source) && blamePasteable.MatchString(s.SessionID) {
+				row("more", "firehose autopsy --source "+s.Source+" "+s.SessionID)
+			}
 		}
 	}
 	if len(r.Uncommitted) > 0 {
