@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 )
 
 func serve(t *testing.T, code int, body string) *Client {
@@ -103,6 +104,39 @@ func TestWorktreesDaemonDown(t *testing.T) {
 	_, err := New(url).Worktrees(context.Background())
 	if err == nil || errors.Is(err, ErrWorktreesUnsupported) {
 		t.Fatalf("err = %v", err)
+	}
+}
+
+func TestWorktreesStaysOnTheDaemon(t *testing.T) {
+	elsewhere := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		t.Error("redirect followed")
+	}))
+	defer elsewhere.Close()
+	daemon := httptest.NewServer(http.RedirectHandler(elsewhere.URL, http.StatusFound))
+	defer daemon.Close()
+	if got, err := New(daemon.URL).Worktrees(context.Background()); err == nil {
+		t.Fatalf("redirect read as an answer: %v", got)
+	}
+}
+
+// A long history takes the daemon more than the usual 3 s to read.
+func TestWorktreesWaitsForASlowDaemon(t *testing.T) {
+	t.Parallel()
+	daemon := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case <-time.After(3500 * time.Millisecond):
+			w.Write([]byte("[]"))
+		case <-r.Context().Done():
+		}
+	}))
+	defer daemon.Close()
+	if _, err := New(daemon.URL).Worktrees(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
+	if _, err := New(daemon.URL).Worktrees(ctx); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("ctx ignored: %v", err)
 	}
 }
 

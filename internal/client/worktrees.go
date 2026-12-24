@@ -49,10 +49,14 @@ type Worktree struct {
 }
 
 // Worktrees returns the daemon's worktree lifetimes. Any 404 deliberately
-// means the daemon predates the route: ErrWorktreesUnsupported.
+// means the daemon predates the route: ErrWorktreesUnsupported. The daemon
+// works the answer out from its whole history before it replies, which can
+// take longer than the usual request limit, so only ctx bounds the request.
+// Redirects are not followed, so the request stays on BaseURL.
 func (c *Client) Worktrees(ctx context.Context) ([]Worktree, error) {
 	var wts []Worktree
-	if err := c.getJSON(ctx, "/worktrees", &wts); err != nil {
+	direct := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	if err := c.getJSONWith(ctx, direct, "/worktrees", &wts); err != nil {
 		var se *statusError
 		if errors.As(err, &se) && se.Code == http.StatusNotFound {
 			return nil, ErrWorktreesUnsupported

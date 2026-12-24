@@ -45,17 +45,11 @@ func gitDirtyState(ctx context.Context, root string, stats bool) (status, detail
 }
 
 func (g *gitSession) dirtyState(ctx context.Context, root string, stats bool) (status, detail, numstat string, err error) {
-	env, cleanup, err := g.checkoutShadow(root)
+	env, cleanup, err := g.checkoutEnv(ctx, root)
 	if err != nil {
-		// No symlinks (e.g. Windows) or an unusual layout: fall back to the
-		// checked live repo, which keeps only the narrow check-then-run window.
-		if e := guardGitConfig(ctx, root); e != nil {
-			return "", "", "", e
-		}
-		env = nil
-	} else {
-		defer cleanup()
+		return "", "", "", err
 	}
+	defer cleanup()
 	status, err = runEnv(ctx, root, "git", env, "status", "--porcelain=v1", "-z", "--untracked-files=normal", "--ignore-submodules=all")
 	if err != nil || !stats || status == "" {
 		return status, status, "", err
@@ -75,6 +69,21 @@ func (g *gitSession) dirtyState(ctx context.Context, root string, stats bool) (s
 		}
 	}
 	return status, detail, numstat, nil
+}
+
+// checkoutEnv returns the environment one checkout is inspected in: its shadow
+// git dir, or none (the live repository) once its config has been accepted.
+func (g *gitSession) checkoutEnv(ctx context.Context, root string) ([]string, func(), error) {
+	env, cleanup, err := g.checkoutShadow(root)
+	if err == nil {
+		return env, cleanup, nil
+	}
+	// No symlinks (e.g. Windows) or an unusual layout: fall back to the
+	// checked live repo, which keeps only the narrow check-then-run window.
+	if e := guardGitConfig(ctx, root); e != nil {
+		return nil, nil, e
+	}
+	return nil, func() {}, nil
 }
 
 // hasTrackedChanges reports whether a `status --porcelain=v1 -z` listing

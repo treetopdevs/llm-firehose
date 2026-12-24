@@ -229,6 +229,22 @@ Doctor badge.
   idle and done are judged on the last event alone, so a daemon restart that
   stamps every old session idle does not make them live
 
+## Files changed in several worktrees
+
+```sh
+firehose room preview                # this repository; add a path for another
+```
+
+It lists files that two or more of your worktrees have each changed and not yet
+merged, measured from where each branch left `origin/main`. "Changed separately"
+does not mean a merge will conflict, and the comparison is only as fresh as your
+last `git fetch`.
+
+This is also the first step towards an optional [shared room](docs/plans/2026-12-24-room-shared-board.md).
+There is no room yet and nothing is sent. `--json` prints exactly what one would
+receive, and `.firehose-room-ignore` in the repository keeps file names out of it
+(gitignore style: `*`, `**`, a leading `/` and a trailing `/` only).
+
 ## Privacy modes
 
 Firehose is a local, loopback-only, open-source tool, so when privacy and

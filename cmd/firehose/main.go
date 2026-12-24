@@ -21,6 +21,7 @@ import (
 	"agentfirehose/internal/host"
 	"agentfirehose/internal/install"
 	"agentfirehose/internal/livesubscription"
+	"agentfirehose/internal/room"
 	"agentfirehose/internal/tui"
 )
 
@@ -44,6 +45,7 @@ Usage:
   firehose install AGENT       wire an adapter (claude-code | claude-otel [--forward|--replace] | codex | opencode | antigravity)
   firehose uninstall claude-otel  remove the OTLP block (restores a forwarded collector)
   firehose doctor              validate adapter wiring
+  firehose room preview [PATH] files changed in several worktrees, and what a shared room would see
   firehose t3 thread SESSION   find the T3 Code thread of a Claude session (id or 8+ characters)
   firehose version             print version
 `
@@ -142,6 +144,8 @@ func main() {
 		}
 	case "t3":
 		fatalIf(cli.T3(args, os.Getenv, home, os.Stdout))
+	case "room":
+		fatalIf(room.Command(cfg, args, os.Stdout, os.Stderr))
 	case "version":
 		fmt.Println("firehose " + version)
 	case "help", "-h", "--help":
