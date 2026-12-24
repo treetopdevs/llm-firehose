@@ -117,10 +117,16 @@ func TestBlameUsesTheCommitSubject(t *testing.T) {
 
 func TestBlameDoesNotMatchShortSubjectsByAccident(t *testing.T) {
 	for command, link := range map[string]string{
-		"git commit -qm wip":                 "message",
-		`git commit -qm \"wip\"`:             "message",
-		"git commit -qm wip-base":            "none",
-		"git add wip.go; git commit -qF msg": "during",
+		"git commit -qm wip":                                                  "message",
+		`git commit -qm \"wip\"`:                                              "message",
+		"git commit -qm wip-base":                                             "none",
+		"git add wip.go; git commit -qF msg":                                  "during",
+		`git commit -m \"$(cat <<'EOF'\nwip\n\nbody\nEOF\n)\"`:                "message",
+		`git add wip.go && git commit -m \"$(cat <<'EOF'\nfix typo\nEOF\n)\"`: "none",
+		`git commit -m \"$(cat <<'EOF'\nfix typo\n\nwip\nEOF\n)\"`:            "none",
+		`git commit -qF <(printf 'wip')`:                                      "message",
+		`git commit -qF <(printf '%s\\n' 'wip')`:                              "message",
+		`git add wip.go && git commit -qF <(printf 'fix typo')`:               "none",
 	} {
 		c := capture.BlameCommit{SHA: blameSHA, AuthorTime: blameAt, Subject: "wip"}
 		got := blameLink(t, privacy.ModeFull, c, blameCall(t, "a", command, "", blameAt.Add(-time.Second), blameAt.Add(time.Second))...)

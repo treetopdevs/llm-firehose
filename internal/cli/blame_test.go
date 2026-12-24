@@ -30,7 +30,13 @@ func blameFixture(t *testing.T, prompt string) (cfg config.Config, file string) 
 	}
 	for _, args := range [][]string{{"init", "-q"}, {"add", "."}, {"-c", "user.name=T", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false", "commit", "-qm", "fix: the row \x1b[31mred"}} {
 		cmd := exec.Command("git", append([]string{"-C", root}, args...)...)
-		cmd.Env = append(os.Environ(), "GIT_AUTHOR_DATE=1700000000 +0000")
+		// An inherited GIT_DIR would point these commands at a real repository.
+		cmd.Env = []string{"GIT_AUTHOR_DATE=1700000000 +0000"}
+		for _, kv := range os.Environ() {
+			if !strings.HasPrefix(strings.ToUpper(kv), "GIT_") {
+				cmd.Env = append(cmd.Env, kv)
+			}
+		}
 		if out, err := cmd.CombinedOutput(); err != nil {
 			t.Fatalf("git %v: %v\n%s", args, err, out)
 		}

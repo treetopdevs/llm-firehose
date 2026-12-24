@@ -291,9 +291,11 @@ commit, ran a commit with the same message, or (weakest, and labelled
 "inferred") was running git at that moment. If several sessions fit, it lists
 them and picks none.
 
-The session committed the line. It may not have written it. Most links need the
-command text that only `full` mode keeps for Claude, and commits made through
-OpenCode, Antigravity or the GitHub website are not linked.
+The answer is about who committed the line, not who wrote it. Treat an inferred
+session as a lead, not proof: a commit you make yourself while an agent is
+running git can link to that agent. Most links need the command text that only
+`full` mode keeps for Claude, and commits made through OpenCode, Antigravity or
+the GitHub website are not linked.
 
 ## Docs
 

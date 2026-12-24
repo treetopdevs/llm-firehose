@@ -68,8 +68,12 @@ var blamePrinted = regexp.MustCompile(`\[[^\]\n]{1,200} ([0-9a-f]{7,64})\]`)
 // value, a quoted here-document or an inline printf. It captures a -m value.
 var blameMessage = regexp.MustCompile(`(?:^|\s)-[A-Za-z]*m\s*\\?(?:"([^"$\\` + "`" + `]{3,})|'([^'\\]{3,})|([\w.:/-]{3,}))|<<-?\s*\\?["']|<\(\s*printf\s+["']`)
 
+// blameInline captures the first line of a quoted here-document or an inline
+// printf that the git commit it starts at reads its message from.
+var blameInline = regexp.MustCompile(`^[^\n;&|]*?(?:<<-?\s*\\?["'][^"'\n]+["'][^\n\\]*(?:\n|\\n)([^\n\\]+)|<\(\s*printf\s+["'](?:%s(?:\\{1,2}n)?["']\s+["'])?([^"'\n\\]+))`)
+
 // blameShortSubject is the length below which a subject such as "wip" can sit in
-// a command by accident, so it must equal a whole -m value.
+// a command by accident, so it must equal a whole message or its first line.
 const blameShortSubject = 12
 
 type blameKey struct{ source, session string }
@@ -250,17 +254,21 @@ func (f *blameFold) addCall(key blameKey, turn string, ev event.Event) {
 			call.printed = append(call.printed, m[1])
 		}
 	}
-	if verbs := blameVerb.FindAllStringSubmatch(command, -1); len(verbs) > 0 && call.command == "" {
+	if verbs := blameVerb.FindAllStringSubmatchIndex(command, -1); len(verbs) > 0 && call.command == "" {
 		call.command, call.literal = blameWords(command), true
 		for _, m := range verbs {
+			verb, args := command[m[2]:m[3]], command[m[4]:m[5]]
 			switch {
-			case m[1] == "merge":
+			case verb == "merge":
 				call.merges = true
-			case m[1] == "revert":
+			case verb == "revert":
 				call.reverts = true
-			case !strings.Contains(m[2], "--no-edit"): // amends, or concludes a merge
+			case !strings.Contains(args, "--no-edit"): // amends, or concludes a merge
 				call.commits = true
-				found := blameMessage.FindAllStringSubmatch(m[2], -1)
+				if v := blameInline.FindStringSubmatch(command[m[4]:]); v != nil {
+					call.messages = append(call.messages, blameWords(v[1]+v[2]))
+				}
+				found := blameMessage.FindAllStringSubmatch(args, -1)
 				call.literal = call.literal && len(found) > 0
 				for _, v := range found {
 					call.messages = append(call.messages, blameWords(v[1]+v[2]+v[3]))

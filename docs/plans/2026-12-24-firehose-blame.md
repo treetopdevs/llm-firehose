@@ -87,7 +87,8 @@ The call must be running at the commit's author time, ±1 s. The best evidence w
 | `none` | Nothing fits | `no_capture` or `no_matching_call` |
 
 - A call whose every commit carries another literal message is ruled out.
-- A subject under 12 characters, such as "wip", must equal a whole `-m` value.
+- A subject under 12 characters, such as "wip", must equal a whole `-m` value, or the
+  first line of a quoted here-document or inline `printf`.
 - A `message` link may follow the call's result, up to 10 minutes from its start. Codex answers a
   slow script while it is still running.
 
@@ -193,7 +194,9 @@ Decided 2026-12-24: yes, "committed by" for this version.
 
 Measured 2026-12-24 with the final Go rules, on non-merge commits of the last 43 days in
 `full` mode. The rules were tuned on the first three repos. Repo D was held out: its links
-were not looked at until the rules were final, and nothing changed afterwards.
+were not looked at until those rules were final. One rule was added later, in review: subjects under
+12 characters can also match the first line of a here-document or `printf`. The table was not
+re-measured after that.
 
 | Repo | Commits | Linked | By SHA or message | By time alone | Sessions named |
 |---|---|---|---|---|---|
