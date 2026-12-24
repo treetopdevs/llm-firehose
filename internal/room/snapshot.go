@@ -1,9 +1,12 @@
 // Package room works out what a person's unmerged work overlaps with, and what
-// a shared room would be told about it. Nothing here opens a connection beyond
-// the local daemon, and the capture engine and daemon never import it.
+// a shared room is told about it, and runs that room: a host on one member's
+// machine and a client on each. Connections go to the local daemon and, once a
+// person has joined a room, to that room's host. The capture engine and daemon
+// never import it.
 package room
 
 import (
+	"encoding/json"
 	"errors"
 	"regexp"
 	"sort"
@@ -25,6 +28,7 @@ const (
 	maxBranchBytes = 200
 	maxAgents      = 8 // per worktree
 	maxProject     = 64
+	maxSnapshot    = 1 << 20 // encoded bytes
 )
 
 // Snapshot is everything a room would receive from one member about one
@@ -71,9 +75,9 @@ type Agent struct {
 // activity is recent agents by absolute checkout path; nil means unknown.
 type activity map[string][]Agent
 
-var projectName = regexp.MustCompile(`^[a-z0-9._-]{1,64}$`)
+var projectName = regexp.MustCompile(`^[a-z0-9._-]{0,63}[a-z0-9_-]$`)
 
-var errProject = errors.New("project names use a-z, 0-9, dot, dash and underscore, up to 64 characters")
+var errProject = errors.New("project names use a-z, 0-9, dot, dash and underscore, up to 64 characters, and do not end in a dot")
 
 // defaultProject derives a project name from a directory name.
 func defaultProject(name string) string {
@@ -89,7 +93,7 @@ func defaultProject(name string) string {
 	if len(out) > maxProject {
 		out = out[:maxProject]
 	}
-	if out == "" {
+	if out = strings.TrimRight(out, "."); out == "" {
 		return "project"
 	}
 	return out
@@ -97,7 +101,21 @@ func defaultProject(name string) string {
 
 // newSnapshot builds what would be shared. repo must already have the ignore
 // file applied (see hide); hidden counts what that removed, by worktree root.
+//
+// One that is too large to send has its longest file lists cut, evenly.
 func newSnapshot(repo workspacegraph.UnmergedRepo, project string, hidden map[string]int, active activity) (Snapshot, error) {
+	for files := maxFiles; ; files /= 2 {
+		s, err := buildSnapshot(repo, project, hidden, active, files)
+		if err != nil {
+			return s, err
+		}
+		if data, err := json.Marshal(s); err != nil || len(data) <= maxSnapshot || files == 0 {
+			return s, err
+		}
+	}
+}
+
+func buildSnapshot(repo workspacegraph.UnmergedRepo, project string, hidden map[string]int, active activity, files int) (Snapshot, error) {
 	if !projectName.MatchString(project) {
 		return Snapshot{}, errProject
 	}
@@ -121,12 +139,12 @@ func newSnapshot(repo workspacegraph.UnmergedRepo, project string, hidden map[st
 			s.Partial = true
 			break
 		}
-		s.Worktrees = append(s.Worktrees, newWorktree(w, hidden[w.Root], active))
+		s.Worktrees = append(s.Worktrees, newWorktree(w, hidden[w.Root], active, files))
 	}
 	return s, nil
 }
 
-func newWorktree(w workspacegraph.UnmergedWorktree, hidden int, active activity) Worktree {
+func newWorktree(w workspacegraph.UnmergedWorktree, hidden int, active activity, limit int) Worktree {
 	out := Worktree{
 		Head: w.Head, Base: w.Base, Files: []File{}, FilesTotal: len(w.Files),
 		CommittedKnown: w.CommittedKnown, Partial: w.Partial || hidden > 0, AgentsKnown: active != nil,
@@ -140,7 +158,7 @@ func newWorktree(w workspacegraph.UnmergedWorktree, hidden int, active activity)
 	// Uncommitted work is the likeliest to collide, so it survives the cap.
 	sort.SliceStable(files, func(i, j int) bool { return files[i].Uncommitted && !files[j].Uncommitted })
 	for _, f := range files {
-		if len(out.Files) == maxFiles || !shareable(f.Path, maxPathBytes) {
+		if len(out.Files) == limit || !shareable(f.Path, maxPathBytes) {
 			out.Partial = true
 			continue
 		}

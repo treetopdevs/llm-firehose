@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strings"
 	"sync"
@@ -51,7 +52,11 @@ type UnmergedWorktree struct {
 type UnmergedRepo struct {
 	Root       string // main checkout, or the git dir of a bare repository
 	DefaultRef string // for example "origin/main", "" when there is none
-	RootCommit string // first commit of DefaultRef, "" when unknown or shallow
+	// DefaultCommit is what DefaultRef pointed to when this was read.
+	DefaultCommit string
+	RootCommit    string // first commit of DefaultRef, "" when unknown or shallow
+	// Origin is the configured URL of origin. It can hold a password.
+	Origin string
 	// LastFetch is when any checkout last fetched from any remote, zero when
 	// unknown.
 	LastFetch time.Time
@@ -86,8 +91,11 @@ func Unmerged(ctx context.Context, root string) (UnmergedRepo, error) {
 	defer g.cleanup()
 
 	repo := UnmergedRepo{Root: cmp.Or(g.main, layout.anchor), LastFetch: lastFetch(layout.common)}
+	if repo.Origin, err = configValue(ctx, layout.common, "remote.origin.url"); err != nil {
+		return UnmergedRepo{}, err
+	}
 	ref, target := g.remoteDefault(ctx)
-	repo.DefaultRef = strings.TrimPrefix(ref, "refs/remotes/")
+	repo.DefaultRef, repo.DefaultCommit = strings.TrimPrefix(ref, "refs/remotes/"), target
 	if target != "" && !shallow(layout.common) {
 		// Following first parents keeps the answer stable after another
 		// history is merged in.
@@ -100,11 +108,83 @@ func Unmerged(ctx context.Context, root string) (UnmergedRepo, error) {
 	}
 
 	inParallel(len(repo.Worktrees), func(i int) { g.readUnmerged(ctx, target, &repo.Worktrees[i]) })
-	repo.Diverged = g.diverged(ctx, repo.Worktrees)
+	repo.Diverged = g.diverged(ctx, repo.Worktrees, func(a, b int) bool { return true })
 	if err := ctx.Err(); err != nil {
 		return UnmergedRepo{}, err
 	}
 	return repo, nil
+}
+
+var commitID = regexp.MustCompile(`^(?:[0-9a-f]{40}|[0-9a-f]{64})$`)
+
+// WithOthers appends worktrees read in other clones of the same repository to
+// repo, and compares each with repo's own. When this clone has the commit
+// another one is on, its committed files are checked again here: what has been
+// merged since is no longer unmerged, and shared commits are recognised. When
+// it does not, every committed file they list counts. Both sides are measured
+// against the default branch as repo saw it, even if a fetch has moved it since.
+// Nothing is fetched.
+func WithOthers(ctx context.Context, repo UnmergedRepo, others []UnmergedWorktree) (UnmergedRepo, error) {
+	layout, err := locateGit(repo.Root)
+	if err != nil {
+		return UnmergedRepo{}, err
+	}
+	g, err := openGitSession(ctx, layout)
+	if err != nil {
+		return UnmergedRepo{}, err
+	}
+	defer g.cleanup()
+	own := len(repo.Worktrees)
+	all := append(append([]UnmergedWorktree{}, repo.Worktrees...), others...)
+	inParallel(len(others), func(i int) { g.recheck(ctx, repo.DefaultCommit, &all[own+i]) })
+	repo.Worktrees = all
+	repo.Diverged = g.diverged(ctx, all, func(a, b int) bool { return a < own && b >= own })
+	return repo, ctx.Err()
+}
+
+func (g *gitSession) recheck(ctx context.Context, target string, w *UnmergedWorktree) {
+	w.Commits = nil
+	// The id came from someone else, and must never read as an option.
+	if target == "" || !commitID.MatchString(w.Head) {
+		return
+	}
+	if _, err := g.run(ctx, "rev-parse", "--verify", "--quiet", w.Head+"^{commit}"); err != nil {
+		return
+	}
+	committed, _, commits, ok := g.committed(ctx, w.Head, target)
+	if !ok {
+		return
+	}
+	w.Commits = commits
+	still := map[string]bool{}
+	for _, c := range committed {
+		still[c.path] = true
+	}
+	var files []UnmergedFile
+	for _, f := range w.Files {
+		if f.Uncommitted || still[f.Path] {
+			files = append(files, f)
+		}
+	}
+	w.Files = files
+}
+
+// MainRoot is the Root that Unmerged would report for a path.
+func MainRoot(ctx context.Context, path string) (string, error) {
+	path, err := canonical(path)
+	if err != nil {
+		return "", err
+	}
+	layout, err := locateGit(path)
+	if err != nil {
+		return "", err
+	}
+	g, err := openGitSession(ctx, layout)
+	if err != nil {
+		return "", err
+	}
+	defer g.cleanup()
+	return cmp.Or(g.main, layout.anchor), nil
 }
 
 // inParallel calls do for 0..n-1 on a bounded number of goroutines.
@@ -303,7 +383,7 @@ func (g *gitSession) committed(ctx context.Context, head, target string) (files 
 // diverged reads, for every two worktrees that share unmerged commits and have
 // a changed path in common, what each has committed since their merge base.
 // Two that share none need no reading: all their committed files are their own.
-func (g *gitSession) diverged(ctx context.Context, worktrees []UnmergedWorktree) map[[2]int][2]map[string]bool {
+func (g *gitSession) diverged(ctx context.Context, worktrees []UnmergedWorktree, wanted func(a, b int) bool) map[[2]int][2]map[string]bool {
 	commits := make([]map[string]bool, len(worktrees))
 	paths := make([]map[string]bool, len(worktrees))
 	for i, w := range worktrees {
@@ -318,7 +398,7 @@ func (g *gitSession) diverged(ctx context.Context, worktrees []UnmergedWorktree)
 	var pairs [][2]int
 	for a := range worktrees {
 		for b := a + 1; b < len(worktrees); b++ {
-			if intersects(commits[a], commits[b]) && intersects(paths[a], paths[b]) {
+			if wanted(a, b) && intersects(commits[a], commits[b]) && intersects(paths[a], paths[b]) {
 				pairs = append(pairs, [2]int{a, b})
 			}
 		}

@@ -400,3 +400,98 @@ func TestUnmergedOutsideARepository(t *testing.T) {
 		t.Error("no error outside a repository")
 	}
 }
+
+// Another person's worktree is checked against what this clone knows.
+func TestWithOthersUsesTheCommitsThisCloneHas(t *testing.T) {
+	t.Parallel()
+	origin, clone := clonedRepo(t)
+	mine := addWorktree(t, clone, "mine", "origin/main")
+	commitFile(t, mine, "a.go", "mine\n")
+	git(t, clone, "push", "origin", "mine")
+
+	// Theirs is stacked on mine, and one of its files has since been merged.
+	theirs := filepath.Join(filepath.Dir(clone), "theirs")
+	git(t, filepath.Dir(clone), "clone", "-b", "mine", origin, theirs)
+	commitFile(t, theirs, "b.go", "theirs\n")
+	head := git(t, theirs, "rev-parse", "HEAD")
+	listed := []UnmergedFile{{Path: "a.go", Committed: true}, {Path: "b.go", Committed: true}, {Path: "merged.go", Committed: true}, {Path: "open.go", Uncommitted: true}}
+	join := func(head string) UnmergedRepo {
+		t.Helper()
+		own := readUnmerged(t, clone)
+		repo, e := WithOthers(context.Background(), own, []UnmergedWorktree{{Head: head, Files: listed}})
+		if e != nil {
+			t.Fatal(e)
+		}
+		if len(repo.Worktrees) != len(own.Worktrees)+1 {
+			t.Fatalf("worktrees %+v", repo.Worktrees)
+		}
+		return repo
+	}
+	paths := func(w UnmergedWorktree) (out []string) {
+		for _, f := range w.Files {
+			out = append(out, f.Path)
+		}
+		return
+	}
+
+	// Not fetched yet: everything they list counts, and nothing is fetched.
+	for _, h := range []string{head, "", "--all", "HEAD"} {
+		repo := join(h)
+		if w := repo.Worktrees[len(repo.Worktrees)-1]; len(w.Files) != 4 || len(w.Commits) != 0 || len(repo.Diverged) != 0 {
+			t.Errorf("%q: %+v %v", h, w, repo.Diverged)
+		}
+	}
+	git(t, theirs, "push", "origin", "HEAD:theirs")
+	git(t, clone, "fetch", "origin")
+	repo := join(head)
+	last := len(repo.Worktrees) - 1
+	if got := paths(repo.Worktrees[last]); !slices.Equal(got, []string{"a.go", "b.go", "open.go"}) {
+		t.Errorf("files %q", got)
+	}
+	if len(repo.Diverged) != 1 {
+		t.Fatalf("diverged %v", repo.Diverged)
+	}
+	for pair, sides := range repo.Diverged {
+		if pair[1] != last || len(sides[0]) != 0 || !reflect.DeepEqual(sides[1], map[string]bool{"b.go": true}) {
+			t.Errorf("%v: %v", pair, sides)
+		}
+	}
+}
+
+// A fetch between the two reads must not make shared commits look separate.
+func TestWithOthersKeepsTheDefaultBranchItStartedWith(t *testing.T) {
+	t.Parallel()
+	origin, clone := clonedRepo(t)
+	mine := addWorktree(t, clone, "mine", "origin/main")
+	commitFile(t, mine, "a.go", "shared\n")
+	theirs := addWorktree(t, clone, "theirs", "mine")
+	commitFile(t, theirs, "a.go", "theirs\n")
+	head := git(t, theirs, "rev-parse", "HEAD")
+	git(t, clone, "worktree", "remove", theirs)
+
+	own := readUnmerged(t, clone)
+	git(t, clone, "push", "origin", "mine")
+	git(t, origin, "merge", "--ff-only", "mine")
+	git(t, clone, "fetch", "origin")
+	repo, e := WithOthers(context.Background(), own, []UnmergedWorktree{{Head: head, Files: []UnmergedFile{{Path: "a.go", Committed: true}}}})
+	if e != nil {
+		t.Fatal(e)
+	}
+	if len(repo.Diverged) != 1 {
+		t.Errorf("shared commits not recognised: %v", repo.Diverged)
+	}
+}
+
+func TestMainRootMatchesUnmerged(t *testing.T) {
+	t.Parallel()
+	_, clone := clonedRepo(t)
+	side := addWorktree(t, clone, "side", "origin/main")
+	for _, path := range []string{clone, side} {
+		if root, e := MainRoot(context.Background(), path); e != nil || root != clone {
+			t.Errorf("%s: %q %v", path, root, e)
+		}
+	}
+	if _, e := MainRoot(context.Background(), t.TempDir()); e == nil {
+		t.Error("no error outside a repository")
+	}
+}

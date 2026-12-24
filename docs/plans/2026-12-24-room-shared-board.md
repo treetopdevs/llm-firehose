@@ -1,8 +1,8 @@
 # Room, step 1: a shared board for 2 or 3 people in one repo
 
 - **Date:** 2026-12-24
-- **Status:** Slice A built (`firehose room preview`). Slices B and C need the sign-offs in
-  [Decisions](#decisions-that-need-sign-off).
+- **Status:** Slices A (`firehose room preview`) and B (the room) built. B still needs its two-machine check. C is not
+  started. [Decisions](#decisions) are signed off.
 - **Base:** `origin/main` at `fe3d1ec` (0.9.0). Branch each slice from `main`.
 - **Builds on:** [cloud control plane](../architecture/cloud-control-plane.md) (deferred design),
   [shared recorded files](2026-10-18-airspace-shared-files.md) (what an overlap may claim),
@@ -98,7 +98,7 @@ can hold prompt text, including in the default `balanced` mode.
 | `worktrees[].files_total`, `partial`, `committed_known`, `agents_known` | cap and gap reporting | |
 | `worktrees[].agents[]` | `{source, last_activity}` | 8 |
 
-Slice B adds a random per-worktree id if it needs one. The host adds the member's name from their key. A name sent by the client is rejected.
+The host adds the member's name, from their key, and the age of each snapshot. A name sent by the client is rejected.
 
 **Never sent:** absolute paths, machine or user names, session ids or titles, remotes, commit messages, diffs, line counts.
 
@@ -110,18 +110,26 @@ understood is an error, so nothing is shared by mistake.
 ### Access
 
 - **Network:** `host` requires an explicit `--addr` and accepts only loopback or Tailscale addresses (`100.64.0.0/10`,
-  `fd7a:115c:a1e0::/48`). It refuses `0.0.0.0`. Traffic is plain HTTP inside Tailscale's encryption. Everyone needs
-  Tailscale, or the host shares that one machine with them.
-- **Keys:** `firehose room invite sam` prints one `join` command holding a random 32-byte key. The host stores its hash.
+  `fd7a:115c:a1e0::/48`). It refuses `0.0.0.0`. Everyone needs Tailscale, or the host shares that one
+  machine with them. Traffic is TLS 1.3, and the invitation carries the host's public key, which the client checks before it
+  sends anything. (First planned: plain HTTP inside Tailscale. But other networks use `100.64.0.0/10` too, so with Tailscale
+  off the key could have gone out in clear.)
+- **Keys:** `firehose room invite sam` prints an invitation holding a random 32-byte key, for one machine. It is pasted into
+  `firehose room join` rather than given as an argument, so it stays out of shell history. The host stores its hash.
+- **Changes made at the same time:** `host.json` and `member.json` are changed under a lock file. `run` holds the member lock
+  while it uploads, so `unshare` and `leave` always reach the host after the last upload. The host refuses an upload that began before a
+  deletion.
   `firehose room revoke sam` works at once and drops Sam's snapshot. What others already saw can't be taken back.
 - **Requests:** key compared in constant time, any `Origin` header rejected, `Host` checked, 1 MiB body limit, 8 members,
-  strict decoding with unknown fields refused.
+  strict decoding with unknown fields refused. The caller's own address must be loopback or Tailscale too, and `Host` must be
+  an address, so a web page can't reach the room through a hostname it controls.
 - **Trust:** members trust the host. The host sees every snapshot and could alter one. That is acceptable for 2 or 3 people
   who know each other, and it is the reason Lattice is not in step 1.
 
 ### Freshness
 
-Send on change, checked every 15 seconds, with a heartbeat every 60. Keep the last snapshot when someone's laptop sleeps,
+Send on change, checked every 10 seconds, with a heartbeat every 60. Fetch the room every 5. A repository that is slow to read
+is checked less often, so that reading it takes about a tenth of the time, but at least every four minutes. Keep the last snapshot when someone's laptop sleeps,
 because their unmerged work still matters: show its age, drop it after 72 hours. A host restart clears the board until
 members reconnect. Failures never touch capture or a coding session.
 
@@ -155,20 +163,26 @@ fixture whose event summaries contain a marker string that must never appear in 
 **Done when:** `preview` on the four repos above flags no more pairs than the merge-base column, in under 2 seconds for
 lattice.
 
-**Carried to slice B:** `GET /worktrees` took 2 to 13 seconds on a real history (1,538 rows, 4 MB). `--json` can wait for it;
-`room run` needs something cheaper to poll every 15 seconds.
+**Carried to slice B:** `GET /worktrees` took 2 to 13 seconds on a real history (1,538 rows, 4 MB). Measured again on a quiet
+machine it took under 0.1, so `room run` asks it once a minute.
 
 ### B. The room
 
-- `firehose room host | invite | revoke | join | share | unshare | run | status | leave`.
+- `firehose room host | invite | revoke | members | join | share | unshare | run | status | leave`.
 - `join` shares nothing. `share PATH` shows the preview and asks before the first send.
+
+**Matching:** two snapshots are about the same repository when their `root_commit` is equal, whatever each person calls it.
+A repository whose first commit is unknown (no `origin`, or a shallow clone) can't be shared, and one that is replaced by
+another at the same path is withdrawn, as is one whose `origin` URL changes: a private fork has the same first commit. (First planned: the host refuses a mismatch in names. That would have hidden people
+who use different names from each other.)
 
 **Tests:** wrong, missing and revoked keys; a member can't write as another; mismatched `root_commit`; bad bind address;
 `Origin` and `Host` checks; oversized and unknown fields; sleep, 72-hour expiry and host restart; `unshare` and `leave`
 remove data from the host; the import guard.
 
 **Done when:** two machines on Tailscale see each other's change within 20 seconds, and a packet-level or recorded-request
-check shows only the fields in the table.
+check shows only the fields in the table. *So far:* separate processes on one machine, over loopback, 16 seconds. The
+two-machine check is still to do.
 
 ### C. The MCP tool
 
@@ -190,13 +204,15 @@ Two weeks, 2 or 3 people, one shared repo, after slice C. Everyone notes each ti
 - **Stop** if it did neither, or if most flags were ignored as noise. Slice A stays, since it helps one person with many
   worktrees.
 
-## Decisions that need sign-off
+## Decisions
+
+All signed off by the maintainer on 2026-12-24, who also hosts the trial.
 
 1. **Rule change** in `CLAUDE.md`, `AGENTS.md`, `CONTRIBUTING.md`, `PRODUCT.md` and the README: "no network calls" becomes
-   "no network calls unless you join a room; the capture engine never makes any". Lands with slice B.
+   "no network calls unless you join a room; the capture engine never makes any". Landed with slice B.
 2. **Identity:** one revocable key per person, no accounts. The deferred design requires explicit sign-off here.
 3. **Early start:** that design also waits for real multi-user demand. This trial is that demand.
-4. **Who hosts,** and that everyone installs Tailscale.
+4. **Who hosts:** the maintainer. Everyone installs Tailscale.
 
 ## Gates for every slice
 

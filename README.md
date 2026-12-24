@@ -17,7 +17,8 @@ AGENT FIREHOSE  ● LIVE  1,204 events  NEEDS YOU · 1 · approve Run: rm -rf bu
 ? help · n needs you · esc workspace · l lanes
 ```
 
-Everything runs on-device. No backend, no accounts, no sync, no telemetry.
+Everything runs on-device. No backend, no accounts, no telemetry. Nothing is
+shared unless you join a [room](#share-a-room-with-one-or-two-others).
 
 ## Install
 
@@ -240,14 +241,56 @@ merged, measured from where each branch left `origin/main`. "Changed separately"
 does not mean a merge will conflict, and the comparison is only as fresh as your
 last `git fetch`.
 
-This is also the first step towards an optional [shared room](docs/plans/2026-12-24-room-shared-board.md).
-There is no room yet and nothing is sent. `--json` prints exactly what one would
-receive, and `.firehose-room-ignore` in the repository keeps file names out of it
-(gitignore style: `*`, `**`, a leading `/` and a trailing `/` only).
+`preview` sends nothing.
+
+## Share a room with one or two others
+
+Two or three people working in the same repository can see which files they have
+both changed, while each keeps their own agents and their own logins. One of you
+hosts, and everyone needs [Tailscale](https://tailscale.com).
+
+```sh
+# the host, in a terminal that stays open
+firehose room host --addr "$(tailscale ip -4):4518"
+# the host, once for each person, themselves included
+firehose room invite sam
+
+# everyone
+firehose room join             # paste the invitation
+firehose room share PATH       # shows what would be sent, then asks
+firehose room run              # leave this running
+firehose room status           # who else has changed what you have changed
+```
+
+- **What is shared:** the names of changed files, branch names, commit ids, and
+  which agents were active in the last day and when. Never file contents, diffs,
+  prompts, replies, commit messages or folder locations. `firehose room preview
+  --json` prints exactly what is sent.
+- **How it travels:** encrypted, straight to the host you were invited by. The
+  invitation holds the host's public key, and nothing is sent to any other machine.
+- **Who sees it:** everyone in the room, and the host. An invitation is a key that
+  works for whoever holds it, so send it privately, and make one for each machine.
+- **Keeping names out:** list them in `.firehose-room-ignore` in the repository
+  (gitignore style: `*`, `**`, a leading `/` and a trailing `/` only). If a rule
+  cannot be understood, nothing in that repository is shared.
+- **Which repositories:** ones with an `origin` that has a main branch, fetched in
+  full. If another repository is later put at a shared path, it is not shared.
+- **Stopping:** `unshare` and `leave` remove your data from the host. The host can
+  `revoke NAME`. The host drops a repository 72 hours after its last
+  update. If the host is asleep, `unshare` and `leave` say so, and its copy stays
+  until it wakes or that time is up. Each
+  member's machine also keeps the room as last seen, in
+  `~/.agentfirehose/room/state.json`, so copies others already have cannot be
+  taken back.
+- **What it cannot tell you:** an overlap does not mean a merge will conflict, and
+  no overlap is not proof of safety.
+- **If others cannot connect,** the host should allow `firehose` through their
+  firewall. `firehose room host` says so when it notices.
 
 ## Privacy modes
 
-Firehose is a local, loopback-only, open-source tool, so when privacy and
+Firehose is a local, open-source tool whose capture engine and API are
+loopback-only, so when privacy and
 usefulness conflict on your own machine it favors usefulness. Privacy modes
 control what **captured history** keeps: the event spool, the live event stream
 and exports. Local views and host-private state are not redacted: the workspace
