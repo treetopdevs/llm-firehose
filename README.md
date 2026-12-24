@@ -279,6 +279,22 @@ file tools touched, which errors recurred, how it ended, and what was not
 captured. It reads only captured events, so it never says a command worked, and
 Claude prompts and replies appear only for events captured in full mode.
 
+## Which session committed this line
+
+```sh
+firehose blame internal/tui/tui.go:120      # or :120-140, or no line for the whole file
+```
+
+It asks Git which commit last changed the line, then finds the captured session
+that made the commit. Each answer says how it is known: the session printed the
+commit, ran a commit with the same message, or (weakest, and labelled
+"inferred") was running git at that moment. If several sessions fit, it lists
+them and picks none.
+
+The session committed the line. It may not have written it. Most links need the
+command text that only `full` mode keeps for Claude, and commits made through
+OpenCode, Antigravity or the GitHub website are not linked.
+
 ## Docs
 
 - [Platform contract](docs/contracts.md) — frozen surfaces: envelope schema, spool/export formats, privacy semantics, local API

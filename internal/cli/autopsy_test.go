@@ -40,11 +40,16 @@ func autopsyConfig(t *testing.T, events ...event.Event) config.Config {
 	t.Helper()
 	cfg := config.Config{SpoolDir: filepath.Join(t.TempDir(), "spool"), PrivacyMode: "full"}
 	for _, ev := range events {
-		if _, err := capture.AdmitOnce(context.Background(), capture.OneShotOptions{SpoolDir: cfg.SpoolDir, Policy: privacy.ModeFull}, ev); err != nil {
-			t.Fatal(err)
-		}
+		autopsyStore(t, cfg, ev)
 	}
 	return cfg
+}
+
+func autopsyStore(t *testing.T, cfg config.Config, ev event.Event) {
+	t.Helper()
+	if _, err := capture.AdmitOnce(context.Background(), capture.OneShotOptions{SpoolDir: cfg.SpoolDir, Policy: privacy.ModeFull}, ev); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func autopsyRun(t *testing.T, cfg config.Config, args ...string) (string, string, error) {
