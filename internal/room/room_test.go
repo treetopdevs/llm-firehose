@@ -493,7 +493,9 @@ func TestEngineNeverDependsOnRoom(t *testing.T) {
 	if err != nil {
 		t.Fatalf("%v: %s", err, out)
 	}
-	if slices.Contains(strings.Fields(string(out)), "agentfirehose/internal/room") {
-		t.Error("the engine or daemon depends on internal/room")
+	for _, pkg := range strings.Fields(string(out)) {
+		if strings.HasPrefix(pkg, "agentfirehose/internal/room") || strings.Contains(pkg, "libp2p") {
+			t.Errorf("the engine or daemon depends on %s", pkg)
+		}
 	}
 }

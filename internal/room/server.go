@@ -1,6 +1,7 @@
 package room
 
 import (
+	"cmp"
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
@@ -17,6 +18,7 @@ import (
 	"io"
 	"io/fs"
 	"log"
+	"maps"
 	"math/big"
 	"net"
 	"net/http"
@@ -24,11 +26,12 @@ import (
 	"os"
 	"os/signal"
 	"slices"
-	"sort"
 	"strings"
 	"sync"
 	"syscall"
 	"time"
+
+	"agentfirehose/internal/room/link"
 )
 
 const (
@@ -57,6 +60,7 @@ type server struct {
 type heldSnapshot struct {
 	at       time.Time
 	snapshot Snapshot
+	id       string // of its content
 }
 
 // uploads bounds how many snapshots are decoded at once.
@@ -73,7 +77,11 @@ func newServer(dir string) *server {
 	}
 }
 
-func (s *server) handler() http.Handler {
+func (s *server) handler() http.Handler { return guardSource(s.throughLink()) }
+
+// throughLink is the room for connections that a relay or a direct link
+// brought: whose they are was checked before they were accepted.
+func (s *server) throughLink() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /v1/board", s.withMember(s.board))
 	mux.HandleFunc("PUT /v1/snapshot", s.put)
@@ -90,16 +98,22 @@ func (s *server) handler() http.Handler {
 	return guardRequests(mux)
 }
 
-// guardRequests turns away browsers and other networks before a key is read.
-// A web page cannot use the room even if its hostname is made to point here,
-// because Host must be an address and not a name.
-func guardRequests(next http.Handler) http.Handler {
+// guardSource turns away other networks before a key is read.
+func guardSource(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		from, err := netip.ParseAddrPort(r.RemoteAddr)
 		if err != nil || !privateAddr(from.Addr()) {
 			http.Error(w, "address is not allowed", http.StatusForbidden)
 			return
 		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+// guardRequests turns away browsers. A web page cannot use the room even if its hostname is made to point here,
+// because Host must be an address and not a name.
+func guardRequests(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if _, err := roomAddr(r.Host); err != nil || r.Header.Get("Origin") != "" {
 			http.Error(w, "request is not allowed", http.StatusForbidden)
 			return
@@ -232,7 +246,8 @@ func (s *server) put(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// JSON can be written shorter than it is sent on, so measure it as sent.
-	if data, err := json.Marshal(snapshot); err != nil || len(data) > maxSnapshot {
+	data, err := json.Marshal(snapshot)
+	if err != nil || len(data) > maxSnapshot {
 		http.Error(w, "snapshot is too large", http.StatusRequestEntityTooLarge)
 		return
 	}
@@ -254,20 +269,26 @@ func (s *server) put(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "too many repositories", http.StatusInsufficientStorage)
 		return
 	}
-	mine[snapshot.Project] = heldSnapshot{s.now(), snapshot}
+	mine[snapshot.Project] = heldSnapshot{s.now(), snapshot, hashKey(string(data))[:32]}
 	w.WriteHeader(http.StatusNoContent)
 }
 
-func (s *server) board(_ *http.Request, you member, file hostFile) *Board {
+// haveHeader lists the ids of the snapshots a member already has.
+const haveHeader = "Firehose-Have"
+
+func (s *server) board(r *http.Request, you member, file hostFile) *Board {
+	have := strings.Split(r.Header.Get(haveHeader), ",")
 	b := Board{SchemaVersion: schemaVersion, You: you.Name, Members: []BoardMember{}}
 	for _, m := range file.Members {
 		row := BoardMember{Name: m.Name, Snapshots: []BoardSnapshot{}}
-		for _, h := range s.held[m.ID] {
-			row.Snapshots = append(row.Snapshots, BoardSnapshot{int64(s.now().Sub(h.at).Seconds()), h.snapshot})
+		for _, project := range slices.Sorted(maps.Keys(s.held[m.ID])) {
+			h := s.held[m.ID][project]
+			b := BoardSnapshot{AgeSeconds: int64(s.now().Sub(h.at).Seconds()), ID: h.id}
+			if !slices.Contains(have, h.id) {
+				b.Snapshot = h.snapshot
+			}
+			row.Snapshots = append(row.Snapshots, b)
 		}
-		sort.Slice(row.Snapshots, func(i, j int) bool {
-			return row.Snapshots[i].Snapshot.Project < row.Snapshots[j].Snapshot.Project
-		})
 		b.Members = append(b.Members, row)
 	}
 	return &b
@@ -297,8 +318,9 @@ func hostKey(identity []byte) string {
 	return base64.RawURLEncoding.EncodeToString(ed25519.NewKeyFromSeed(identity).Public().(ed25519.PublicKey))
 }
 
-// serve runs the room on addr until ctx ends. ready gets the bound address.
-func (s *server) serve(ctx context.Context, addr netip.AddrPort, identity []byte, ready func(string)) error {
+// serve runs the room on addr, and on links if there are any, until ctx ends.
+// ready gets the bound address.
+func (s *server) serve(ctx context.Context, addr netip.AddrPort, identity []byte, ready func(string), links ...net.Listener) error {
 	config, err := hostTLS(identity)
 	if err != nil {
 		return err
@@ -312,23 +334,36 @@ func (s *server) serve(ctx context.Context, addr netip.AddrPort, identity []byte
 		l.Close()
 		return err
 	}
-	srv := &http.Server{
-		Handler:           s.handler(),
-		TLSConfig:         config,
-		ErrorLog:          log.New(io.Discard, "", 0), // one line per failed handshake
-		ReadHeaderTimeout: 5 * time.Second,
-		ReadTimeout:       15 * time.Second,
-		WriteTimeout:      30 * time.Second,
-		IdleTimeout:       60 * time.Second,
-		MaxHeaderBytes:    8 << 10,
-	}
-	stop := context.AfterFunc(ctx, func() { srv.Close() })
-	defer stop()
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
+	ended := make(chan error, 1+len(links))
+	start := func(l net.Listener, h http.Handler) {
+		srv := &http.Server{
+			Handler:           h,
+			TLSConfig:         config.Clone(),
+			ErrorLog:          log.New(io.Discard, "", 0), // one line per failed handshake
+			ReadHeaderTimeout: 5 * time.Second,
+			ReadTimeout:       15 * time.Second,
+			WriteTimeout:      30 * time.Second,
+			IdleTimeout:       60 * time.Second,
+			MaxHeaderBytes:    8 << 10,
+		}
+		context.AfterFunc(ctx, func() { srv.Close() })
+		go func() { ended <- srv.ServeTLS(l, "", "") }()
+	}
+	start(l, s.handler())
+	for _, l := range links {
+		start(l, s.throughLink())
+	}
 	go s.purgeEvery(ctx, 10*time.Second)
 	ready(bound.String())
-	if err := srv.ServeTLS(l, "", ""); !errors.Is(err, http.ErrServerClosed) {
+	// Without one of its ways in, the room is not what was asked for.
+	err = <-ended
+	cancel()
+	for range links {
+		<-ended
+	}
+	if !errors.Is(err, http.ErrServerClosed) {
 		return err
 	}
 	return nil
@@ -337,6 +372,7 @@ func (s *server) serve(ctx context.Context, addr netip.AddrPort, identity []byte
 func hostRoom(env Env, args []string) error {
 	fs := flag.NewFlagSet("room host", flag.ContinueOnError)
 	flagAddr := fs.String("addr", "", "Tailscale IP:PORT to listen on (default: the last one used)")
+	flagRelay := fs.String("relay", "", "let members in through this relay, as `firehose room relay` prints it; \"off\" stops that (default: the last one used)")
 	if err := parse(env, fs, args, 0); err != nil {
 		return err
 	}
@@ -345,14 +381,15 @@ func hostRoom(env Env, args []string) error {
 	if err != nil {
 		return err
 	}
-	want := *flagAddr
-	if want == "" {
-		want = file.Addr
+	relay := cmp.Or(*flagRelay, file.Relay)
+	if relay == "off" {
+		relay = ""
+	} else if relay != "" {
+		if _, err := link.ParseRelay(relay); err != nil {
+			return err
+		}
 	}
-	if want == "" {
-		return errors.New("say where to listen: firehose room host --addr \"$(tailscale ip -4):" + defaultPort + "\"")
-	}
-	addr, err := roomAddr(want)
+	addr, err := hostAddr(*flagAddr, file.Addr, relay)
 	if err != nil {
 		return err
 	}
@@ -373,16 +410,32 @@ func hostRoom(env Env, args []string) error {
 	defer only()
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	var links []net.Listener
+	if relay != "" {
+		l, at, err := listenThrough(relay, file, dir)
+		if err != nil {
+			return err
+		}
+		defer l.Close()
+		links = append(links, l)
+		go followRelay(ctx, env.Stdout, l, at, hostKey(file.Identity))
+	}
 	var saved error
 	err = newServer(dir).serve(ctx, addr, file.Identity, func(bound string) {
-		if saved = editHost(dir, func(f *hostFile) error { f.Addr = bound; return nil }); saved != nil {
+		if saved = editHost(dir, func(f *hostFile) error { f.Addr, f.Relay = bound, relay; return nil }); saved != nil {
 			stop()
 			return
 		}
 		fmt.Fprintf(env.Stdout, "Hosting a room on %s with %s. Leave this running; Ctrl-C stops it.\n", bound, count(len(file.Members), "member"))
 		fmt.Fprintln(env.Stdout, "Invite each person, yourself included, from another terminal: firehose room invite NAME")
+		if addr.Addr().IsLoopback() {
+			return // no firewall is in the way of this machine itself
+		}
 		go warnIfBlocked(ctx, env.Stderr, memberFile{Addr: bound, Host: hostKey(file.Identity)})
-	})
+	}, links...)
+	if errors.Is(err, syscall.EADDRNOTAVAIL) && relay != "" {
+		err = fmt.Errorf("%w\nIf Tailscale is off, add --addr %s to use only the relay", err, defaultHere)
+	}
 	return errors.Join(saved, err)
 }
 
@@ -443,8 +496,8 @@ func invite(env Env, args []string) error {
 		case len(f.Members) == maxMembers:
 			return fmt.Errorf("a room holds %d people", maxMembers)
 		}
-		f.Members = append(f.Members, member{ID: id, Name: name, KeyHash: hashKey(key), Invited: time.Now().UTC().Truncate(time.Second)})
-		text = memberFile{Addr: f.Addr, Host: hostKey(f.Identity), Key: key}.invitation()
+		f.Members = append(f.Members, member{ID: id, Name: name, KeyHash: hashKey(key), Link: linkKey(key), Invited: time.Now().UTC().Truncate(time.Second)})
+		text = memberFile{Addr: f.Addr, Relay: f.Relay, Host: hostKey(f.Identity), Key: key}.invitation()
 		return nil
 	})
 	if err != nil {
@@ -462,6 +515,12 @@ func revoke(env Env, args []string) error {
 	name := fs.Arg(0)
 	err := editHost(roomDir(env.Home), func(f *hostFile) error {
 		before := len(f.Members)
+		for _, m := range f.Members {
+			if m.Name == name && m.Link != "" {
+				f.Revoked = append(f.Revoked, m.Link)
+				f.Revoked = f.Revoked[max(0, len(f.Revoked)-maxRevoked):]
+			}
+		}
 		f.Members = slices.DeleteFunc(f.Members, func(m member) bool { return m.Name == name })
 		if len(f.Members) == before {
 			return fmt.Errorf("no member is called %q", name)

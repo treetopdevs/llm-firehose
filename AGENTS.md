@@ -35,7 +35,7 @@ derived store rebuilds from it. Capture never depends on the daemon being up.
   as fixtures, never invented shapes.
 - **Local-first.** No network calls unless you join a room; no telemetry, no cloud dependencies.
   Only `internal/room` may open a connection to another machine, and only to the host of a
-  room the user joined. The capture engine and daemon never do.
+  room the user joined or the relay its invitation names. The capture engine and daemon never do.
 - **Power over privacy on the user's own machine.** Privacy modes govern captured history
   (spool, live stream, export); local views and host-private state favor usefulness (graph
   labels/paths readable and `graph-roots.json` persisted in every mode).
@@ -44,5 +44,6 @@ derived store rebuilds from it. Capture never depends on the daemon being up.
 - **Five frozen surfaces** (`docs/contracts.md`): event envelope, privacy semantics, spool
   format, export format, local API. Additive fields are free; removing/renaming/changing
   meaning or semantics needs a `schema_version` bump + dual-version reader — escalate.
-- Dependencies stay minimal (Bubble Tea + Lipgloss; std lib otherwise). Merges to `main` are
+- Dependencies stay minimal (Bubble Tea + Lipgloss; std lib otherwise). The one exception is
+  libp2p, in `internal/room/link` only, for rooms without a private network. Merges to `main` are
   human-approved.

@@ -85,9 +85,10 @@ sources ──adapters──▶ event.Event ──capture.Admit──▶ spool (
 - **`internal/cli`** — testable subcommand implementations (status, emit, ingest,
   export, privacy, hook forwarding). `cmd/firehose/main.go` is flag parsing + wiring only.
 - **`internal/room`** — `firehose room`: files changed in several worktrees (`preview`, no
-  network), and an opt-in room where 2 or 3 people share that over Tailscale. `snapshot.go` is
+  network), and an opt-in room where 2 or 3 people share that over Tailscale or a relay. `snapshot.go` is
   everything that may leave the machine and a test pins its keys; `server.go` is the host,
-  `member.go` the client, `status.go` the comparison. The engine, daemon and `internal/cli` must
+  `member.go` the client, `status.go` the comparison, `relayed.go` and `link/` the way in without
+  Tailscale (libp2p; the room's TLS runs inside it). The engine, daemon and `internal/cli` must
   not import it (a test checks).
 - **`internal/install`** — adapter hook/OTel installers, doctor checks, OTel forward targets.
 - **`internal/config`** — load/save of `~/.agentfirehose/config.json` and defaults.
@@ -108,7 +109,7 @@ replacement subscription with durable snapshots and exact-ID dedupe.
   captured payloads* pasted from the source as fixtures — never invent shapes.
 - **Local-first.** No network calls unless you join a room; no telemetry, no cloud dependencies.
   Only `internal/room` may open a connection to another machine, and only to the host of a
-  room the user joined. The capture engine and daemon never do.
+  room the user joined or the relay its invitation names. The capture engine and daemon never do.
 - **Power over privacy on the user's own machine.** Privacy modes govern captured history
   (spool, live stream, export). Local views and host-private state favor usefulness: e.g.
   workspace-graph labels/paths are readable and `graph-roots.json` persists in every mode.
@@ -120,7 +121,8 @@ replacement subscription with durable snapshots and exact-ID dedupe.
   and needs no version bump (consumers ignore unknown fields). **Removing/renaming/changing
   the meaning of a field, or changing privacy/spool/export/API semantics, requires a
   `schema_version` bump + a reader that understands both versions** — escalate.
-- **Dependencies are minimal** (Bubble Tea + Lipgloss, std lib otherwise). Adding a Go dep is
+- **Dependencies are minimal** (Bubble Tea + Lipgloss, std lib otherwise). The one exception is
+  libp2p, which only `internal/room/link` may import and `firehosed` never links. Adding a Go dep is
   a deliberate choice — prefer the standard library.
 - Merges to `main` are human-approved.
 

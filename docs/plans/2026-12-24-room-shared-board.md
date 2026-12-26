@@ -1,8 +1,8 @@
 # Room, step 1: a shared board for 2 or 3 people in one repo
 
 - **Date:** 2026-12-24
-- **Status:** Slices A (`firehose room preview`) and B (the room) built. B still needs its two-machine check. C is not
-  started. [Decisions](#decisions) are signed off.
+- **Status:** Slices A (`firehose room preview`), B (the room) and B2 (the room without Tailscale) built. Both B and B2 still
+  need a check between two people on two networks. C is not started. [Decisions](#decisions) are signed off.
 - **Base:** `origin/main` at `fe3d1ec` (0.9.0). Branch each slice from `main`.
 - **Builds on:** [cloud control plane](../architecture/cloud-control-plane.md) (deferred design),
   [shared recorded files](2026-10-18-airspace-shared-files.md) (what an overlap may claim),
@@ -78,7 +78,7 @@ firehosed (loopback, unchanged) --> firehose room run ==Tailscale==> firehose ro
 - **`firehose room run`** is the only part that talks to the host. It reads the local daemon (is an agent active, which one)
   and Git (what changed). If the daemon is off, activity is "unknown".
 - **`firehose room host`** keeps each member's latest snapshot in memory. There is no history and no log of file names.
-- **Standard library only,** including the small stdio MCP server.
+- **Standard library only,** except libp2p for [slice B2](#b2-the-room-without-tailscale), including the small stdio MCP server.
 
 ### What leaves the machine
 
@@ -184,6 +184,45 @@ remove data from the host; the import guard.
 check shows only the fields in the table. *So far:* separate processes on one machine, over loopback, 16 seconds. The
 two-machine check is still to do.
 
+### B2. The room without Tailscale
+
+Added on 2026-12-25: the maintainer does not want rooms to depend on one company. A room can be reached through a relay that
+one of its people runs. Tailscale is still the way with the fewest parts. Invitations already given keep working; while the
+host has a relay, new ones go through it.
+
+- `firehose room relay --addr PUBLIC_IP:PORT --for HOST_KEY`, and `firehose room host --relay RELAY`.
+- **Same room, second way in.** TLS 1.3 with the pinned host key, bearer keys, requests and limits are those of slice B, run
+  inside a libp2p stream. The relay carries what it cannot read. Correctness rests on the relayed path alone; a direct
+  connection is only faster.
+- **Invitation:** `p2p://IP:PORT/RELAY_KEY#KEY.HOST_KEY`. The host is known to libp2p by the same key its TLS uses.
+- **Who gets near the room.** Tailscale used to keep strangers away. Here each invitation key yields a second key pair, which
+  the host can work out when it invites, and both sides refuse every peer they do not expect once it has shown its key. The
+  last 32 people revoked are still let as far as the room, which answers that they are revoked, so that they stop trying.
+- **The relay** serves only the hosts it is given. It ends a connection after an hour or 1 GiB in either direction, and members open another.
+  libp2p's defaults, 2 minutes and 128 KiB, are smaller than one large snapshot. One internet address may connect to a
+  room 16 times at once and 30 times a minute after that, so that it cannot take every place. Someone who knows the host's key and has many addresses still could.
+- **No discovery:** no public libp2p network, no DHT, no mDNS, no router port mapping. Neither side announces an address on a
+  local or Tailscale network, or dials one it is told about.
+- **What the relay learns:** public addresses, public keys, times and sizes.
+- **Listening:** `host` and `run` open one UDP port on every IPv4 interface, needed for a direct connection. The relay listens on
+  every interface. Without a relay, slice B's refusal of `0.0.0.0` stands.
+- **Cost:** about 80 more Go modules and 14 MB in `firehose`, with 4 ms more at start. `firehosed` is byte for byte the same
+  size, and a test fails if it ever links libp2p.
+- **Less traffic, either way in:** members say which snapshots they have, and the host sends only the others. Ages are always
+  sent, so someone asleep still looks old.
+- **Who sends first:** a member waits 2 s before it answers a host that wants to connect directly, which gives the member
+  1 s more to send its first packets before the host does. With the member on one mobile network, a direct connection formed 2 of 8 times without the wait
+  and 8 of 8 with it. The logs of both sides and a capture at the host agree on why: every failure, and no success, had the
+  host sending first, and the member then received nothing. A 0.2 s delay also worked 8 of 8 times, but word to start sometimes took 0.5 s to arrive.
+
+**Tests:** all over a real relay on loopback, which can never become a direct connection: a megabyte through the relay;
+a stranger, an unlisted host and an impostor relay refused; relay and host restarts; another TLS key at the end; revoked while
+connected and when connecting again; `unshare` while `run` is up; no private address announced.
+
+**Known limits:**
+- Two people in one building usually go through the relay, unless their router can send their traffic back in.
+- A corporate gateway let the connection open and passed none of it.
+
 ### C. The MCP tool
 
 - `firehose mcp`, plus setup lines in the README for Claude Code and Codex.
@@ -213,6 +252,8 @@ All signed off by the maintainer on 2026-12-24, who also hosts the trial.
 2. **Identity:** one revocable key per person, no accounts. The deferred design requires explicit sign-off here.
 3. **Early start:** that design also waits for real multi-user demand. This trial is that demand.
 4. **Who hosts:** the maintainer. Everyone installs Tailscale.
+5. **libp2p** (2026-12-25), for slice B2: an exception to "dependencies stay minimal", limited to `internal/room/link`. The
+   rule "only to the host of a room" becomes "only to the host of a room, or the relay its invitation names".
 
 ## Gates for every slice
 
