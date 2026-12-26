@@ -19,6 +19,10 @@ const IgnoreFile = ".firehose-room-ignore"
 
 const maxIgnoreBytes = 64 << 10
 
+// errIgnore marks an ignore file that cannot be applied. What it meant to hide
+// is then unknown, so nothing of the repository may be shared.
+var errIgnore = errors.New("ignore file")
+
 type ignoreRules []*regexp.Regexp
 
 func (r ignoreRules) match(path string) bool {
@@ -138,7 +142,7 @@ func loadIgnore(dir string) (ignoreRules, error) {
 func hide(repo workspacegraph.UnmergedRepo) (workspacegraph.UnmergedRepo, map[string]int, error) {
 	shared, err := loadIgnore(repo.Root)
 	if err != nil {
-		return repo, nil, err
+		return repo, nil, fmt.Errorf("%w: %w", errIgnore, err)
 	}
 	hidden := map[string]int{}
 	worktrees := make([]workspacegraph.UnmergedWorktree, len(repo.Worktrees))
@@ -147,7 +151,7 @@ func hide(repo workspacegraph.UnmergedRepo) (workspacegraph.UnmergedRepo, map[st
 		if w.Root != repo.Root {
 			own, err := loadIgnore(w.Root)
 			if err != nil {
-				return repo, nil, err
+				return repo, nil, fmt.Errorf("%w: %w", errIgnore, err)
 			}
 			rules = append(append(ignoreRules{}, shared...), own...)
 		}

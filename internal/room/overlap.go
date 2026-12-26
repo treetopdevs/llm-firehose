@@ -26,13 +26,7 @@ type participant struct {
 // shared commits are not two people changing a file. The result says "also
 // changed by", never that a merge will conflict.
 func overlaps(repo workspacegraph.UnmergedRepo) []overlap {
-	files := make([]map[string]workspacegraph.UnmergedFile, len(repo.Worktrees))
-	for i, w := range repo.Worktrees {
-		files[i] = map[string]workspacegraph.UnmergedFile{}
-		for _, f := range w.Files {
-			files[i][f.Path] = f
-		}
-	}
+	files := filesByPath(repo)
 	type found struct {
 		uncommitted int
 		by          map[int]bool
@@ -40,20 +34,7 @@ func overlaps(repo workspacegraph.UnmergedRepo) []overlap {
 	byPath := map[string]*found{}
 	for a := range repo.Worktrees {
 		for b := a + 1; b < len(repo.Worktrees); b++ {
-			// Without shared commits, or when the pair could not be read, all
-			// of it counts: a possible overlap is shown rather than dropped.
-			since, shared := repo.Diverged[[2]int{a, b}]
-			for path, fa := range files[a] {
-				fb, ok := files[b][path]
-				if !ok || shared && !(fa.Uncommitted || since[0][path]) || shared && !(fb.Uncommitted || since[1][path]) {
-					continue
-				}
-				level := 0
-				for _, f := range []workspacegraph.UnmergedFile{fa, fb} {
-					if f.Uncommitted {
-						level++
-					}
-				}
+			for path, level := range between(repo, files, a, b) {
 				hit := byPath[path]
 				if hit == nil {
 					hit = &found{by: map[int]bool{}}
@@ -86,5 +67,40 @@ func overlaps(repo workspacegraph.UnmergedRepo) []overlap {
 		}
 		return a.Path < b.Path
 	})
+	return out
+}
+
+func filesByPath(repo workspacegraph.UnmergedRepo) []map[string]workspacegraph.UnmergedFile {
+	files := make([]map[string]workspacegraph.UnmergedFile, len(repo.Worktrees))
+	for i, w := range repo.Worktrees {
+		files[i] = map[string]workspacegraph.UnmergedFile{}
+		for _, f := range w.Files {
+			files[i][f.Path] = f
+		}
+	}
+	return files
+}
+
+// between finds the paths worktrees a and b, a < b, have both changed, and on
+// how many of the two sides each is uncommitted. Without shared commits, or
+// when the pair could not be read, every changed file counts: a possible
+// overlap is shown rather than dropped.
+func between(repo workspacegraph.UnmergedRepo, files []map[string]workspacegraph.UnmergedFile, a, b int) map[string]int {
+	out := map[string]int{}
+	since, shared := repo.Diverged[[2]int{a, b}]
+	for path, fa := range files[a] {
+		fb, ok := files[b][path]
+		if !ok || shared && !(fa.Uncommitted || since[0][path]) || shared && !(fb.Uncommitted || since[1][path]) {
+			continue
+		}
+		level := 0
+		if fa.Uncommitted {
+			level++
+		}
+		if fb.Uncommitted {
+			level++
+		}
+		out[path] = level
+	}
 	return out
 }

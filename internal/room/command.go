@@ -1,6 +1,7 @@
 package room
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -20,7 +21,26 @@ import (
 )
 
 const (
-	usage = "usage: firehose room preview [--as NAME] [--json] [--all] [PATH]"
+	usage = `usage: firehose room COMMAND
+
+On your own machine, with no network:
+  preview [--as NAME] [--json] [--all] [PATH]
+                            files changed in several of your worktrees, and what a room would see
+
+In a room:
+  join                      join with an invitation, pasted when asked
+  share [--as NAME] [--yes] [PATH]
+                            show what a repository would send, then share it
+  run                       keep the room up to date (leave it running)
+  status [--all]            who else has changed files that you have changed
+  unshare [PATH|NAME]       stop sharing a repository and remove it from the host
+  leave [--force]           stop sharing everything and forget the room
+
+As its host:
+  host [--addr IP:PORT]     run the room on this machine, on a Tailscale address
+  invite NAME               print an invitation for one person on one machine
+  revoke NAME               withdraw it and remove what they shared
+  members                   list who has an invitation`
 
 	// previewTimeout bounds one reading; each Git command has its own limit.
 	previewTimeout = 60 * time.Second
@@ -37,66 +57,109 @@ const (
 // any source, including one that is really a path.
 var sourceName = regexp.MustCompile(`^[a-z0-9_-]{1,32}$`)
 
+// Env is what a command may use of the machine it runs on.
+type Env struct {
+	Config         config.Config
+	Home           string
+	Stdin          io.Reader
+	Stdout, Stderr io.Writer
+}
+
 // Command runs `firehose room`.
-func Command(cfg config.Config, args []string, stdout, stderr io.Writer) error {
-	if len(args) == 0 || args[0] != "preview" {
+func Command(env Env, args []string) error {
+	commands := map[string]func(Env, []string) error{
+		"preview": preview,
+		"join":    join, "share": shareRepo, "run": runRoom, "status": status, "unshare": unshare, "leave": leave,
+		"host": hostRoom, "invite": invite, "revoke": revoke, "members": members,
+	}
+	if len(args) > 0 {
+		if run := commands[args[0]]; run != nil {
+			if err := run(env, args[1:]); !errors.Is(err, flag.ErrHelp) {
+				return err
+			}
+			return nil
+		}
+	}
+	return errors.New(usage)
+}
+
+// parse reads flags and at most limit arguments.
+func parse(env Env, fs *flag.FlagSet, args []string, limit int) error {
+	fs.SetOutput(env.Stderr)
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if fs.NArg() > limit {
 		return errors.New(usage)
 	}
+	return nil
+}
+
+func preview(env Env, args []string) error {
 	fs := flag.NewFlagSet("room preview", flag.ContinueOnError)
-	fs.SetOutput(stderr)
 	project := fs.String("as", "", "project name (default: the main checkout's directory name)")
 	asJSON := fs.Bool("json", false, "print exactly what a room would receive")
 	all := fs.Bool("all", false, "list every overlapping file")
-	if err := fs.Parse(args[1:]); err != nil {
-		if errors.Is(err, flag.ErrHelp) {
-			return nil
-		}
+	if err := parse(env, fs, args, 1); err != nil {
 		return err
 	}
-	if fs.NArg() > 1 {
-		return errors.New(usage)
-	}
-	path := "."
-	if fs.NArg() == 1 {
-		path = fs.Arg(0)
-	}
+	path := cmp.Or(fs.Arg(0), ".")
 	ctx, cancel := context.WithTimeout(context.Background(), previewTimeout)
 	defer cancel()
 	now := time.Now()
 	// Only --json shows who is active, and a daemon with a long history can
 	// take seconds to answer, so it is asked then and while Git runs.
-	agents := make(chan activity, 1)
+	var active func() activity
 	if *asJSON {
-		go func() { agents <- recentAgents(ctx, cfg, now) }()
+		active = func() activity { return recentAgents(ctx, env.Config, now) }
+	}
+	r, err := read(ctx, path, *project, active)
+	if err != nil {
+		return err
+	}
+	if *asJSON {
+		enc := json.NewEncoder(env.Stdout)
+		enc.SetIndent("", "  ")
+		return enc.Encode(r.snapshot)
+	}
+	_, err = io.WriteString(env.Stdout, report(r.repo, r.snapshot, r.hidden, now, *all))
+	return err
+}
+
+// reading is one repository with its ignore file applied, and what would be
+// shared of it.
+type reading struct {
+	repo     workspacegraph.UnmergedRepo
+	hidden   map[string]int
+	snapshot Snapshot
+}
+
+// read is the only way a Snapshot is made, so a preview and a room cannot
+// differ. active is asked while Git runs; nil means unknown.
+func read(ctx context.Context, path, project string, active func() activity) (reading, error) {
+	agents := make(chan activity, 1)
+	if active != nil {
+		go func() { agents <- active() }()
 	} else {
 		agents <- nil
 	}
 	repo, err := workspacegraph.Unmerged(ctx, path)
 	if err != nil {
-		return err
+		return reading{}, err
 	}
 	repo, hidden, err := hide(repo)
 	if err != nil {
-		return err
+		return reading{}, err
 	}
-	if *project == "" {
+	if project == "" {
 		name := repo.Root
 		if filepath.Base(name) == ".git" {
 			name = filepath.Dir(name)
 		}
-		*project = defaultProject(filepath.Base(name))
+		project = defaultProject(filepath.Base(name))
 	}
-	snapshot, err := newSnapshot(repo, *project, hidden, <-agents)
-	if err != nil {
-		return err
-	}
-	if *asJSON {
-		enc := json.NewEncoder(stdout)
-		enc.SetIndent("", "  ")
-		return enc.Encode(snapshot)
-	}
-	_, err = io.WriteString(stdout, report(repo, snapshot, hidden, now, *all))
-	return err
+	snapshot, err := newSnapshot(repo, project, hidden, <-agents)
+	return reading{repo, hidden, snapshot}, err
 }
 
 // recentAgents asks a loopback daemon which agents were lately active in which
@@ -221,7 +284,7 @@ func report(repo workspacegraph.UnmergedRepo, s Snapshot, hidden map[string]int,
 	if held > 0 {
 		line("%s kept back by %s.", count(held, "file name"), IgnoreFile)
 	}
-	line("Nothing was sent. See the exact data with --json.")
+	line("Nothing was sent. See the exact data with `firehose room preview --json`.")
 	return b.String()
 }
 

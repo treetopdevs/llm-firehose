@@ -72,7 +72,7 @@ func worktree(t *testing.T, repo, branch, from string) string {
 	return path
 }
 
-func read(t *testing.T, root string) workspacegraph.UnmergedRepo {
+func unmerged(t *testing.T, root string) workspacegraph.UnmergedRepo {
 	t.Helper()
 	repo, err := workspacegraph.Unmerged(t.Context(), root)
 	if err != nil {
@@ -107,7 +107,7 @@ func TestOverlapsRankOpenWorkFirst(t *testing.T) {
 	write(t, a, "open.go", "a")
 	write(t, b, "open.go", "b")
 	write(t, a, "only-a.go", "a")
-	got := found(read(t, repo))
+	got := found(unmerged(t, repo))
 	if want := []string{"open.go 2 a+b", "half.go 1 a+b", "both-committed.go 0 a+b"}; !slices.Equal(got, want) {
 		t.Errorf("got %q, want %q", got, want)
 	}
@@ -123,18 +123,18 @@ func TestOverlapsIgnoreSharedCommits(t *testing.T) {
 	left, right := worktree(t, repo, "left", "lower"), worktree(t, repo, "right", "lower")
 	commit(t, left, "shared.go", "left\n")
 	commit(t, right, "other.go", "right\n")
-	if got := found(read(t, repo)); len(got) != 0 {
+	if got := found(unmerged(t, repo)); len(got) != 0 {
 		t.Errorf("stacked branches overlap: %q", got)
 	}
 
 	commit(t, right, "shared.go", "right\n")
-	if got, want := found(read(t, repo)), []string{"shared.go 0 left+right"}; !slices.Equal(got, want) {
+	if got, want := found(unmerged(t, repo)), []string{"shared.go 0 left+right"}; !slices.Equal(got, want) {
 		t.Errorf("separate changes: got %q, want %q", got, want)
 	}
 
 	commit(t, lower, "shared.go", "lower moved on\n")
 	write(t, left, "feature.go", "editing on top\n")
-	got := found(read(t, repo))
+	got := found(unmerged(t, repo))
 	if want := []string{"shared.go 0 left+lower+right"}; !slices.Equal(got, want) {
 		t.Errorf("lower moved on: got %q, want %q", got, want)
 	}
@@ -168,13 +168,13 @@ func TestOverlapsFollowTheResultNotTheCommits(t *testing.T) {
 	commit(t, left, "shared.go", "left\n")
 	commit(t, right, "shared.go", "right\n")
 	git(t, right, "revert", "--no-edit", "HEAD")
-	if got := found(read(t, repo)); len(got) != 0 {
+	if got := found(unmerged(t, repo)); len(got) != 0 {
 		t.Errorf("a reverted change overlaps: %q", got)
 	}
 	git(t, left, "rm", "shared.go")
 	git(t, left, "commit", "--amend", "-m", "delete it")
 	commit(t, right, "shared.go", "right again\n")
-	if got, want := found(read(t, repo)), []string{"shared.go 0 left+right"}; !slices.Equal(got, want) {
+	if got, want := found(unmerged(t, repo)), []string{"shared.go 0 left+right"}; !slices.Equal(got, want) {
 		t.Errorf("deleted and edited: got %q, want %q", got, want)
 	}
 }
@@ -187,7 +187,7 @@ func TestIgnoreFileFoundWithSeparateGitDir(t *testing.T) {
 	git(t, base, "clone", "--separate-git-dir", filepath.Join(base, "store"), filepath.Join(base, "origin"), main)
 	write(t, main, IgnoreFile, "hidden.go\n"+IgnoreFile+"\n")
 	write(t, main, "hidden.go", "x")
-	repo, hidden, err := hide(read(t, main))
+	repo, hidden, err := hide(unmerged(t, main))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -318,12 +318,12 @@ func TestSnapshotLimits(t *testing.T) {
 	if !hidden.Partial || len(hidden.Files) != 0 || hidden.FilesTotal != 0 || hidden.AgentsKnown {
 		t.Errorf("hidden: %+v", hidden)
 	}
-	for _, name := range []string{"", "Upper", "a/b", "a b", strings.Repeat("a", 65)} {
+	for _, name := range []string{"", ".", "..", "x.", "Upper", "a/b", "a b", strings.Repeat("a", 65)} {
 		if _, err := newSnapshot(repo, name, nil, nil); err == nil {
 			t.Errorf("project %q accepted", name)
 		}
 	}
-	for _, dir := range []string{"My Project", "x.git", "日本", "", strings.Repeat("b", 99)} {
+	for _, dir := range []string{"My Project", "x.git", "...", "a.", "日本", "", strings.Repeat("b", 99)} {
 		if p := defaultProject(dir); !projectName.MatchString(p) {
 			t.Errorf("defaultProject(%q) = %q", dir, p)
 		}
@@ -350,7 +350,7 @@ func TestAgentsKeepOnlyRecentSources(t *testing.T) {
 func run(t *testing.T, cfg config.Config, args ...string) (string, error) {
 	t.Helper()
 	var out, errs bytes.Buffer
-	err := Command(cfg, args, &out, &errs)
+	err := Command(Env{Config: cfg, Home: t.TempDir(), Stdin: strings.NewReader(""), Stdout: &out, Stderr: &errs}, args)
 	return out.String(), err
 }
 

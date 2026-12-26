@@ -6,6 +6,11 @@ is solid"* is an anti-goal, and Phase 5's own precondition is a solid desktop
 beta (Phase 3) plus a measured engine decision (Phase 4). This document
 freezes the intended shape so nothing built now paints us into a corner.
 
+**Update, 2026-12-24:** the maintainer signed off a much smaller step ahead of
+this phase: [a shared room for 2 or 3 people](../plans/2026-12-24-room-shared-board.md),
+hosted by one of them over Tailscale, with one revocable key per person and no
+accounts. It is not this control plane and meets none of its conditions below.
+
 ## Position in the architecture
 
 The three-layer north star: **capture engine** (Go, local) → **desktop

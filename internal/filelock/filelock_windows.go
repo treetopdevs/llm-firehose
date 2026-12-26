@@ -1,6 +1,6 @@
 //go:build windows
 
-package capture
+package filelock
 
 import (
 	"errors"
@@ -22,7 +22,7 @@ var (
 	procUnlockFileEx = kernel32.NewProc("UnlockFileEx")
 )
 
-func tryLockSourceFile(file *os.File) (bool, error) {
+func TryLock(file *os.File) (bool, error) {
 	var overlapped syscall.Overlapped
 	result, _, callErr := procLockFileEx.Call(
 		file.Fd(),
@@ -42,7 +42,7 @@ func tryLockSourceFile(file *os.File) (bool, error) {
 	return false, callErr
 }
 
-func unlockSourceFile(file *os.File) error {
+func Unlock(file *os.File) error {
 	var overlapped syscall.Overlapped
 	result, _, callErr := procUnlockFileEx.Call(
 		file.Fd(),

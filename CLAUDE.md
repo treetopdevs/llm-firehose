@@ -10,7 +10,7 @@ misplaced "Lattice" doc tree has been removed).
 Agent Firehose is a local-first developer tool that shows a live, structured timeline of
 what AI coding agents (Claude Code, Codex, OpenCode, …) are doing on your machine — a
 Bubble Tea TUI over an on-device capture engine. Everything runs on-device: no backend,
-no accounts, no sync, no telemetry. A Tauri v2 desktop shell (`apps/tauri-desktop`) wraps
+no accounts, no telemetry, and no sync unless you join a room. A Tauri v2 desktop shell (`apps/tauri-desktop`) wraps
 the same engine for non-terminal users.
 
 ## Commands
@@ -84,10 +84,11 @@ sources ──adapters──▶ event.Event ──capture.Admit──▶ spool (
 - **`internal/tui`** — Bubble Tea model (`tui.go`) + rendering (`view.go`).
 - **`internal/cli`** — testable subcommand implementations (status, emit, ingest,
   export, privacy, hook forwarding). `cmd/firehose/main.go` is flag parsing + wiring only.
-- **`internal/room`** — `firehose room preview`: files changed in several worktrees, and what an
-  optional shared room would receive. Reads Git through `workspacegraph.Unmerged` and, for
-  `--json`, the loopback daemon; nothing else. The engine, daemon and `internal/cli` must not
-  import it (a test checks).
+- **`internal/room`** — `firehose room`: files changed in several worktrees (`preview`, no
+  network), and an opt-in room where 2 or 3 people share that over Tailscale. `snapshot.go` is
+  everything that may leave the machine and a test pins its keys; `server.go` is the host,
+  `member.go` the client, `status.go` the comparison. The engine, daemon and `internal/cli` must
+  not import it (a test checks).
 - **`internal/install`** — adapter hook/OTel installers, doctor checks, OTel forward targets.
 - **`internal/config`** — load/save of `~/.agentfirehose/config.json` and defaults.
 
@@ -105,7 +106,9 @@ replacement subscription with durable snapshots and exact-ID dedupe.
 
 - **TDD.** Every behavior change starts with a failing test. For adapters, use *real
   captured payloads* pasted from the source as fixtures — never invent shapes.
-- **Local-first.** No network calls, no telemetry, no cloud dependencies.
+- **Local-first.** No network calls unless you join a room; no telemetry, no cloud dependencies.
+  Only `internal/room` may open a connection to another machine, and only to the host of a
+  room the user joined. The capture engine and daemon never do.
 - **Power over privacy on the user's own machine.** Privacy modes govern captured history
   (spool, live stream, export). Local views and host-private state favor usefulness: e.g.
   workspace-graph labels/paths are readable and `graph-roots.json` persists in every mode.
