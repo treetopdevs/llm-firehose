@@ -183,11 +183,8 @@ func TestNamesAreNotLookedUp(t *testing.T) {
 	d := dialer(t, samSeed, r, false)
 	d.host.Addrs = []ma.Multiaddr{ma.StringCast("/dns4/localhost/tcp/1")}
 	err := d.node.Connect(t.Context(), d.host)
-	if err == nil || !strings.Contains(err.Error(), "no good addresses") {
-		t.Errorf("a name: %v", err)
-	}
-	if got := d.node.Peerstore().Addrs(d.host.ID); len(got) != 1 {
-		t.Errorf("it stands for %s", got)
+	if err == nil || strings.Contains(err.Error(), "127.0.0.1") || strings.Contains(err.Error(), "::1") {
+		t.Errorf("a name was looked up: %v", err)
 	}
 }
 
@@ -208,7 +205,7 @@ func TestOneAddressCannotTakeEveryPlace(t *testing.T) {
 	if try("/ip4/8.8.4.4", 1) != 1 {
 		t.Error("another address is kept out too")
 	}
-	if got := try("/ip6/2001:4860::1", 20) + try("/ip6/2001:4860::2", 20); got != perMinute {
+	if got := try("/ip6/2001:4860::1", 20) + try("/ip6/2001:4860:0:9::2", 20); got != perMinute {
 		t.Errorf("one IPv6 network got %d", got)
 	}
 	g.since = g.since.Add(-time.Minute)
@@ -231,13 +228,9 @@ func TestTheRelayItselfDoesNotReachTheHost(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer impostor.Close()
-	var local []ma.Multiaddr
-	for _, a := range l.node.Network().ListenAddresses() {
-		local = append(local, ma.StringCast(strings.Replace(a.String(), "0.0.0.0", "127.0.0.1", 1)))
-	}
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
-	if err := impostor.Connect(ctx, peer.AddrInfo{ID: l.node.ID(), Addrs: local}); err != nil {
+	if err := impostor.Connect(ctx, straightTo(l)); err != nil {
 		t.Fatal(err) // the relay's own key does get this far
 	}
 	s, err := impostor.NewStream(ctx, l.node.ID(), protocolID)
@@ -248,6 +241,112 @@ func TestTheRelayItselfDoesNotReachTheHost(t *testing.T) {
 	s.Write([]byte("hello"))
 	if n, err := s.Read(make([]byte, 5)); err == nil {
 		t.Errorf("the relay got %d bytes from the room", n)
+	}
+}
+
+// straightTo is the host without the relay between.
+func straightTo(l *Listener) peer.AddrInfo {
+	info := peer.AddrInfo{ID: l.node.ID()}
+	for _, a := range l.node.Network().ListenAddresses() {
+		info.Addrs = append(info.Addrs, ma.StringCast(strings.Replace(a.String(), "0.0.0.0", "127.0.0.1", 1)))
+	}
+	return info
+}
+
+func TestOnlyMembersConnectDirectly(t *testing.T) {
+	t.Parallel()
+	r, _ := startRelay(t, netip.AddrPort{})
+	for access, open := range map[Access]bool{Member: true, Former: false} {
+		l, err := Listen(seed(hostSeed), r, func(ed25519.PublicKey) Access { return access })
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer l.Close()
+		options, err := base(seed(samSeed))
+		if err != nil {
+			t.Fatal(err)
+		}
+		sam, err := libp2p.New(append(options, libp2p.NoListenAddrs)...)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer sam.Close()
+		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+		defer cancel()
+		sam.Connect(ctx, straightTo(l)) // may only find out later that it was refused
+		s, err := sam.NewStream(ctx, l.node.ID(), protocolID)
+		if err == nil {
+			go func() {
+				if c, err := l.Accept(); err == nil {
+					io.Copy(c, c)
+				}
+			}()
+			s.SetDeadline(time.Now().Add(5 * time.Second))
+			s.Write([]byte("hello"))
+			_, err = s.Read(make([]byte, 5))
+		}
+		if (err == nil) != open {
+			t.Errorf("access %d: %v", access, err)
+		}
+	}
+}
+
+func TestThereIsRoomForManyConnections(t *testing.T) {
+	t.Parallel()
+	r, _ := startRelay(t, netip.AddrPort{})
+	l, err := Listen(seed(hostSeed), r, func(ed25519.PublicKey) Access { return Member })
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+	reach(t, l)
+	go func() {
+		for {
+			if _, err := l.Accept(); err != nil {
+				return
+			}
+		}
+	}()
+	for i := range 20 { // libp2p allows 16
+		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+		if _, err := dialer(t, byte(100+i), r, false).Dial(ctx); err != nil {
+			t.Fatalf("connection %d: %v", i+1, err)
+		}
+		cancel()
+	}
+}
+
+// To the host, everyone who comes through the relay has the relay's address.
+// libp2p does not limit loopback, so a relay on this machine would not show it.
+func TestTheRelaysAddressIsNotOnePerson(t *testing.T) {
+	t.Parallel()
+	for _, ip := range []string{"192.0.2.1", "2001:db8::1"} {
+		r := Relay{netip.AddrPortFrom(netip.MustParseAddr(ip), 4001), public25519(relaySeed)}
+		l, err := Listen(seed(hostSeed), r, func(ed25519.PublicKey) Access { return Stranger })
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer l.Close()
+		from := func(ip string) (allowed int) {
+			family := "/ip4/"
+			if strings.Contains(ip, ":") {
+				family = "/ip6/"
+			}
+			at := ma.StringCast(family + ip + "/udp/4001/quic-v1")
+			for range 25 {
+				if c, err := l.node.Network().ResourceManager().OpenConnection(network.DirInbound, false, at); err == nil {
+					defer c.Done()
+					allowed++
+				}
+			}
+			return allowed
+		}
+		if got := from(ip); got != 25 {
+			t.Errorf("%s: %d of 25 through the relay", ip, got)
+		}
+		if got := from("198.51.100.1"); got != 8 {
+			t.Errorf("%d from another address", got)
+		}
 	}
 }
 

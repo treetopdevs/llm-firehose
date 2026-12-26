@@ -95,7 +95,7 @@ func (g *gate) AllowConnect(_ peer.ID, from ma.Multiaddr, to peer.ID) bool {
 	addr = addr.Unmap()
 	bits := 32
 	if addr.Is6() {
-		bits = 64 // what one customer usually gets
+		bits = 48 // the most that one customer usually gets
 	}
 	who, _ := addr.Prefix(bits)
 	g.mu.Lock()

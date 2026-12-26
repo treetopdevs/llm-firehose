@@ -14,6 +14,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"math"
 	"net"
 	"net/netip"
 	"os"
@@ -28,12 +29,14 @@ import (
 	"github.com/libp2p/go-libp2p/core/host"
 	"github.com/libp2p/go-libp2p/core/network"
 	"github.com/libp2p/go-libp2p/core/peer"
+	rcmgr "github.com/libp2p/go-libp2p/p2p/host/resource-manager"
 	"github.com/libp2p/go-libp2p/p2p/net/swarm"
 	"github.com/libp2p/go-libp2p/p2p/protocol/circuitv2/client"
 	"github.com/libp2p/go-libp2p/p2p/protocol/circuitv2/pb"
 	"github.com/libp2p/go-libp2p/p2p/protocol/holepunch"
 	quic "github.com/libp2p/go-libp2p/p2p/transport/quic"
 	"github.com/libp2p/go-libp2p/p2p/transport/tcp"
+	"github.com/libp2p/go-libp2p/x/rate"
 	ma "github.com/multiformats/go-multiaddr"
 	manet "github.com/multiformats/go-multiaddr/net"
 )
@@ -147,9 +150,14 @@ func (noNames) ResolveDNSComponent(context.Context, ma.Multiaddr, int) ([]ma.Mul
 
 // private are the options of a host or member, who must not tell anyone about
 // the networks they are on.
-func private(seed []byte, gate gater) ([]libp2p.Option, error) {
+func private(seed []byte, relay Relay, gate gater) ([]libp2p.Option, error) {
 	options, err := base(seed)
+	if err != nil {
+		return nil, err
+	}
+	limits, err := limitsBut(relay.Addr.Addr())
 	return append(options,
+		libp2p.ResourceManager(limits),
 		libp2p.ForceReachabilityPrivate(), // rather than asking others to find out
 		libp2p.ConnectionGater(gate),
 		libp2p.AddrsFactory(func(all []ma.Multiaddr) []ma.Multiaddr {
@@ -165,6 +173,34 @@ func punching(with func(peer.ID) bool) libp2p.Option {
 		libp2p.ListenAddrStrings("/ip4/0.0.0.0/udp/0/quic-v1"),
 		libp2p.EnableHolePunching(holepunch.WithAddrFilter(publicOnly{with})),
 	)
+}
+
+// limitsBut are libp2p's own limits, except on connections from one address, the
+// relay's. Everyone who comes through the relay seems to come from there, so 8
+// people, or 12 connections a minute, would shut out the rest.
+func limitsBut(relay netip.Addr) (network.ResourceManager, error) {
+	free := []netip.Prefix{netip.PrefixFrom(relay, relay.BitLen()), netip.MustParsePrefix("127.0.0.0/8"), netip.MustParsePrefix("::1/128")}
+	var count4, count6 []rcmgr.NetworkPrefixLimit
+	var pace []rate.PrefixLimit
+	for _, p := range free {
+		pace = append(pace, rate.PrefixLimit{Prefix: p}) // no limit
+		if limit := (rcmgr.NetworkPrefixLimit{Network: p, ConnCount: math.MaxInt}); p.Addr().Is4() {
+			count4 = append(count4, limit)
+		} else {
+			count6 = append(count6, limit)
+		}
+	}
+	each := rate.Limit{RPS: 0.2, Burst: 16} // what libp2p gives an address
+	scaled := rcmgr.DefaultLimits
+	libp2p.SetDefaultServiceLimits(&scaled)
+	return rcmgr.NewResourceManager(rcmgr.NewFixedLimiter(scaled.AutoScale()),
+		rcmgr.WithMetricsDisabled(),
+		rcmgr.WithNetworkPrefixLimit(count4, count6),
+		rcmgr.WithConnRateLimiters(&rate.Limiter{NetworkPrefixLimits: pace, SubnetRateLimiter: rate.SubnetLimiter{
+			IPv4SubnetLimits: []rate.SubnetLimit{{PrefixLength: 32, Limit: each}},
+			IPv6SubnetLimits: []rate.SubnetLimit{{PrefixLength: 56, Limit: each}},
+			GracePeriod:      time.Minute,
+		}}))
 }
 
 func relayed(a ma.Multiaddr) bool {
@@ -264,7 +300,7 @@ func Listen(seed []byte, relay Relay, admit func(ed25519.PublicKey) Access) (*Li
 	}
 	known := func(p peer.ID) bool { return admit(keyOf(p)) != Stranger }
 	invited := func(p peer.ID) bool { return admit(keyOf(p)) == Member }
-	options, err := private(seed, gater{at, known, invited})
+	options, err := private(seed, relay, gater{at, known, invited})
 	if err != nil {
 		return nil, err
 	}
@@ -392,7 +428,7 @@ func NewDialer(seed []byte, relay Relay, hostKey ed25519.PublicKey, direct bool)
 		return nil, err
 	}
 	isHost := func(p peer.ID) bool { return p == id }
-	options, err := private(seed, gater{at, isHost, isHost})
+	options, err := private(seed, relay, gater{at, isHost, isHost})
 	if err != nil {
 		return nil, err
 	}
