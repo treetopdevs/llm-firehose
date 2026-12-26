@@ -8,12 +8,12 @@ import (
 	"io"
 	"net"
 	"net/netip"
-	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/libp2p/go-libp2p"
+	"github.com/libp2p/go-libp2p/core/network"
 	"github.com/libp2p/go-libp2p/core/peer"
 	ma "github.com/multiformats/go-multiaddr"
 )
@@ -125,9 +125,95 @@ func TestThroughTheRelay(t *testing.T) {
 func TestAStrangerIsCutOff(t *testing.T) {
 	t.Parallel()
 	r, _ := startRelay(t, netip.AddrPort{})
-	echo(t, r)
-	if got, err := say(dialer(t, eveSeed, r, false), "hello"); err == nil {
+	l := echo(t, r)
+	d := dialer(t, eveSeed, r, false)
+	if got, err := say(d, "hello"); err == nil {
 		t.Errorf("a stranger got %q", got)
+	}
+	if got := l.node.Network().ConnsToPeer(d.node.ID()); len(got) != 0 {
+		t.Errorf("a stranger stays connected: %s", got)
+	}
+}
+
+// Someone revoked may ask the room, through the relay, and no more: a direct
+// connection would keep telling them where the host is.
+func TestAFormerMemberIsNeverDialled(t *testing.T) {
+	t.Parallel()
+	who := func(name peer.ID) func(peer.ID) bool { return func(p peer.ID) bool { return p == name } }
+	gate := gater{relay: peer.AddrInfo{ID: "relay"}, admit: func(p peer.ID) bool { return p != "stranger" }, direct: who("member")}
+	straight := ma.StringCast("/ip4/8.8.8.8/udp/1/quic-v1")
+	through := ma.StringCast("/ip4/8.8.8.8/udp/1/quic-v1/p2p/" + dialerID(t).String() + "/p2p-circuit")
+	for _, c := range []struct {
+		peer     peer.ID
+		at       ma.Multiaddr
+		dial, in bool
+	}{
+		{"member", straight, true, true}, {"member", through, true, true},
+		{"former", straight, false, false}, {"former", through, true, true},
+		{"stranger", straight, false, false}, {"stranger", through, false, false},
+		{"relay", straight, false, true}, // dialled only where it is known to be
+	} {
+		if got := gate.InterceptPeerDial(c.peer) && gate.InterceptAddrDial(c.peer, c.at); got != c.dial {
+			t.Errorf("dial %s at %s: %v", string(c.peer), c.at, got)
+		}
+		if got := gate.InterceptSecured(network.DirInbound, c.peer, at{c.at}); got != c.in {
+			t.Errorf("accept %s from %s: %v", string(c.peer), c.at, got)
+		}
+	}
+}
+
+func dialerID(t *testing.T) peer.ID {
+	t.Helper()
+	id, err := idOf(public25519(relaySeed))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return id
+}
+
+type at struct{ remote ma.Multiaddr }
+
+func (at) LocalMultiaddr() ma.Multiaddr    { return nil }
+func (a at) RemoteMultiaddr() ma.Multiaddr { return a.remote }
+
+// An address that another person names is never looked up.
+func TestNamesAreNotLookedUp(t *testing.T) {
+	t.Parallel()
+	r, _ := startRelay(t, netip.AddrPort{})
+	d := dialer(t, samSeed, r, false)
+	d.host.Addrs = []ma.Multiaddr{ma.StringCast("/dns4/localhost/tcp/1")}
+	err := d.node.Connect(t.Context(), d.host)
+	if err == nil || !strings.Contains(err.Error(), "no good addresses") {
+		t.Errorf("a name: %v", err)
+	}
+	if got := d.node.Peerstore().Addrs(d.host.ID); len(got) != 1 {
+		t.Errorf("it stands for %s", got)
+	}
+}
+
+func TestOneAddressCannotTakeEveryPlace(t *testing.T) {
+	t.Parallel()
+	g := &gate{hosts: []peer.ID{"host"}, tries: map[netip.Prefix]int{}}
+	try := func(ip string, n int) (allowed int) {
+		for range n {
+			if g.AllowConnect("anyone", ma.StringCast(ip+"/udp/1/quic-v1"), "host") {
+				allowed++
+			}
+		}
+		return allowed
+	}
+	if got := try("/ip4/8.8.8.8", 100); got != perMinute || 2*got >= maxCircuits {
+		t.Errorf("%d of %d places", got, maxCircuits)
+	}
+	if try("/ip4/8.8.4.4", 1) != 1 {
+		t.Error("another address is kept out too")
+	}
+	if got := try("/ip6/2001:4860::1", 20) + try("/ip6/2001:4860::2", 20); got != perMinute {
+		t.Errorf("one IPv6 network got %d", got)
+	}
+	g.since = g.since.Add(-time.Minute)
+	if try("/ip4/8.8.8.8", 1) != 1 {
+		t.Error("still kept out a minute later")
 	}
 }
 
@@ -214,7 +300,7 @@ func TestBothSidesRecoverFromARelayRestart(t *testing.T) {
 		if time.Since(began) > 60*time.Second {
 			t.Fatal(err)
 		}
-		time.Sleep(200 * time.Millisecond)
+		time.Sleep(time.Second)
 	}
 	t.Logf("recovered in %s", time.Since(began))
 }
@@ -245,6 +331,7 @@ func TestPrivateAddressesStayPrivate(t *testing.T) {
 	for _, ip := range []string{"192.168.1.2", "10.0.0.1", "127.0.0.1", "100.70.1.2", "169.254.169.254", "0.0.0.0", "8.8.8.8"} {
 		all = append(all, ma.StringCast("/ip4/"+ip+"/udp/1/quic-v1"))
 	}
+	all = append(all, ma.StringCast("/ip6/64:ff9b:1::a00:1/udp/1/quic-v1"), ma.StringCast("/dns4/example.com/udp/1/quic-v1"))
 	filter := publicOnly{func(p peer.ID) bool { return p == "member" }}
 	if got := filter.FilterLocal("former", all); len(got) != 0 {
 		t.Errorf("someone revoked is told %s", got)
@@ -254,9 +341,11 @@ func TestPrivateAddressesStayPrivate(t *testing.T) {
 			t.Errorf("a hole punch uses %s", got)
 		}
 	}
-	gate := gater{admit: nil}
-	if i := slices.IndexFunc(all, func(a ma.Multiaddr) bool { return gate.InterceptAddrDial("someone", a) }); i != len(all)-1 {
-		t.Errorf("may dial %s", all[i])
+	gate := gater{direct: func(peer.ID) bool { return true }}
+	for _, a := range all {
+		if got := gate.InterceptAddrDial("someone", a); got != strings.Contains(a.String(), "8.8.8.8") {
+			t.Errorf("may dial %s: %v", a, got)
+		}
 	}
 }
 

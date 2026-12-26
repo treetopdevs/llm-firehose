@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"log"
 	"net"
 	"net/http"
 	"net/netip"
@@ -160,7 +161,7 @@ func TestARelayedRoomSurvivesAHostRestart(t *testing.T) {
 		t.Errorf("host gone: %q", problems)
 	}
 	r.start()
-	for end := time.Now().Add(40 * time.Second); ; time.Sleep(200 * time.Millisecond) {
+	for end := time.Now().Add(40 * time.Second); ; time.Sleep(time.Second) {
 		if strings.Join(round(t, run), "") == "" {
 			break
 		}
@@ -221,6 +222,103 @@ func TestARelayedMemberChecksTheHostsTLSKey(t *testing.T) {
 	if _, err := host.board(t.Context()); !errors.Is(err, errNotTheHost) {
 		t.Errorf("wrong TLS key: %v", err)
 	}
+}
+
+// A path can be good enough to begin an answer and too slow to finish it.
+func TestAnUnfinishedAnswerStartsAfresh(t *testing.T) {
+	t.Parallel()
+	r := newRelayedRoom(t)
+	r.stop()
+	m, err := parseInvitation(r.invite("nick"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	l, err := link.Listen(testIdentity, r.relay, admits(roomDir(r.home)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+	stalls := &http.Server{TLSConfig: tlsFor(t, testIdentity), Handler: http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Length", "1000")
+		w.Write([]byte("{"))
+	}), ErrorLog: log.New(io.Discard, "", 0)}
+	go stalls.ServeTLS(l, "", "")
+	defer stalls.Close()
+	for l.Problem() != nil {
+		time.Sleep(20 * time.Millisecond)
+	}
+	host, err := connect(m, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer host.close()
+	if _, err := host.board(t.Context()); !errors.Is(err, io.ErrUnexpectedEOF) {
+		t.Errorf("half an answer: %v", err)
+	}
+	want(t, host.link.Path(), "")
+}
+
+// The ids say what a room holds, to anyone who can guess the content.
+func TestAnotherRoomIsNotToldWhatTheLastOneHeld(t *testing.T) {
+	t.Parallel()
+	_, home, _, _ := sharing(t)
+	run := newRunner(Env{Home: home, Stdout: io.Discard, Stderr: io.Discard})
+	defer run.close()
+	round(t, run)
+	round(t, run)
+	if len(run.have) != 1 {
+		t.Fatalf("has %d snapshots", len(run.have))
+	}
+	told := make(chan string, 1)
+	next := fakeHost(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet {
+			told <- r.Header.Get(haveHeader)
+		}
+		w.WriteHeader(http.StatusUnauthorized)
+	}))
+	next.Name, next.Key = "nick", randomID()
+	if err := save(roomDir(home), memberPath, next); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := run.tick(t.Context()); !errors.Is(err, errRevoked) {
+		t.Fatal(err)
+	}
+	want(t, <-told, "")
+}
+
+func TestARelayedHostSaysHowToDoWithoutTailscale(t *testing.T) {
+	t.Parallel()
+	home := t.TempDir()
+	if err := editHost(roomDir(home), func(f *hostFile) error { f.Addr = "100.64.0.9:4518"; return nil }); err != nil {
+		t.Fatal(err)
+	}
+	out, err := as(home, "", "host", "--relay", "127.0.0.1:1/"+strings.Repeat("A", 43))
+	if err == nil || !strings.Contains(err.Error(), "--addr "+defaultHere) {
+		t.Errorf("%v\n%s", err, out)
+	}
+}
+
+// A relay that is running keeps its settings, whatever a second one is told.
+func TestASecondRelayChangesNothing(t *testing.T) {
+	t.Parallel()
+	home := t.TempDir()
+	first, err := relaySettings(roomDir(home), "8.8.8.8:4001", strings.Repeat("A", 43))
+	if err != nil {
+		t.Fatal(err)
+	}
+	unlock, err := lockWithin(roomDir(home), "relaying", time.Second, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out, err := as(home, "", "relay", "--for", strings.Repeat("B", 42)+"A"); err == nil || !strings.Contains(err.Error(), "already running") {
+		t.Errorf("%v\n%s", err, out)
+	}
+	unlock()
+	again, err := relaySettings(roomDir(home), "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want(t, again, first)
 }
 
 func TestTheHostJoinsItsOwnRoomDirectly(t *testing.T) {

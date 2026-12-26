@@ -125,7 +125,24 @@ func base(seed []byte) ([]libp2p.Option, error) {
 		libp2p.DisableMetrics(),
 		libp2p.Ping(false),
 		libp2p.UserAgent("firehose"),
+		libp2p.MultiaddrResolver(noNames{}),
+		// libp2p stops trying UDP or IPv6 for minutes after enough failures. A
+		// relay that was away must be found again as soon as it is back.
+		libp2p.UDPBlackHoleSuccessCounter(nil),
+		libp2p.IPv6BlackHoleSuccessCounter(nil),
 	}, nil
+}
+
+// noNames finds no address for any name. Rooms use none, and another person must
+// not be able to make this machine look one up.
+type noNames struct{}
+
+func (noNames) ResolveDNSAddr(context.Context, peer.ID, ma.Multiaddr, int, int) ([]ma.Multiaddr, error) {
+	return nil, nil
+}
+
+func (noNames) ResolveDNSComponent(context.Context, ma.Multiaddr, int) ([]ma.Multiaddr, error) {
+	return nil, nil
 }
 
 // private are the options of a host or member, who must not tell anyone about
@@ -155,16 +172,17 @@ func relayed(a ma.Multiaddr) bool {
 	return err == nil
 }
 
-var carrierNAT = netip.MustParsePrefix("100.64.0.0/10") // Tailscale uses it too
+// nat64 addresses stand for IPv4 ones, which may be private. libp2p calls them public.
+var nat64 = netip.MustParsePrefix("64:ff9b::/32")
 
+// public is false for names, and for private and Tailscale networks.
 func public(a ma.Multiaddr) bool {
 	ip, err := manet.ToIP(a)
 	if err != nil {
 		return false
 	}
 	addr, _ := netip.AddrFromSlice(ip)
-	addr = addr.Unmap()
-	return manet.IsPublicAddr(a) && addr.IsGlobalUnicast() && !addr.IsPrivate() && !carrierNAT.Contains(addr)
+	return manet.IsPublicAddr(a) && !nat64.Contains(addr)
 }
 
 // publicOnly keeps addresses on private networks out of a hole punch, both our
@@ -180,10 +198,11 @@ func (p publicOnly) FilterRemote(id peer.ID, all []ma.Multiaddr) []ma.Multiaddr 
 	return p.FilterLocal(id, all)
 }
 
-// gater refuses every peer but the relay and those that admit names.
+// gater refuses every peer but the relay and those that admit names, and any
+// connection past the relay except with those that direct names.
 type gater struct {
-	relay peer.AddrInfo
-	admit func(peer.ID) bool
+	relay         peer.AddrInfo
+	admit, direct func(peer.ID) bool
 }
 
 func (g gater) allowed(p peer.ID) bool { return p == g.relay.ID || g.admit(p) }
@@ -194,13 +213,13 @@ func (g gater) InterceptAddrDial(p peer.ID, a ma.Multiaddr) bool {
 	if p == g.relay.ID {
 		return slices.ContainsFunc(g.relay.Addrs, a.Equal)
 	}
-	return relayed(a) || public(a)
+	return relayed(a) || public(a) && g.direct(p)
 }
 
 func (g gater) InterceptAccept(network.ConnMultiaddrs) bool { return true }
 
-func (g gater) InterceptSecured(_ network.Direction, p peer.ID, _ network.ConnMultiaddrs) bool {
-	return g.allowed(p)
+func (g gater) InterceptSecured(_ network.Direction, p peer.ID, c network.ConnMultiaddrs) bool {
+	return p == g.relay.ID || g.admit(p) && (relayed(c.RemoteMultiaddr()) || g.direct(p))
 }
 
 func (g gater) InterceptUpgraded(network.Conn) (bool, control.DisconnectReason) { return true, 0 }
@@ -244,11 +263,12 @@ func Listen(seed []byte, relay Relay, admit func(ed25519.PublicKey) Access) (*Li
 		return nil, err
 	}
 	known := func(p peer.ID) bool { return admit(keyOf(p)) != Stranger }
-	options, err := private(seed, gater{at, known})
+	invited := func(p peer.ID) bool { return admit(keyOf(p)) == Member }
+	options, err := private(seed, gater{at, known, invited})
 	if err != nil {
 		return nil, err
 	}
-	node, err := libp2p.New(append(options, punching(func(p peer.ID) bool { return admit(keyOf(p)) == Member }))...)
+	node, err := libp2p.New(append(options, punching(invited))...)
 	if err != nil {
 		return nil, err
 	}
@@ -371,12 +391,13 @@ func NewDialer(seed []byte, relay Relay, hostKey ed25519.PublicKey, direct bool)
 	if err != nil {
 		return nil, err
 	}
-	options, err := private(seed, gater{at, func(p peer.ID) bool { return p == id }})
+	isHost := func(p peer.ID) bool { return p == id }
+	options, err := private(seed, gater{at, isHost, isHost})
 	if err != nil {
 		return nil, err
 	}
 	if direct {
-		options = append(options, punching(func(p peer.ID) bool { return p == id }))
+		options = append(options, punching(isHost))
 	} else {
 		options = append(options, libp2p.NoListenAddrs)
 	}

@@ -112,7 +112,7 @@ func (r *remote) call(ctx context.Context, method, path string, body []byte) ([]
 	resp, err := r.http.Do(req)
 	if err != nil {
 		if r.link != nil {
-			r.link.Drop() // it may be a path that has gone
+			r.link.Drop() // the path may have gone; the next starts at the relay
 			return nil, fmt.Errorf("cannot reach the host %s (is it running?): %w", r.where, errors.Unwrap(err))
 		}
 		return nil, fmt.Errorf("cannot reach the host %s (is it running, and allowed through its firewall?): %w", r.where, errors.Unwrap(err))
@@ -126,6 +126,9 @@ func (r *remote) call(ctx context.Context, method, path string, body []byte) ([]
 		return nil, fmt.Errorf("the host answered %d: %s", resp.StatusCode, printable(strings.TrimSpace(string(text))))
 	}
 	data, err := io.ReadAll(io.LimitReader(resp.Body, maxBoard+1))
+	if err != nil && r.link != nil {
+		r.link.Drop()
+	}
 	if err == nil && len(data) > maxBoard {
 		err = errors.New("the host's answer is too large")
 	}
@@ -468,6 +471,7 @@ func (r *runner) send(ctx context.Context) (problems map[string]string, err erro
 	}
 	if r.as.Key != m.Key {
 		r.close()
+		r.have = nil // another room must not learn what the last one held
 	}
 	r.as = m
 	host, err := r.host()

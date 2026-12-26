@@ -298,7 +298,7 @@ A relay on a server with a public address can introduce you to each other. It us
 firehose room relay --addr PUBLIC_IP:4001
 # the host; it prints KEY, and invitations now go through the relay
 firehose room host --relay RELAY
-# on the server again, now letting that room in
+# on the server again: stop it with Ctrl-C, then start it letting that room in
 firehose room relay --for KEY
 ```
 

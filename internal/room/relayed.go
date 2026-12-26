@@ -178,15 +178,15 @@ func relayRoom(env Env, args []string) error {
 		return err
 	}
 	dir := roomDir(env.Home)
-	f, err := relaySettings(dir, *addr, *hosts)
-	if err != nil {
-		return err
-	}
-	only, err := lockWithin(dir, "relaying", time.Second, "this machine is already running a relay")
+	only, err := lockWithin(dir, "relaying", time.Second, "this machine is already running a relay; stop it first")
 	if err != nil {
 		return err
 	}
 	defer only()
+	f, err := relaySettings(dir, *addr, *hosts)
+	if err != nil {
+		return err
+	}
 	at, err := link.ParseRelay(f.Addr + "/" + hostKey(f.Identity))
 	if err != nil {
 		return err

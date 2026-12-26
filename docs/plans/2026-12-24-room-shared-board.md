@@ -187,7 +187,8 @@ two-machine check is still to do.
 ### B2. The room without Tailscale
 
 Added on 2026-12-25: the maintainer does not want rooms to depend on one company. A room can be reached through a relay that
-one of its people runs. Tailscale keeps working as before, and is still the way with the fewest parts.
+one of its people runs. Tailscale is still the way with the fewest parts. Invitations already given keep working; while the
+host has a relay, new ones go through it.
 
 - `firehose room relay --addr PUBLIC_IP:PORT --for HOST_KEY`, and `firehose room host --relay RELAY`.
 - **Same room, second way in.** TLS 1.3 with the pinned host key, bearer keys, requests and limits are those of slice B, run
@@ -197,12 +198,13 @@ one of its people runs. Tailscale keeps working as before, and is still the way 
 - **Who gets near the room.** Tailscale used to keep strangers away. Here each invitation key yields a second key pair, which
   the host can work out when it invites, and both sides refuse every peer they do not expect once it has shown its key. The
   last 32 people revoked are still let as far as the room, which answers that they are revoked, so that they stop trying.
-- **The relay** serves only the hosts it is given. It ends a connection after an hour or 1 GiB, and members open another.
-  libp2p's defaults, 2 minutes and 128 KiB, are smaller than one large snapshot.
+- **The relay** serves only the hosts it is given. It ends a connection after an hour or 1 GiB in either direction, and members open another.
+  libp2p's defaults, 2 minutes and 128 KiB, are smaller than one large snapshot. One internet address may connect 30 times a
+  minute, so that it cannot take every place. Someone who knows the host's key and has many addresses still could.
 - **No discovery:** no public libp2p network, no DHT, no mDNS, no router port mapping. Neither side announces an address on a
   local or Tailscale network, or dials one it is told about.
 - **What the relay learns:** public addresses, public keys, times and sizes.
-- **Listening:** `host` and `run` open one UDP port on every interface, needed for a direct connection. The relay listens on
+- **Listening:** `host` and `run` open one UDP port on every IPv4 interface, needed for a direct connection. The relay listens on
   every interface. Without a relay, slice B's refusal of `0.0.0.0` stands.
 - **Cost:** about 80 more Go modules and 14 MB in `firehose`, with 4 ms more at start. `firehosed` is byte for byte the same
   size, and a test fails if it ever links libp2p.

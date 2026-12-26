@@ -433,6 +433,9 @@ func hostRoom(env Env, args []string) error {
 		}
 		go warnIfBlocked(ctx, env.Stderr, memberFile{Addr: bound, Host: hostKey(file.Identity)})
 	}, links...)
+	if errors.Is(err, syscall.EADDRNOTAVAIL) && relay != "" {
+		err = fmt.Errorf("%w\nIf Tailscale is off, add --addr %s to use only the relay", err, defaultHere)
+	}
 	return errors.Join(saved, err)
 }
 
