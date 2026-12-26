@@ -25,6 +25,7 @@ import (
 	"syscall"
 	"time"
 
+	"agentfirehose/internal/room/link"
 	"agentfirehose/internal/workspacegraph"
 )
 
@@ -55,34 +56,45 @@ var errRevoked = errors.New("the host no longer accepts your key; ask for a new 
 // remote is the host as one member sees it.
 type remote struct {
 	addr, key string
+	where     string // how the host is reached, for messages
 	http      *http.Client
+	transport *http.Transport
+	link      *link.Dialer        // nil unless through a relay
 	have      map[string]Snapshot // by id, from the last board
 }
 
 func newRemote(m memberFile) *remote {
-	return &remote{addr: m.Addr, key: m.Key, http: &http.Client{
-		Timeout: requestTimeout,
-		// A proxy or a redirect would take the key and file names elsewhere.
-		Transport: &http.Transport{
-			Proxy:               nil,
-			DialContext:         (&net.Dialer{Timeout: 5 * time.Second}).DialContext,
-			TLSHandshakeTimeout: 5 * time.Second,
-			TLSClientConfig: &tls.Config{
-				MinVersion: tls.VersionTLS13,
-				// No authority vouches for a room. The invitation says which key
-				// the host has, and TLS proves that the other end holds it,
-				// before anything is sent.
-				InsecureSkipVerify: true,
-				VerifyConnection: func(c tls.ConnectionState) error {
-					if key, ok := c.PeerCertificates[0].PublicKey.(ed25519.PublicKey); ok && m.Host != "" && base64.RawURLEncoding.EncodeToString(key) == m.Host {
-						return nil
-					}
-					return errNotTheHost
-				},
+	// A proxy or a redirect would take the key and file names elsewhere.
+	transport := &http.Transport{
+		Proxy:               nil,
+		DialContext:         (&net.Dialer{Timeout: 5 * time.Second}).DialContext,
+		TLSHandshakeTimeout: 5 * time.Second,
+		TLSClientConfig: &tls.Config{
+			MinVersion: tls.VersionTLS13,
+			// No authority vouches for a room. The invitation says which key
+			// the host has, and TLS proves that the other end holds it,
+			// before anything is sent.
+			InsecureSkipVerify: true,
+			VerifyConnection: func(c tls.ConnectionState) error {
+				if key, ok := c.PeerCertificates[0].PublicKey.(ed25519.PublicKey); ok && m.Host != "" && base64.RawURLEncoding.EncodeToString(key) == m.Host {
+					return nil
+				}
+				return errNotTheHost
 			},
 		},
+	}
+	return &remote{addr: m.Addr, key: m.Key, where: m.where(), transport: transport, http: &http.Client{
+		Timeout:       requestTimeout,
+		Transport:     transport,
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}}
+}
+
+func (r *remote) close() {
+	r.http.CloseIdleConnections()
+	if r.link != nil {
+		r.link.Close()
+	}
 }
 
 func (r *remote) call(ctx context.Context, method, path string, body []byte) ([]byte, error) {
@@ -99,7 +111,11 @@ func (r *remote) call(ctx context.Context, method, path string, body []byte) ([]
 	}
 	resp, err := r.http.Do(req)
 	if err != nil {
-		return nil, fmt.Errorf("cannot reach the host at %s (is it running, and allowed through its firewall?): %w", r.addr, errors.Unwrap(err))
+		if r.link != nil {
+			r.link.Drop() // it may be a path that has gone
+			return nil, fmt.Errorf("cannot reach the host %s (is it running?): %w", r.where, errors.Unwrap(err))
+		}
+		return nil, fmt.Errorf("cannot reach the host %s (is it running, and allowed through its firewall?): %w", r.where, errors.Unwrap(err))
 	}
 	defer resp.Body.Close()
 	switch {
@@ -158,7 +174,7 @@ func join(env Env, args []string) error {
 	}
 	dir := roomDir(env.Home)
 	if m, err := loadMember(dir); err == nil {
-		return fmt.Errorf("already in the room at %s as %s; `firehose room leave` first", m.Addr, printable(m.Name))
+		return fmt.Errorf("already in the room %s as %s; `firehose room leave` first", m.where(), printable(m.Name))
 	} else if !errors.Is(err, errNotJoined) {
 		return err
 	}
@@ -171,7 +187,16 @@ func join(env Env, args []string) error {
 	if err != nil {
 		return err
 	}
-	b, err := newRemote(m).board(context.Background())
+	// On the host's own machine the room is right here.
+	if h, err := loadHost(dir); err == nil && len(h.Identity) == ed25519.SeedSize && hostKey(h.Identity) == m.Host {
+		m.Addr, m.Relay = h.Addr, ""
+	}
+	host, err := connect(m, false)
+	if err != nil {
+		return err
+	}
+	defer host.close()
+	b, err := host.board(context.Background())
 	if errors.Is(err, errRevoked) {
 		return errors.New("the host does not know that invitation; ask for a new one")
 	}
@@ -237,7 +262,7 @@ func shareRepo(env Env, args []string) error {
 	fmt.Fprint(env.Stdout, fileList(r.snapshot))
 	fmt.Fprintf(env.Stdout, "All of it, with who is active: firehose room preview --json --as %s %q\n\n", next.Project, printable(next.Root))
 	fmt.Fprint(env.Stdout, report(r.repo, r.snapshot, r.hidden, time.Now(), false))
-	fmt.Fprintf(env.Stdout, "\nSharing sends that, and later changes to it, to %s for everyone in the room.\nIt covers every worktree of this repository, including ones you add later.\n", m.Addr)
+	fmt.Fprintf(env.Stdout, "\nSharing sends that, and later changes to it, to the host %s, for everyone in the room.\nIt covers every worktree of this repository, including ones you add later.\n", m.where())
 	if !*yes {
 		fmt.Fprint(env.Stdout, "Share it? [y/N] ")
 		answer, _ := bufio.NewReader(io.LimitReader(env.Stdin, 64)).ReadString('\n')
@@ -325,7 +350,12 @@ func unshare(env Env, args []string) error {
 	}); err != nil {
 		return err
 	}
-	if err := newRemote(m).withdraw(context.Background(), gone.Project); err != nil && !errors.Is(err, errRevoked) {
+	host, err := connect(m, false)
+	if err == nil {
+		defer host.close()
+		err = host.withdraw(context.Background(), gone.Project)
+	}
+	if err != nil && !errors.Is(err, errRevoked) {
 		return fmt.Errorf("%s is no longer sent, but the host still has the last copy: %w. `firehose room run` removes it once the host answers; otherwise it expires within %s", gone.Project, err, age(keepFor))
 	}
 	fmt.Fprintf(env.Stdout, "%s is no longer shared, and the host has removed it.\n", gone.Project)
@@ -352,7 +382,11 @@ func leave(env Env, args []string) error {
 	if err := editLocked(dir, m.Key, func(m *memberFile) error { m.Shares = []share{}; return nil }); err != nil {
 		return err
 	}
-	told := newRemote(m).withdraw(context.Background(), "")
+	host, told := connect(m, false)
+	if told == nil {
+		defer host.close()
+		told = host.withdraw(context.Background(), "")
+	}
 	if told != nil && !errors.Is(told, errRevoked) && !*force {
 		return fmt.Errorf("nothing is sent any more, but the host still has the last copy: %w. Try again when it answers, or use --force and let it expire within %s", told, age(keepFor))
 	}
@@ -375,7 +409,8 @@ type runner struct {
 	sent map[string]sent   // by project
 	last map[string]string // problems found by the last send, by project
 	// as is the membership last used, needed to clean up after leaving.
-	as memberFile
+	as   memberFile
+	open *remote // to the host of as; a relayed one takes seconds to set up
 	// cleared are projects that may be on the host: this run has read them, and
 	// they were what was agreed to since. A failure to withdraw one is retried
 	// by every fetch, even when the repository can no longer be read.
@@ -396,6 +431,33 @@ func newRunner(env Env) *runner {
 	return &runner{env: env, dir: roomDir(env.Home), now: func() time.Time { return time.Now().Round(0) }, sent: map[string]sent{}, cleared: map[string]bool{}, due: map[string]time.Time{}}
 }
 
+// host is the connection to the room, kept between rounds.
+func (r *runner) host() (*remote, error) {
+	if r.open == nil {
+		open, err := connect(r.as, true)
+		if err != nil {
+			return nil, err
+		}
+		r.open = open
+	}
+	return r.open, nil
+}
+
+func (r *runner) close() {
+	if r.open != nil {
+		r.open.close()
+		r.open = nil
+	}
+}
+
+// path says how a relayed room is being reached, or "" for any other.
+func (r *runner) path() string {
+	if r.open == nil || r.open.link == nil {
+		return ""
+	}
+	return r.open.link.Path()
+}
+
 // send reads every shared repository that is due and sends what changed. A
 // problem is worth telling the user about but may pass; an error is final.
 func (r *runner) send(ctx context.Context) (problems map[string]string, err error) {
@@ -404,8 +466,14 @@ func (r *runner) send(ctx context.Context) (problems map[string]string, err erro
 	if err != nil {
 		return nil, err
 	}
+	if r.as.Key != m.Key {
+		r.close()
+	}
 	r.as = m
-	host := newRemote(m)
+	host, err := r.host()
+	if err != nil {
+		return nil, err
+	}
 	defer host.http.CloseIdleConnections()
 	if r.now().Sub(r.agentsAt) >= heartbeat {
 		r.agents, r.agentsAt = recentAgents(ctx, r.env.Config, r.now()), r.now()
@@ -464,7 +532,10 @@ func (r *runner) upload(ctx context.Context, host *remote, s share, body string)
 
 // fetch saves the room for `status` and takes back what is no longer shared.
 func (r *runner) fetch(ctx context.Context) (problems []string, err error) {
-	host := newRemote(r.as)
+	host, err := r.host()
+	if err != nil {
+		return nil, err
+	}
 	defer host.http.CloseIdleConnections()
 	host.have = r.have
 	b, err := host.board(ctx)
@@ -565,6 +636,7 @@ func runRoom(env Env, args []string) error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	r := newRunner(env)
+	defer r.close()
 	m, err := loadMember(r.dir)
 	if err != nil {
 		return err
@@ -574,8 +646,8 @@ func runRoom(env Env, args []string) error {
 		return err
 	}
 	defer only()
-	fmt.Fprintf(env.Stdout, "In the room at %s as %s, sharing %s. Leave this running; Ctrl-C stops it.\n", m.Addr, printable(m.Name), count(len(m.Shares), "project"))
-	last := ""
+	fmt.Fprintf(env.Stdout, "In the room %s as %s, sharing %s. Leave this running; Ctrl-C stops it.\n", m.where(), printable(m.Name), count(len(m.Shares), "project"))
+	last, path := "", ""
 	for {
 		var problems []string
 		sending, err := r.send(ctx)
@@ -587,6 +659,10 @@ func runRoom(env Env, args []string) error {
 		}
 		if err != nil {
 			return err
+		}
+		if now := r.path(); now != "" && now != path {
+			fmt.Fprintf(env.Stdout, "%s Connected to the host %s.\n", r.now().Format("15:04:05"), now)
+			path = now
 		}
 		// Say each problem once, not every few seconds.
 		for project, problem := range sending {

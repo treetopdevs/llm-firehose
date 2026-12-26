@@ -10,7 +10,7 @@ valuable.
   fast (`go test ./...` runs in seconds) — keep it that way.
 - **Local-first.** No network calls unless you join a room; no telemetry, no
   cloud dependencies. Only `internal/room` may contact another machine, and the
-  capture engine and daemon never do.
+  capture engine and daemon never do. libp2p belongs to `internal/room/link` alone.
 - **Power over privacy on your own machine.** Privacy modes decide what captured
   history (the spool, the live stream, exports) keeps. Local views and
   host-private state favor usefulness: the workspace graph shows readable names

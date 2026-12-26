@@ -37,10 +37,16 @@ In a room:
   leave [--force]           stop sharing everything and forget the room
 
 As its host:
-  host [--addr IP:PORT]     run the room on this machine, on a Tailscale address
+  host [--addr IP:PORT] [--relay RELAY]
+                            run the room on this machine: on a Tailscale address,
+                            or through a relay for people without Tailscale
   invite NAME               print an invitation for one person on one machine
   revoke NAME               withdraw it and remove what they shared
-  members                   list who has an invitation`
+  members                   list who has an invitation
+
+On a server with a public address, for rooms without Tailscale:
+  relay --addr IP:PORT [--for KEY]
+                            pass connections to those rooms, unable to read them`
 
 	// previewTimeout bounds one reading; each Git command has its own limit.
 	previewTimeout = 60 * time.Second
@@ -70,7 +76,7 @@ func Command(env Env, args []string) error {
 	commands := map[string]func(Env, []string) error{
 		"preview": preview,
 		"join":    join, "share": shareRepo, "run": runRoom, "status": status, "unshare": unshare, "leave": leave,
-		"host": hostRoom, "invite": invite, "revoke": revoke, "members": members,
+		"host": hostRoom, "invite": invite, "revoke": revoke, "members": members, "relay": relayRoom,
 	}
 	if len(args) > 0 {
 		if run := commands[args[0]]; run != nil {

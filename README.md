@@ -247,7 +247,8 @@ last `git fetch`.
 
 Two or three people working in the same repository can see which files they have
 both changed, while each keeps their own agents and their own logins. One of you
-hosts, and everyone needs [Tailscale](https://tailscale.com).
+hosts, and everyone needs [Tailscale](https://tailscale.com), or one of you runs
+a [relay](#without-tailscale) instead.
 
 ```sh
 # the host, in a terminal that stays open
@@ -266,8 +267,8 @@ firehose room status           # who else has changed what you have changed
   which agents were active in the last day and when. Never file contents, diffs,
   prompts, replies, commit messages or folder locations. `firehose room preview
   --json` prints exactly what is sent.
-- **How it travels:** encrypted, straight to the host you were invited by. The
-  invitation holds the host's public key, and nothing is sent to any other machine.
+- **How it travels:** encrypted, to the host you were invited by. The invitation
+  holds the host's public key. Without a relay, nothing is sent to any other machine.
 - **Who sees it:** everyone in the room, and the host. An invitation is a key that
   works for whoever holds it, so send it privately, and make one for each machine.
 - **Keeping names out:** list them in `.firehose-room-ignore` in the repository
@@ -286,6 +287,34 @@ firehose room status           # who else has changed what you have changed
   no overlap is not proof of safety.
 - **If others cannot connect,** the host should allow `firehose` through their
   firewall. `firehose room host` says so when it notices.
+
+### Without Tailscale
+
+A relay on a server with a public address can introduce you to each other. It uses
+[libp2p](https://libp2p.io) and needs no accounts and no other service.
+
+```sh
+# on the server; it prints RELAY
+firehose room relay --addr PUBLIC_IP:4001
+# the host; it prints KEY, and invitations now go through the relay
+firehose room host --relay RELAY
+# on the server again, now letting that room in
+firehose room relay --for KEY
+```
+
+Open port 4001 on the server for UDP and TCP. Everything else works as above.
+
+- **Direct when possible.** The relay introduces two machines, and they then try to
+  connect directly, which tells each the other's internet address. Some routers and
+  mobile networks prevent it, and the relay then goes on carrying the connection. `firehose room run` says which it is.
+- **What the relay can see:** the internet addresses of the people in the room, when
+  they connect and how much they send. It cannot read names or files: that is
+  encrypted between you and the host.
+- **Who can use it:** only the rooms named with `--for`. Someone without an invitation
+  is turned away before reaching the room.
+- **No public network.** You are not listed anywhere, and your addresses on local
+  networks are not passed on.
+- **Corporate networks** may block it, directly and through the relay.
 
 ## Privacy modes
 

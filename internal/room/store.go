@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"agentfirehose/internal/filelock"
+	"agentfirehose/internal/room/link"
 )
 
 // Files under ~/.agentfirehose/room, all 0600 and replaced in one step.
@@ -31,6 +32,10 @@ type hostFile struct {
 	// half, so members recognise the host whatever network they reach it over.
 	Identity []byte   `json:"identity"`
 	Members  []member `json:"members"`
+	// Relay is how invitations reach the room, when it is not Addr.
+	Relay string `json:"relay,omitempty"`
+	// Revoked are the link identities of the last people revoked.
+	Revoked []string `json:"revoked,omitempty"`
 }
 
 type member struct {
@@ -39,11 +44,13 @@ type member struct {
 	Name    string    `json:"name"`
 	KeyHash string    `json:"key_hash"` // SHA-256, hex
 	Invited time.Time `json:"invited"`
+	Link    string    `json:"link"` // the public key they show a relay
 }
 
 type memberFile struct {
-	Addr   string  `json:"addr"`
-	Host   string  `json:"host"` // the host's public key
+	Addr   string  `json:"addr,omitempty"`  // or
+	Relay  string  `json:"relay,omitempty"` // as link.ParseRelay reads it
+	Host   string  `json:"host"`            // the host's public key
 	Key    string  `json:"key"`
 	Name   string  `json:"name"`
 	Shares []share `json:"shares"`
@@ -209,19 +216,32 @@ func roomAddr(s string) (netip.AddrPort, error) {
 }
 
 // An invitation is a URL whose fragment is the member's key and the host's
-// public key.
-func (m memberFile) invitation() string { return "https://" + m.Addr + "/#" + m.Key + "." + m.Host }
+// public key. It names the host's address, or the relay's with the relay's key.
+func (m memberFile) invitation() string {
+	if m.Relay != "" {
+		return "p2p://" + m.Relay + "#" + m.Key + "." + m.Host
+	}
+	return "https://" + m.Addr + "/#" + m.Key + "." + m.Host
+}
 
 func parseInvitation(s string) (memberFile, error) {
 	u, err := url.Parse(strings.TrimSpace(s))
-	bad := err != nil || u.Scheme != "https" || u.User != nil || u.RawQuery != "" || strings.Trim(u.Path, "/") != ""
+	bad := err != nil || u.User != nil || u.RawQuery != "" || u.ForceQuery ||
+		u.Scheme != "p2p" && (u.Scheme != "https" || strings.Trim(u.Path, "/") != "")
 	var key, host string
 	if !bad {
 		key, host, _ = strings.Cut(u.Fragment, ".")
 	}
 	if !keyFormat.MatchString(key) || !keyFormat.MatchString(host) {
 		// The input may hold a key, so it is not repeated.
-		return memberFile{}, errors.New("that is not an invitation; it looks like https://100.x.y.z:4518/#...")
+		return memberFile{}, errors.New("that is not an invitation; it looks like https://100.x.y.z:4518/#... or p2p://203.0.113.7:4001/...")
+	}
+	if u.Scheme == "p2p" {
+		relay, err := link.ParseRelay(u.Host + u.Path)
+		if err != nil {
+			return memberFile{}, errors.New("that invitation does not name a relay by its IP address and key")
+		}
+		return memberFile{Relay: relay.String(), Host: host, Key: key, Shares: []share{}}, nil
 	}
 	if _, err := roomAddr(u.Host); err != nil {
 		return memberFile{}, err
