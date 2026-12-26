@@ -1,0 +1,203 @@
+# Room, step 1: a shared board for 2 or 3 people in one repo
+
+- **Date:** 2026-12-24
+- **Status:** Slice A built (`firehose room preview`). Slices B and C need the sign-offs in
+  [Decisions](#decisions-that-need-sign-off).
+- **Base:** `origin/main` at `fe3d1ec` (0.9.0). Branch each slice from `main`.
+- **Builds on:** [cloud control plane](../architecture/cloud-control-plane.md) (deferred design),
+  [shared recorded files](2026-10-18-airspace-shared-files.md) (what an overlap may claim),
+  [contracts](../contracts.md).
+
+## Outcome
+
+Two or three people work in the same Git repo, each with their own agents and their own Claude login. Without anyone
+writing a status update, each person can see:
+
+> **sam** · claude · `fix-login` · active 4 min ago
+> Also changed by you: `internal/auth/auth.go` (you: uncommitted on `token-refresh`)
+
+They see it in a terminal, and their own Claude can ask for it during a turn they started.
+
+**Not in step 1:** prompts, replies, diffs, file contents, chat, cards, questions, transcripts, waking or steering anyone's
+agent, phone app, accounts, JJ repos, a desktop panel.
+
+## What the data says
+
+Measured on 2026-12-24 across the real worktrees of four local repos. Paths came from Git, read-only. Each pair of
+worktrees stands in for a pair of people.
+
+| Repo | Local `main` behind `origin/main` | Pairs flagged: compare with local `main` | Pairs flagged: merge base with `origin/main` |
+|---|---:|---:|---:|
+| lattice | 354 commits | 741 of 741 | 9 of 45 |
+| llm-firehose | 99 | 10 of 10 | 0 of 6 |
+| a third repo | 290 | 2,211 of 2,211 | 134 of 1,326 |
+| a fourth repo | 1,042 | 15 of 15 | 1 of 10 |
+
+- **`GET /workspace-graph/compare` against `default_target` cannot be used as is.** It lists every difference from the local
+  `main`, so a stale `main` makes everything overlap. (The API showed the same: 435 of 435 pairs in lattice.)
+- **The merge base with the remote default branch works.** Pair totals are smaller there because worktrees with no unmerged
+  work drop out.
+- The remaining flags include shared paperwork such as `README.md`, `ci.yml` and `mix.exs`. Step 1 shows them, ranked last.
+- One person's worktrees are only a proxy for several people. The [trial](#trial-and-stop-line) tests the real thing.
+
+## The overlap rule
+
+For each shared worktree:
+
+`changed = uncommitted files (staged, unstaged, untracked and not ignored) + files changed from merge-base(HEAD, origin/<default>) to HEAD`
+
+Two worktrees overlap on a file when both `changed` sets contain the same repo-relative path, counting only work the other
+one does not already have.
+
+- **Renames** count as both the old and the new path.
+- **Submodules:** a pointer change counts once committed. Uncommitted ones are not read.
+- **Shared commits don't count.** A branch stacked on another, or two branches built on the same unmerged one, overlap only
+  where each side has its own later change. Between two people this needs the other head to be in the local clone; in slice
+  B, when it isn't, every committed file counts.
+- **No remote default branch, or a shallow clone without a merge base:** share uncommitted files only and say
+  "committed changes unknown". Never fall back to the local `main`.
+- **Order:** both uncommitted, then one uncommitted, then both committed. Within each, files that few people touch come first.
+- **Wording:** "also changed by", never "conflict" or "editing right now". A missing overlap is not proof of safety, and the
+  output says so when someone's data is old or partial. This keeps the promise made in the shared recorded files plan.
+- The room never fetches from the remote. It shows how old the local `origin/<default>` is.
+
+## Shape
+
+```
+your machine                                          host's machine (one of the 2 or 3)
+firehosed (loopback, unchanged) --> firehose room run ==Tailscale==> firehose room host
+        repo's Git data --------/          |                          (memory only)
+                                           v
+                          ~/.agentfirehose/room/state.json (0600)
+                                /                    \
+                  firehose room status          firehose mcp  <-- your own Claude Code
+```
+
+- **New `firehose` subcommands, separate processes.** `firehosed` opens no outside connection and serves nothing new. A test
+  fails if `internal/daemon`, `internal/capture` or `cmd/firehosed` imports `internal/room`.
+- **`firehose room run`** is the only part that talks to the host. It reads the local daemon (is an agent active, which one)
+  and Git (what changed). If the daemon is off, activity is "unknown".
+- **`firehose room host`** keeps each member's latest snapshot in memory. There is no history and no log of file names.
+- **Standard library only,** including the small stdio MCP server.
+
+### What leaves the machine
+
+A new struct built field by field. It must never embed or forward an event, session, worktree row or summary: event summaries
+can hold prompt text, including in the default `balanced` mode.
+
+| Field | Example | Limit |
+|---|---|---|
+| `schema_version` | `1` | |
+| `project` | `lattice` | 64 characters, `[a-z0-9._-]` |
+| `root_commit` | first commit of the remote default branch, to check it is the same repo | 64 hex |
+| `last_fetch_at` | when the repo last fetched, from any remote | time |
+| `partial` | worktrees were left out | 64 worktrees |
+| `worktrees[].branch` | `fix-login` | 200 bytes |
+| `worktrees[].head`, `base` | commit ids | 64 hex |
+| `worktrees[].files[]` | `{path, status, uncommitted}` | 500 files, 1,024 bytes a path |
+| `worktrees[].files_total`, `partial`, `committed_known`, `agents_known` | cap and gap reporting | |
+| `worktrees[].agents[]` | `{source, last_activity}` | 8 |
+
+Slice B adds a random per-worktree id if it needs one. The host adds the member's name from their key. A name sent by the client is rejected.
+
+**Never sent:** absolute paths, machine or user names, session ids or titles, remotes, commit messages, diffs, line counts.
+
+Branch and file names can still reveal something ("acme-layoffs.md"). Sharing is therefore off by default, turned on per
+repo, and previewable. A `.firehose-room-ignore` file (gitignore-style globs, own parser kept to `*`, `**` and trailing `/`)
+removes paths before anything is sent. Their owner sees how many were hidden; others see only `partial`. A rule that can't be
+understood is an error, so nothing is shared by mistake.
+
+### Access
+
+- **Network:** `host` requires an explicit `--addr` and accepts only loopback or Tailscale addresses (`100.64.0.0/10`,
+  `fd7a:115c:a1e0::/48`). It refuses `0.0.0.0`. Traffic is plain HTTP inside Tailscale's encryption. Everyone needs
+  Tailscale, or the host shares that one machine with them.
+- **Keys:** `firehose room invite sam` prints one `join` command holding a random 32-byte key. The host stores its hash.
+  `firehose room revoke sam` works at once and drops Sam's snapshot. What others already saw can't be taken back.
+- **Requests:** key compared in constant time, any `Origin` header rejected, `Host` checked, 1 MiB body limit, 8 members,
+  strict decoding with unknown fields refused.
+- **Trust:** members trust the host. The host sees every snapshot and could alter one. That is acceptable for 2 or 3 people
+  who know each other, and it is the reason Lattice is not in step 1.
+
+### Freshness
+
+Send on change, checked every 15 seconds, with a heartbeat every 60. Keep the last snapshot when someone's laptop sleeps,
+because their unmerged work still matters: show its age, drop it after 72 hours. A host restart clears the board until
+members reconnect. Failures never touch capture or a coding session.
+
+### Claude's side
+
+`firehose mcp` is a local stdio server with one read-only tool.
+
+`room_overlaps(paths?: string[])` returns, as JSON, who else has changed files in this repo, limited to your own changed files
+unless `paths` is given. At most 50 rows, with a total and each member's data age.
+
+- It runs only inside a turn its owner started. Nothing pushes into a session and no hook changes: hooks still answer `{}`.
+- Names from other people are untrusted. Strip control characters, keep them in JSON fields, and say in the tool description
+  that they are data, not instructions.
+- It makes no model call and handles no Claude credentials.
+
+## Slices
+
+Each is one PR, tests first, and useful alone.
+
+### A. Overlaps on your own machine (no network)
+
+- `internal/workspacegraph`: `Unmerged(ctx, root)` returning the `changed` set, using the existing guarded Git runner and
+  private Git dir so repo config can't run programs.
+- `internal/room`: payload struct, limits, ignore file, overlap function (pure).
+- `firehose room preview [PATH]`: overlaps among your own worktrees. `--json` prints exactly what would be shared.
+
+**Tests:** stale local `main` produces no overlap (the 435-of-435 case); rename; stacked branches; staged plus edited;
+untracked; no remote; shallow clone; over the caps; hostile file names; a golden test listing every JSON key allowed out; a
+fixture whose event summaries contain a marker string that must never appear in the output.
+
+**Done when:** `preview` on the four repos above flags no more pairs than the merge-base column, in under 2 seconds for
+lattice.
+
+**Carried to slice B:** `GET /worktrees` took 2 to 13 seconds on a real history (1,538 rows, 4 MB). `--json` can wait for it;
+`room run` needs something cheaper to poll every 15 seconds.
+
+### B. The room
+
+- `firehose room host | invite | revoke | join | share | unshare | run | status | leave`.
+- `join` shares nothing. `share PATH` shows the preview and asks before the first send.
+
+**Tests:** wrong, missing and revoked keys; a member can't write as another; mismatched `root_commit`; bad bind address;
+`Origin` and `Host` checks; oversized and unknown fields; sleep, 72-hour expiry and host restart; `unshare` and `leave`
+remove data from the host; the import guard.
+
+**Done when:** two machines on Tailscale see each other's change within 20 seconds, and a packet-level or recorded-request
+check shows only the fields in the table.
+
+### C. The MCP tool
+
+- `firehose mcp`, plus setup lines in the README for Claude Code and Codex.
+
+**Tests:** protocol handshake and malformed input over real stdio; row cap; control characters; stale and empty room.
+
+**Done when:** plain Claude Code, asked "is anyone else changing this file?", answers correctly in a turn the user started.
+Check Codex and T3 Code separately and report each result; don't assume them.
+
+A desktop panel waits for the trial. If wanted, `firehosed` can serve `state.json` on its loopback API without gaining a
+network connection.
+
+## Trial and stop line
+
+Two weeks, 2 or 3 people, one shared repo, after slice C. Everyone notes each time the board changed what they did.
+
+- **Go on to context cards** if it prevented at least two real collisions or duplicate efforts, and nobody turned it off.
+- **Stop** if it did neither, or if most flags were ignored as noise. Slice A stays, since it helps one person with many
+  worktrees.
+
+## Decisions that need sign-off
+
+1. **Rule change** in `CLAUDE.md`, `AGENTS.md`, `CONTRIBUTING.md`, `PRODUCT.md` and the README: "no network calls" becomes
+   "no network calls unless you join a room; the capture engine never makes any". Lands with slice B.
+2. **Identity:** one revocable key per person, no accounts. The deferred design requires explicit sign-off here.
+3. **Early start:** that design also waits for real multi-user demand. This trial is that demand.
+4. **Who hosts,** and that everyone installs Tailscale.
+
+## Gates for every slice
+
+`gofmt -l .` prints nothing, then `go vet ./...` and `go test ./...`. Merges to `main` are human-approved.

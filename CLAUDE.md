@@ -84,6 +84,10 @@ sources ──adapters──▶ event.Event ──capture.Admit──▶ spool (
 - **`internal/tui`** — Bubble Tea model (`tui.go`) + rendering (`view.go`).
 - **`internal/cli`** — testable subcommand implementations (status, emit, ingest,
   export, privacy, hook forwarding). `cmd/firehose/main.go` is flag parsing + wiring only.
+- **`internal/room`** — `firehose room preview`: files changed in several worktrees, and what an
+  optional shared room would receive. Reads Git through `workspacegraph.Unmerged` and, for
+  `--json`, the loopback daemon; nothing else. The engine, daemon and `internal/cli` must not
+  import it (a test checks).
 - **`internal/install`** — adapter hook/OTel installers, doctor checks, OTel forward targets.
 - **`internal/config`** — load/save of `~/.agentfirehose/config.json` and defaults.
 
