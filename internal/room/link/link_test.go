@@ -473,7 +473,7 @@ func TestPrivateAddressesStayPrivate(t *testing.T) {
 		all = append(all, ma.StringCast("/ip4/"+ip+"/udp/1/quic-v1"))
 	}
 	all = append(all, ma.StringCast("/ip6/64:ff9b:1::a00:1/udp/1/quic-v1"), ma.StringCast("/dns4/example.com/udp/1/quic-v1"))
-	filter := publicOnly{func(p peer.ID) bool { return p == "member" }}
+	filter := publicOnly{with: func(p peer.ID) bool { return p == "member" }}
 	if got := filter.FilterLocal("former", all); len(got) != 0 {
 		t.Errorf("someone revoked is told %s", got)
 	}
@@ -487,6 +487,26 @@ func TestPrivateAddressesStayPrivate(t *testing.T) {
 		if got := gate.InterceptAddrDial("someone", a); got != strings.Contains(a.String(), "8.8.8.8") {
 			t.Errorf("may dial %s: %v", a, got)
 		}
+	}
+}
+
+func TestMemberHoldsTheHostBack(t *testing.T) {
+	t.Parallel()
+	all := []ma.Multiaddr{ma.StringCast("/ip4/8.8.8.8/udp/1/quic-v1")}
+	anyone := func(peer.ID) bool { return true }
+	took := func(f publicOnly) time.Duration {
+		start := time.Now()
+		if got := f.FilterRemote("someone", all); len(got) != 1 {
+			t.Errorf("a hole punch uses %s", got)
+		}
+		return time.Since(start)
+	}
+	if d := took(publicOnly{anyone, holdHost}); d < 2*time.Second {
+		t.Errorf("a member answers after %s, too soon to send first", d)
+	}
+	// The host reads the answer here, and then tells the member to start.
+	if d := took(publicOnly{with: anyone}); d >= holdHost {
+		t.Errorf("the host waits %s itself, which delays both sides alike", d)
 	}
 }
 

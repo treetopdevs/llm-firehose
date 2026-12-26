@@ -165,11 +165,11 @@ func private(seed []byte, gate gater) ([]libp2p.Option, error) {
 }
 
 // punching lets a node listen, on UDP only, and try for a direct connection
-// to the peers that with names.
-func punching(with func(peer.ID) bool) libp2p.Option {
+// to the peers that filter names.
+func punching(filter publicOnly) libp2p.Option {
 	return libp2p.ChainOptions(
 		libp2p.ListenAddrStrings("/ip4/0.0.0.0/udp/0/quic-v1"),
-		libp2p.EnableHolePunching(holepunch.WithAddrFilter(publicOnly{with})),
+		libp2p.EnableHolePunching(holepunch.WithAddrFilter(filter)),
 	)
 }
 
@@ -216,13 +216,24 @@ func public(a ma.Multiaddr) bool {
 // publicOnly keeps addresses on private networks out of a hole punch, both our
 // own, which are nobody's business, and those another person might name.
 // Without an address to give, libp2p gives up the attempt.
-type publicOnly struct{ with func(peer.ID) bool }
+type publicOnly struct {
+	with func(peer.ID) bool
+	hold time.Duration // before answering the other side
+}
+
+// holdHost is how long a member waits before it answers a host that wants to
+// connect directly. The host times the answer and sends its first packets half
+// that time after telling the member to start, so they leave a second later than
+// they would. One mobile network blocked the path for good if packets arrived on
+// it before the member had sent any, and could take 0.5 s to deliver that word.
+const holdHost = 2 * time.Second
 
 func (p publicOnly) FilterLocal(id peer.ID, all []ma.Multiaddr) []ma.Multiaddr {
 	return slices.DeleteFunc(slices.Clone(all), func(a ma.Multiaddr) bool { return !public(a) || !p.with(id) })
 }
 
 func (p publicOnly) FilterRemote(id peer.ID, all []ma.Multiaddr) []ma.Multiaddr {
+	time.Sleep(p.hold) // libp2p calls this between the question and the answer
 	return p.FilterLocal(id, all)
 }
 
@@ -296,7 +307,7 @@ func Listen(seed []byte, relay Relay, admit func(ed25519.PublicKey) Access) (*Li
 	if err != nil {
 		return nil, err
 	}
-	node, err := libp2p.New(append(options, punching(invited))...)
+	node, err := libp2p.New(append(options, punching(publicOnly{with: invited}))...)
 	if err != nil {
 		return nil, err
 	}
@@ -427,7 +438,7 @@ func NewDialer(seed []byte, relay Relay, hostKey ed25519.PublicKey, direct bool)
 		return nil, err
 	}
 	if direct {
-		options = append(options, punching(isHost))
+		options = append(options, punching(publicOnly{isHost, holdHost}))
 	} else {
 		options = append(options, libp2p.NoListenAddrs)
 	}

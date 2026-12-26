@@ -210,14 +210,16 @@ host has a relay, new ones go through it.
   size, and a test fails if it ever links libp2p.
 - **Less traffic, either way in:** members say which snapshots they have, and the host sends only the others. Ages are always
   sent, so someone asleep still looks old.
+- **Who sends first:** a member waits 2 s before it answers a host that wants to connect directly, which makes the host send
+  its first packets 1 s later. With the member on one mobile network, a direct connection formed 2 of 8 times without the wait
+  and 8 of 8 with it. A capture at the host showed why: every failure, and no success, had the host sending first, and nothing
+  it sent afterwards got through. A 0.2 s delay also worked 8 of 8 times, but word to start sometimes took 0.5 s to arrive.
 
 **Tests:** all over a real relay on loopback, which can never become a direct connection: a megabyte through the relay;
 a stranger, an unlisted host and an impostor relay refused; relay and host restarts; another TLS key at the end; revoked while
 connected and when connecting again; `unshare` while `run` is up; no private address announced.
 
 **Known limits:**
-- On one mobile network, a direct connection formed 6 of 6 times when the host was the one on it, but 2 of 14 the other way
-  round. The cause is not known. The relay carried the rest.
 - Two people in one building usually go through the relay, unless their router can send their traffic back in.
 - A corporate gateway let the connection open and passed none of it.
 
