@@ -4,13 +4,12 @@ import (
 	"crypto/ed25519"
 	"fmt"
 	"net/netip"
-	"slices"
-	"sync"
 	"time"
 
 	"github.com/libp2p/go-libp2p"
 	"github.com/libp2p/go-libp2p/core/peer"
 	"github.com/libp2p/go-libp2p/p2p/protocol/circuitv2/relay"
+	"github.com/libp2p/go-libp2p/x/rate"
 	ma "github.com/multiformats/go-multiaddr"
 	manet "github.com/multiformats/go-multiaddr/net"
 )
@@ -22,13 +21,15 @@ const (
 	relayedFor   = time.Hour
 	relayedBytes = 1 << 30
 
-	// The relay cannot tell a member from a stranger who learned the host's key,
-	// and counts a connection from before the host has turned it away, which can
-	// take 15 seconds. One address therefore gets fewer in a short time than
-	// there is room for, so that it cannot keep the members out.
+	// More than libp2p's 16, so that perAddress does not fill it.
 	maxCircuits = 64
-	perMinute   = 30
 )
+
+// perAddress is how often one internet address may connect to one host. The
+// relay cannot tell a member from a stranger who learned the host's key. Until
+// the host has turned a stranger away, which can take 15 seconds, they hold a
+// place, and a host has 32 or more of those.
+var perAddress = rate.Limit{RPS: 0.5, Burst: 16}
 
 // Serve runs a relay at the address others know it by until the result is
 // closed. It carries connections to the given hosts and to nobody else. It
@@ -39,13 +40,13 @@ func Serve(seed []byte, at Relay, hosts []ed25519.PublicKey) (close func() error
 	if err != nil {
 		return nil, err
 	}
-	allowed := &gate{tries: map[netip.Prefix]int{}}
+	allowed := gate{}
 	for _, k := range hosts {
 		id, err := idOf(k)
 		if err != nil {
 			return nil, err
 		}
-		allowed.hosts = append(allowed.hosts, id)
+		allowed.add(id)
 	}
 	info, err := at.info()
 	if err != nil {
@@ -72,38 +73,24 @@ func Serve(seed []byte, at Relay, hosts []ed25519.PublicKey) (close func() error
 	return node.Close, nil
 }
 
-// gate decides who may use the relay.
-type gate struct {
-	hosts []peer.ID
+// gate has the hosts that a relay serves, and who has been connecting to each.
+type gate map[peer.ID]*rate.SubnetLimiter
 
-	mu    sync.Mutex
-	since time.Time            // when the current minute began
-	tries map[netip.Prefix]int // in that minute
+func (g gate) add(host peer.ID) {
+	g[host] = &rate.SubnetLimiter{
+		IPv4SubnetLimits: []rate.SubnetLimit{{PrefixLength: 32, Limit: perAddress}},
+		IPv6SubnetLimits: []rate.SubnetLimit{{PrefixLength: 48, Limit: perAddress}}, // the most one customer usually gets
+		GracePeriod:      time.Minute,
+	}
 }
 
-func (g *gate) AllowReserve(p peer.ID, _ ma.Multiaddr) bool { return slices.Contains(g.hosts, p) }
+func (g gate) AllowReserve(p peer.ID, _ ma.Multiaddr) bool { return g[p] != nil }
 
-func (g *gate) AllowConnect(_ peer.ID, from ma.Multiaddr, to peer.ID) bool {
-	if !slices.Contains(g.hosts, to) {
-		return false
-	}
+func (g gate) AllowConnect(_ peer.ID, from ma.Multiaddr, to peer.ID) bool {
 	ip, err := manet.ToIP(from)
-	if err != nil {
+	if err != nil || g[to] == nil {
 		return false
 	}
 	addr, _ := netip.AddrFromSlice(ip)
-	addr = addr.Unmap()
-	bits := 32
-	if addr.Is6() {
-		bits = 48 // the most that one customer usually gets
-	}
-	who, _ := addr.Prefix(bits)
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	if now := time.Now(); now.Sub(g.since) >= time.Minute {
-		g.since = now
-		clear(g.tries)
-	}
-	g.tries[who]++
-	return g.tries[who] <= perMinute
+	return g[to].Allow(addr.Unmap(), time.Now())
 }

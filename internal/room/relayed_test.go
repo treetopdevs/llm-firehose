@@ -408,7 +408,7 @@ func TestRevokedIdentitiesAreForgottenInTime(t *testing.T) {
 	}
 	want(t, len(file.Revoked), maxRevoked)
 	data, _ := json.Marshal(file)
-	want(t, strings.Contains(string(data), "sam"), false)
+	want(t, strings.Contains(string(data), `"sam"`), false)
 }
 
 func TestWhoMayReachTheHost(t *testing.T) {

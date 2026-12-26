@@ -14,7 +14,6 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
-	"math"
 	"net"
 	"net/netip"
 	"os"
@@ -36,7 +35,6 @@ import (
 	"github.com/libp2p/go-libp2p/p2p/protocol/holepunch"
 	quic "github.com/libp2p/go-libp2p/p2p/transport/quic"
 	"github.com/libp2p/go-libp2p/p2p/transport/tcp"
-	"github.com/libp2p/go-libp2p/x/rate"
 	ma "github.com/multiformats/go-multiaddr"
 	manet "github.com/multiformats/go-multiaddr/net"
 )
@@ -150,12 +148,12 @@ func (noNames) ResolveDNSComponent(context.Context, ma.Multiaddr, int) ([]ma.Mul
 
 // private are the options of a host or member, who must not tell anyone about
 // the networks they are on.
-func private(seed []byte, relay Relay, gate gater) ([]libp2p.Option, error) {
+func private(seed []byte, gate gater) ([]libp2p.Option, error) {
 	options, err := base(seed)
 	if err != nil {
 		return nil, err
 	}
-	limits, err := limitsBut(relay.Addr.Addr())
+	limits, err := newLimits()
 	return append(options,
 		libp2p.ResourceManager(limits),
 		libp2p.ForceReachabilityPrivate(), // rather than asking others to find out
@@ -175,32 +173,26 @@ func punching(with func(peer.ID) bool) libp2p.Option {
 	)
 }
 
-// limitsBut are libp2p's own limits, except on connections from one address, the
-// relay's. Everyone who comes through the relay seems to come from there, so 8
-// people, or 12 connections a minute, would shut out the rest.
-func limitsBut(relay netip.Addr) (network.ResourceManager, error) {
-	free := []netip.Prefix{netip.PrefixFrom(relay, relay.BitLen()), netip.MustParsePrefix("127.0.0.0/8"), netip.MustParsePrefix("::1/128")}
-	var count4, count6 []rcmgr.NetworkPrefixLimit
-	var pace []rate.PrefixLimit
-	for _, p := range free {
-		pace = append(pace, rate.PrefixLimit{Prefix: p}) // no limit
-		if limit := (rcmgr.NetworkPrefixLimit{Network: p, ConnCount: math.MaxInt}); p.Addr().Is4() {
-			count4 = append(count4, limit)
-		} else {
-			count6 = append(count6, limit)
-		}
+// limits are libp2p's own, but those on one address apply only to who connects to
+// us from it. Everyone who comes through the relay would otherwise count as one
+// person, and so would our own attempts to find a relay that is away.
+type limits struct{ network.ResourceManager }
+
+// unlimited is an address that libp2p does not count.
+var unlimited = ma.StringCast("/ip4/127.0.0.1")
+
+func (l limits) OpenConnection(dir network.Direction, usefd bool, at ma.Multiaddr) (network.ConnManagementScope, error) {
+	if dir == network.DirOutbound || relayed(at) {
+		at = unlimited
 	}
-	each := rate.Limit{RPS: 0.2, Burst: 16} // what libp2p gives an address
+	return l.ResourceManager.OpenConnection(dir, usefd, at)
+}
+
+func newLimits() (limits, error) {
 	scaled := rcmgr.DefaultLimits
 	libp2p.SetDefaultServiceLimits(&scaled)
-	return rcmgr.NewResourceManager(rcmgr.NewFixedLimiter(scaled.AutoScale()),
-		rcmgr.WithMetricsDisabled(),
-		rcmgr.WithNetworkPrefixLimit(count4, count6),
-		rcmgr.WithConnRateLimiters(&rate.Limiter{NetworkPrefixLimits: pace, SubnetRateLimiter: rate.SubnetLimiter{
-			IPv4SubnetLimits: []rate.SubnetLimit{{PrefixLength: 32, Limit: each}},
-			IPv6SubnetLimits: []rate.SubnetLimit{{PrefixLength: 56, Limit: each}},
-			GracePeriod:      time.Minute,
-		}}))
+	m, err := rcmgr.NewResourceManager(rcmgr.NewFixedLimiter(scaled.AutoScale()), rcmgr.WithMetricsDisabled())
+	return limits{m}, err
 }
 
 func relayed(a ma.Multiaddr) bool {
@@ -300,7 +292,7 @@ func Listen(seed []byte, relay Relay, admit func(ed25519.PublicKey) Access) (*Li
 	}
 	known := func(p peer.ID) bool { return admit(keyOf(p)) != Stranger }
 	invited := func(p peer.ID) bool { return admit(keyOf(p)) == Member }
-	options, err := private(seed, relay, gater{at, known, invited})
+	options, err := private(seed, gater{at, known, invited})
 	if err != nil {
 		return nil, err
 	}
@@ -413,7 +405,9 @@ type Dialer struct {
 	relay  peer.AddrInfo
 	host   peer.AddrInfo
 	direct bool
-	mu     sync.Mutex
+
+	mu   sync.Mutex
+	used network.Conn // by the last Dial
 }
 
 // NewDialer prepares to reach the holder of hostKey. direct is worth its cost,
@@ -428,7 +422,7 @@ func NewDialer(seed []byte, relay Relay, hostKey ed25519.PublicKey, direct bool)
 		return nil, err
 	}
 	isHost := func(p peer.ID) bool { return p == id }
-	options, err := private(seed, relay, gater{at, isHost, isHost})
+	options, err := private(seed, gater{at, isHost, isHost})
 	if err != nil {
 		return nil, err
 	}
@@ -442,9 +436,8 @@ func NewDialer(seed []byte, relay Relay, hostKey ed25519.PublicKey, direct bool)
 		return nil, err
 	}
 	d := &Dialer{node: node, relay: at, host: peer.AddrInfo{ID: id}, direct: direct}
-	for _, a := range at.Addrs {
-		d.host.Addrs = append(d.host.Addrs, a.Encapsulate(ma.StringCast("/p2p/"+at.ID.String()+"/p2p-circuit")))
-	}
+	// One address is enough: by then the relay is connected, some way or other.
+	d.host.Addrs = []ma.Multiaddr{at.Addrs[0].Encapsulate(ma.StringCast("/p2p/" + at.ID.String() + "/p2p-circuit"))}
 	return d, nil
 }
 
@@ -457,9 +450,13 @@ func (d *Dialer) Dial(ctx context.Context) (net.Conn, error) {
 	}
 	s, err := d.node.NewStream(ctx, d.host.ID, protocolID)
 	if err != nil {
+		d.node.Network().ClosePeer(d.host.ID)
 		d.Drop()
 		return nil, fmt.Errorf("the host does not answer: %w", err)
 	}
+	d.mu.Lock()
+	d.used = s.Conn()
+	d.mu.Unlock()
 	return conn{s}, nil
 }
 
@@ -489,8 +486,16 @@ func (d *Dialer) connect(ctx context.Context) error {
 	return nil
 }
 
-// Drop closes what is open to the host, so that the next Dial starts afresh.
-func (d *Dialer) Drop() { d.node.Network().ClosePeer(d.host.ID) }
+// Drop gives up the path that the last Dial used. The next one takes another
+// that is still open, or starts again at the relay.
+func (d *Dialer) Drop() {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.used != nil {
+		d.used.Close()
+	}
+	d.node.Peerstore().ClearAddrs(d.host.ID) // or it would be tried first
+}
 
 // Path says how the next connection would travel: "directly", "through the
 // relay" or "" when there is none.

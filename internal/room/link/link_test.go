@@ -190,27 +190,32 @@ func TestNamesAreNotLookedUp(t *testing.T) {
 
 func TestOneAddressCannotTakeEveryPlace(t *testing.T) {
 	t.Parallel()
-	g := &gate{hosts: []peer.ID{"host"}, tries: map[netip.Prefix]int{}}
-	try := func(ip string, n int) (allowed int) {
+	g := gate{}
+	g.add("host")
+	g.add("other")
+	try := func(ip string, n int, host peer.ID) (allowed int) {
 		for range n {
-			if g.AllowConnect("anyone", ma.StringCast(ip+"/udp/1/quic-v1"), "host") {
+			if g.AllowConnect("anyone", ma.StringCast(ip+"/udp/1/quic-v1"), host) {
 				allowed++
 			}
 		}
 		return allowed
 	}
-	if got := try("/ip4/8.8.8.8", 100); got != perMinute || 2*got >= maxCircuits {
-		t.Errorf("%d of %d places", got, maxCircuits)
+	if got := try("/ip4/8.8.8.8", 100, "host"); got != perAddress.Burst {
+		t.Errorf("%d places", got)
 	}
-	if try("/ip4/8.8.4.4", 1) != 1 {
-		t.Error("another address is kept out too")
+	if try("/ip4/8.8.4.4", 1, "host") != 1 || try("/ip4/8.8.8.8", 1, "other") != 1 {
+		t.Error("another address, or another room, is kept out too")
 	}
-	if got := try("/ip6/2001:4860::1", 20) + try("/ip6/2001:4860:0:9::2", 20); got != perMinute {
+	if try("/ip4/8.8.8.8", 1, "unlisted") != 0 {
+		t.Error("a host the relay does not serve")
+	}
+	if got := try("/ip6/2001:4860::1", 12, "host") + try("/ip6/2001:4860:0:9::2", 12, "host"); got != perAddress.Burst {
 		t.Errorf("one IPv6 network got %d", got)
 	}
-	g.since = g.since.Add(-time.Minute)
-	if try("/ip4/8.8.8.8", 1) != 1 {
-		t.Error("still kept out a minute later")
+	time.Sleep(2500 * time.Millisecond)
+	if try("/ip4/8.8.8.8", 1, "host") != 1 {
+		t.Error("still kept out later")
 	}
 }
 
@@ -307,7 +312,10 @@ func TestThereIsRoomForManyConnections(t *testing.T) {
 			}
 		}
 	}()
-	for i := range 20 { // libp2p allows 16
+	for i := range 18 { // libp2p allows 16
+		if i >= perAddress.Burst {
+			time.Sleep(2100 * time.Millisecond)
+		}
 		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 		if _, err := dialer(t, byte(100+i), r, false).Dial(ctx); err != nil {
 			t.Fatalf("connection %d: %v", i+1, err)
@@ -316,37 +324,53 @@ func TestThereIsRoomForManyConnections(t *testing.T) {
 	}
 }
 
-// To the host, everyone who comes through the relay has the relay's address.
-// libp2p does not limit loopback, so a relay on this machine would not show it.
+// To the host, everyone who comes through the relay has the relay's address, and
+// only they may escape the limits on it: an address can be forged.
+// libp2p does not limit loopback, so the other tests would not notice.
 func TestTheRelaysAddressIsNotOnePerson(t *testing.T) {
 	t.Parallel()
-	for _, ip := range []string{"192.0.2.1", "2001:db8::1"} {
-		r := Relay{netip.AddrPortFrom(netip.MustParseAddr(ip), 4001), public25519(relaySeed)}
-		l, err := Listen(seed(hostSeed), r, func(ed25519.PublicKey) Access { return Stranger })
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer l.Close()
-		from := func(ip string) (allowed int) {
-			family := "/ip4/"
-			if strings.Contains(ip, ":") {
-				family = "/ip6/"
+	r, _ := startRelay(t, netip.AddrPort{})
+	node := echo(t, r).node
+	straight := ma.StringCast("/ip4/192.0.2.1/udp/4001/quic-v1")
+	through := straight.Encapsulate(ma.StringCast("/p2p/" + dialerID(t).String() + "/p2p-circuit"))
+	for _, c := range []struct {
+		dir  network.Direction
+		at   ma.Multiaddr
+		want int
+	}{{network.DirInbound, straight, 8}, {network.DirInbound, through, 25}, {network.DirOutbound, straight, 25}} {
+		allowed := 0
+		var open []network.ConnManagementScope
+		for range 25 {
+			if scope, err := node.Network().ResourceManager().OpenConnection(c.dir, false, c.at); err == nil {
+				open = append(open, scope)
+				allowed++
 			}
-			at := ma.StringCast(family + ip + "/udp/4001/quic-v1")
-			for range 25 {
-				if c, err := l.node.Network().ResourceManager().OpenConnection(network.DirInbound, false, at); err == nil {
-					defer c.Done()
-					allowed++
-				}
-			}
-			return allowed
 		}
-		if got := from(ip); got != 25 {
-			t.Errorf("%s: %d of 25 through the relay", ip, got)
+		for _, scope := range open {
+			scope.Done()
 		}
-		if got := from("198.51.100.1"); got != 8 {
-			t.Errorf("%d from another address", got)
+		if allowed != c.want {
+			t.Errorf("%s %s: %d of 25", c.dir, c.at, allowed)
 		}
+	}
+}
+
+// A direct path that stalls would otherwise be the first to be tried again.
+func TestDropForgetsWhereTheHostWas(t *testing.T) {
+	t.Parallel()
+	r, _ := startRelay(t, netip.AddrPort{})
+	echo(t, r)
+	d := dialer(t, samSeed, r, false)
+	if _, err := say(d, "hello"); err != nil {
+		t.Fatal(err)
+	}
+	d.node.Peerstore().AddAddr(d.host.ID, ma.StringCast("/ip4/8.8.8.8/udp/1/quic-v1"), time.Hour)
+	d.Drop()
+	if got := d.node.Peerstore().Addrs(d.host.ID); len(got) != 0 || d.Path() != "" {
+		t.Errorf("still has %s, %q", got, d.Path())
+	}
+	if _, err := say(d, "hello"); err != nil {
+		t.Error(err)
 	}
 }
 
