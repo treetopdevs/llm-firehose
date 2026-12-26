@@ -35,6 +35,8 @@ type testRoom struct {
 	mu       sync.Mutex
 	requests []string // "METHOD path body"
 	onPut    func()   // runs once a PUT has been stored
+
+	sentBoards []int // bytes
 }
 
 func newRoom(t *testing.T) *testRoom {
@@ -48,7 +50,13 @@ func newRoom(t *testing.T) *testRoom {
 		r.requests = append(r.requests, req.Method+" "+req.URL.String()+" "+string(body))
 		handler, onPut := r.server.handler(), r.onPut
 		r.mu.Unlock()
-		handler.ServeHTTP(w, req)
+		out := &countingWriter{ResponseWriter: w}
+		handler.ServeHTTP(out, req)
+		if req.URL.Path == "/v1/board" {
+			r.mu.Lock()
+			r.sentBoards = append(r.sentBoards, out.n)
+			r.mu.Unlock()
+		}
 		if req.Method == http.MethodPut && onPut != nil {
 			onPut()
 		}
@@ -63,6 +71,16 @@ func newRoom(t *testing.T) *testRoom {
 		t.Fatal(err)
 	}
 	return r
+}
+
+type countingWriter struct {
+	http.ResponseWriter
+	n int
+}
+
+func (w *countingWriter) Write(b []byte) (int, error) {
+	w.n += len(b)
+	return w.ResponseWriter.Write(b)
 }
 
 var testIdentity = bytes.Repeat([]byte{7}, 32)
@@ -435,8 +453,8 @@ func TestMemberDropsWhatAHostileHostSends(t *testing.T) {
 	badHead.Worktrees = []Worktree{{Head: "--upload-pack=x"}}
 	badPath.Worktrees = []Worktree{{Files: []File{{Path: "a\x1b[2J", Status: "M"}}, FilesTotal: 1}}
 	data, err := json.Marshal(Board{SchemaVersion: 1, You: "me", Members: []BoardMember{
-		{Name: "evil\x1b[2J", Snapshots: []BoardSnapshot{{1, good}}},
-		{Name: "sam", Snapshots: []BoardSnapshot{{1, badHead}, {1, badPath}, {-5, good}, {2, good}}},
+		{Name: "evil\x1b[2J", Snapshots: []BoardSnapshot{{1, good, ""}}},
+		{Name: "sam", Snapshots: []BoardSnapshot{{1, badHead, ""}, {1, badPath, ""}, {-5, good, ""}, {2, good, ""}}},
 	}})
 	if err != nil {
 		t.Fatal(err)
@@ -446,7 +464,7 @@ func TestMemberDropsWhatAHostileHostSends(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want(t, b.Members, []BoardMember{{"sam", []BoardSnapshot{{2, good}}}})
+	want(t, b.Members, []BoardMember{{"sam", []BoardSnapshot{{2, good, ""}}}})
 }
 
 // Two people, two clones of one repository: the whole point, end to end.
@@ -877,6 +895,71 @@ func TestRunSendsChangesHeartbeatsAndAfterAHostRestart(t *testing.T) {
 	must(t, home, "", "leave")
 }
 
+// boards returns the size of each board the host has sent.
+func (r *testRoom) boards() []int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return slices.Clone(r.sentBoards)
+}
+
+func TestAnUnchangedSnapshotIsSentOnce(t *testing.T) {
+	r, home, repo, _ := sharing(t)
+	sam := r.person("sam")
+	run := newRunner(Env{Home: sam, Stdout: io.Discard, Stderr: io.Discard})
+	seen := func() BoardSnapshot {
+		t.Helper()
+		if _, err := run.tick(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		var state stateFile
+		if err := load(roomDir(sam), statePath, &state); err != nil {
+			t.Fatal(err)
+		}
+		for _, m := range state.Board.Members {
+			if len(m.Snapshots) == 1 {
+				return m.Snapshots[0]
+			}
+		}
+		t.Fatalf("no snapshot in %+v", state.Board)
+		return BoardSnapshot{}
+	}
+	tick(t, home)
+	first := seen()
+	again := seen()
+	want(t, again.Snapshot, first.Snapshot)
+	sizes := r.boards()
+	if full, short := sizes[len(sizes)-2], sizes[len(sizes)-1]; short >= full || short > 300 {
+		t.Errorf("the unchanged board took %d bytes after %d", short, full)
+	}
+
+	// A sleeping owner ages, although nothing else about the snapshot changes.
+	r.clock = r.clock.Add(10 * time.Minute)
+	want(t, seen().AgeSeconds >= 600, true)
+	// A heartbeat with the same content makes it young again.
+	tick(t, home)
+	want(t, seen().AgeSeconds, int64(0))
+
+	write(t, repo, "changed-again.txt", "x")
+	tick(t, home)
+	want(t, strings.Contains(fmt.Sprint(seen().Snapshot), "changed-again.txt"), true)
+
+	// The host forgets everything when it restarts, and gets the same again.
+	r.restart()
+	tick(t, home)
+	want(t, strings.Contains(fmt.Sprint(seen().Snapshot), "changed-again.txt"), true)
+}
+
+func TestAHostCannotOmitWhatWasNeverSent(t *testing.T) {
+	m := fakeHost(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		io.WriteString(w, `{"schema_version":1,"you":"nick","members":[{"name":"sam","snapshots":[{"age_seconds":1,"id":"00"}]}]}`)
+	}))
+	b, err := newRemote(m).board(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	want(t, len(b.Members[0].Snapshots), 0)
+}
+
 func TestRunRestsAfterASlowRead(t *testing.T) {
 	t.Parallel()
 	want(t, rest(0), checkEvery)
@@ -936,7 +1019,7 @@ func TestOthersGoByFirstCommitAndAge(t *testing.T) {
 	t.Parallel()
 	now := time.Now()
 	row := func(name, root string, age time.Duration) BoardMember {
-		return BoardMember{name, []BoardSnapshot{{int64(age.Seconds()), Snapshot{RootCommit: root, Partial: name == "broken"}}}}
+		return BoardMember{name, []BoardSnapshot{{int64(age.Seconds()), Snapshot{RootCommit: root, Partial: name == "broken"}, ""}}}
 	}
 	state := stateFile{now, Board{You: "me", Members: []BoardMember{
 		row("me", "a", 0), row("same", "a", 0), row("other", "b", 0), row("unknown", "", 0), row("expired", "a", keepFor+time.Minute), row("broken", "a", time.Hour),
@@ -984,7 +1067,9 @@ func TestBoardHoldsOnlyTheseFields(t *testing.T) {
 	t.Parallel()
 	want(t, keys(reflect.TypeOf(Board{}), "")[:4], []string{"schema_version", "you", "members.name", "members.snapshots.age_seconds"})
 	var rest []string
-	for _, k := range keys(reflect.TypeOf(Board{}), "")[4:] {
+	all := keys(reflect.TypeOf(Board{}), "")
+	want(t, all[len(all)-1], "members.snapshots.id")
+	for _, k := range all[4 : len(all)-1] {
 		rest = append(rest, strings.TrimPrefix(k, "members.snapshots.snapshot."))
 	}
 	if !slices.Equal(rest, keys(reflect.TypeOf(Snapshot{}), "")) {

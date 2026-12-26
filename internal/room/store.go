@@ -78,14 +78,18 @@ type BoardMember struct {
 
 type BoardSnapshot struct {
 	// AgeSeconds is measured by the host, so members' clocks need not agree.
-	AgeSeconds int64    `json:"age_seconds"`
-	Snapshot   Snapshot `json:"snapshot"`
+	AgeSeconds int64 `json:"age_seconds"`
+	// Snapshot is left out when the member said it already has this ID. The age
+	// is always sent: it changes while the content does not.
+	Snapshot Snapshot `json:"snapshot,omitzero"`
+	ID       string   `json:"id"`
 }
 
 var (
 	memberName = regexp.MustCompile(`^[a-z0-9._-]{1,32}$`)
 	keyFormat  = regexp.MustCompile(`^[A-Za-z0-9_-]{43}$`)
 	commitID   = regexp.MustCompile(`^(?:[0-9a-f]{40}|[0-9a-f]{64})$`)
+	snapshotID = regexp.MustCompile(`^[0-9a-f]{32}$`)
 	fileStatus = regexp.MustCompile(`^[A-Z?]$`)
 
 	// lockTimeout outlasts the one request `run` makes while holding a lock.

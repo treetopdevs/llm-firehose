@@ -13,6 +13,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"maps"
 	"net"
 	"net/http"
 	"net/url"
@@ -55,6 +56,7 @@ var errRevoked = errors.New("the host no longer accepts your key; ask for a new 
 type remote struct {
 	addr, key string
 	http      *http.Client
+	have      map[string]Snapshot // by id, from the last board
 }
 
 func newRemote(m memberFile) *remote {
@@ -92,6 +94,9 @@ func (r *remote) call(ctx context.Context, method, path string, body []byte) ([]
 		return nil, err
 	}
 	req.Header.Set("Authorization", "Bearer "+r.key)
+	if method == http.MethodGet && len(r.have) > 0 {
+		req.Header.Set(haveHeader, strings.Join(slices.Sorted(maps.Keys(r.have)), ","))
+	}
 	resp, err := r.http.Do(req)
 	if err != nil {
 		return nil, fmt.Errorf("cannot reach the host at %s (is it running, and allowed through its firewall?): %w", r.addr, errors.Unwrap(err))
@@ -127,6 +132,11 @@ func (r *remote) board(ctx context.Context) (Board, error) {
 	for i := range b.Members {
 		m := &b.Members[i]
 		m.Snapshots = m.Snapshots[:min(len(m.Snapshots), maxProjects)]
+		for j, s := range m.Snapshots {
+			if s.Snapshot.SchemaVersion == 0 {
+				m.Snapshots[j].Snapshot = r.have[s.ID] // or nothing, which is dropped below
+			}
+		}
 		m.Snapshots = slices.DeleteFunc(m.Snapshots, func(s BoardSnapshot) bool { return s.AgeSeconds < 0 || s.Snapshot.check() != nil })
 	}
 	return b, nil
@@ -371,6 +381,7 @@ type runner struct {
 	// by every fetch, even when the repository can no longer be read.
 	cleared map[string]bool
 	due     map[string]time.Time // when to read each project again
+	have    map[string]Snapshot  // the last board, which the host need not repeat
 
 	agents   activity
 	agentsAt time.Time
@@ -455,12 +466,21 @@ func (r *runner) upload(ctx context.Context, host *remote, s share, body string)
 func (r *runner) fetch(ctx context.Context) (problems []string, err error) {
 	host := newRemote(r.as)
 	defer host.http.CloseIdleConnections()
+	host.have = r.have
 	b, err := host.board(ctx)
 	if errors.Is(err, errRevoked) {
 		return problems, r.revoked()
 	}
 	if err != nil {
 		return append(problems, err.Error()), nil
+	}
+	r.have = map[string]Snapshot{}
+	for _, m := range b.Members {
+		for _, s := range m.Snapshots {
+			if snapshotID.MatchString(s.ID) {
+				r.have[s.ID] = s.Snapshot
+			}
+		}
 	}
 	unlock, err := lock(r.dir, memberPath)
 	if err != nil {

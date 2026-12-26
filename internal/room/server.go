@@ -17,6 +17,7 @@ import (
 	"io"
 	"io/fs"
 	"log"
+	"maps"
 	"math/big"
 	"net"
 	"net/http"
@@ -24,7 +25,6 @@ import (
 	"os"
 	"os/signal"
 	"slices"
-	"sort"
 	"strings"
 	"sync"
 	"syscall"
@@ -57,6 +57,7 @@ type server struct {
 type heldSnapshot struct {
 	at       time.Time
 	snapshot Snapshot
+	id       string // of its content
 }
 
 // uploads bounds how many snapshots are decoded at once.
@@ -232,7 +233,8 @@ func (s *server) put(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// JSON can be written shorter than it is sent on, so measure it as sent.
-	if data, err := json.Marshal(snapshot); err != nil || len(data) > maxSnapshot {
+	data, err := json.Marshal(snapshot)
+	if err != nil || len(data) > maxSnapshot {
 		http.Error(w, "snapshot is too large", http.StatusRequestEntityTooLarge)
 		return
 	}
@@ -254,20 +256,26 @@ func (s *server) put(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "too many repositories", http.StatusInsufficientStorage)
 		return
 	}
-	mine[snapshot.Project] = heldSnapshot{s.now(), snapshot}
+	mine[snapshot.Project] = heldSnapshot{s.now(), snapshot, hashKey(string(data))[:32]}
 	w.WriteHeader(http.StatusNoContent)
 }
 
-func (s *server) board(_ *http.Request, you member, file hostFile) *Board {
+// haveHeader lists the ids of the snapshots a member already has.
+const haveHeader = "Firehose-Have"
+
+func (s *server) board(r *http.Request, you member, file hostFile) *Board {
+	have := strings.Split(r.Header.Get(haveHeader), ",")
 	b := Board{SchemaVersion: schemaVersion, You: you.Name, Members: []BoardMember{}}
 	for _, m := range file.Members {
 		row := BoardMember{Name: m.Name, Snapshots: []BoardSnapshot{}}
-		for _, h := range s.held[m.ID] {
-			row.Snapshots = append(row.Snapshots, BoardSnapshot{int64(s.now().Sub(h.at).Seconds()), h.snapshot})
+		for _, project := range slices.Sorted(maps.Keys(s.held[m.ID])) {
+			h := s.held[m.ID][project]
+			b := BoardSnapshot{AgeSeconds: int64(s.now().Sub(h.at).Seconds()), ID: h.id}
+			if !slices.Contains(have, h.id) {
+				b.Snapshot = h.snapshot
+			}
+			row.Snapshots = append(row.Snapshots, b)
 		}
-		sort.Slice(row.Snapshots, func(i, j int) bool {
-			return row.Snapshots[i].Snapshot.Project < row.Snapshots[j].Snapshot.Project
-		})
 		b.Members = append(b.Members, row)
 	}
 	return &b
