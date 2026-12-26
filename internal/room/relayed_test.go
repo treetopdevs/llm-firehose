@@ -312,3 +312,21 @@ func TestRevokedIdentitiesAreForgottenInTime(t *testing.T) {
 	data, _ := json.Marshal(file)
 	want(t, strings.Contains(string(data), "sam"), false)
 }
+
+func TestWhoMayReachTheHost(t *testing.T) {
+	t.Parallel()
+	r := newRoom(t)
+	_, key := r.invite("sam")
+	access := func(key string) link.Access {
+		return admits(roomDir(r.home))(ed25519.NewKeyFromSeed(linkSeed(key)).Public().(ed25519.PublicKey))
+	}
+	want(t, access(key), link.Member)
+	want(t, access(randomID()), link.Stranger)
+	must(t, r.home, "", "revoke", "sam")
+	want(t, access(key), link.Former)
+	want(t, admits(roomDir(r.home))(nil), link.Stranger)
+	if err := os.WriteFile(filepath.Join(roomDir(r.home), hostPath), []byte("{"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	want(t, access(key), link.Stranger)
+}

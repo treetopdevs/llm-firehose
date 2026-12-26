@@ -13,6 +13,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/libp2p/go-libp2p"
+	"github.com/libp2p/go-libp2p/core/peer"
 	ma "github.com/multiformats/go-multiaddr"
 )
 
@@ -47,7 +49,12 @@ func startRelay(t *testing.T, at netip.AddrPort) (Relay, func()) {
 // echo is a host that returns what sam sends.
 func echo(t *testing.T, r Relay) *Listener {
 	t.Helper()
-	l, err := Listen(seed(hostSeed), r, func(k ed25519.PublicKey) bool { return public25519(samSeed).Equal(k) })
+	l, err := Listen(seed(hostSeed), r, func(k ed25519.PublicKey) Access {
+		if public25519(samSeed).Equal(k) {
+			return Member
+		}
+		return Stranger
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -124,11 +131,45 @@ func TestAStrangerIsCutOff(t *testing.T) {
 	}
 }
 
+// The relay is a peer the host must talk to, but it is not in the room.
+func TestTheRelayItselfDoesNotReachTheHost(t *testing.T) {
+	t.Parallel()
+	r, _ := startRelay(t, netip.AddrPort{})
+	l := echo(t, r)
+	options, err := base(seed(relaySeed))
+	if err != nil {
+		t.Fatal(err)
+	}
+	impostor, err := libp2p.New(append(options, libp2p.NoListenAddrs)...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer impostor.Close()
+	var local []ma.Multiaddr
+	for _, a := range l.node.Network().ListenAddresses() {
+		local = append(local, ma.StringCast(strings.Replace(a.String(), "0.0.0.0", "127.0.0.1", 1)))
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	if err := impostor.Connect(ctx, peer.AddrInfo{ID: l.node.ID(), Addrs: local}); err != nil {
+		t.Fatal(err) // the relay's own key does get this far
+	}
+	s, err := impostor.NewStream(ctx, l.node.ID(), protocolID)
+	if err != nil {
+		return
+	}
+	s.SetDeadline(time.Now().Add(5 * time.Second))
+	s.Write([]byte("hello"))
+	if n, err := s.Read(make([]byte, 5)); err == nil {
+		t.Errorf("the relay got %d bytes from the room", n)
+	}
+}
+
 func TestTheRelayServesOnlyItsHosts(t *testing.T) {
 	t.Parallel()
 	r, _ := startRelay(t, netip.AddrPort{})
 	echo(t, r)
-	l, err := Listen(seed(eveSeed), r, func(ed25519.PublicKey) bool { return true })
+	l, err := Listen(seed(eveSeed), r, func(ed25519.PublicKey) Access { return Member })
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -204,7 +245,11 @@ func TestPrivateAddressesStayPrivate(t *testing.T) {
 	for _, ip := range []string{"192.168.1.2", "10.0.0.1", "127.0.0.1", "100.70.1.2", "169.254.169.254", "0.0.0.0", "8.8.8.8"} {
 		all = append(all, ma.StringCast("/ip4/"+ip+"/udp/1/quic-v1"))
 	}
-	for _, got := range [][]ma.Multiaddr{publicOnly{}.FilterLocal("", all), publicOnly{}.FilterRemote("", all)} {
+	filter := publicOnly{func(p peer.ID) bool { return p == "member" }}
+	if got := filter.FilterLocal("former", all); len(got) != 0 {
+		t.Errorf("someone revoked is told %s", got)
+	}
+	for _, got := range [][]ma.Multiaddr{filter.FilterLocal("member", all), filter.FilterRemote("member", all)} {
 		if len(got) != 1 || !strings.Contains(got[0].String(), "8.8.8.8") {
 			t.Errorf("a hole punch uses %s", got)
 		}

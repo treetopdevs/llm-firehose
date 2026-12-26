@@ -3,7 +3,6 @@ package link
 import (
 	"crypto/ed25519"
 	"fmt"
-	"os"
 	"slices"
 	"time"
 
@@ -48,8 +47,6 @@ func Serve(seed []byte, at Relay, hosts []ed25519.PublicKey) (close func() error
 	}
 	resources := relay.DefaultResources()
 	resources.Limit = &relay.RelayLimit{Duration: relayedFor, Data: relayedBytes}
-	// quic-go would print advice about kernel settings that rooms do not need.
-	os.Setenv("QUIC_GO_DISABLE_RECEIVE_BUFFER_WARNING", "true")
 	node, err := libp2p.New(append(options,
 		libp2p.ListenAddrStrings(
 			fmt.Sprintf("/%s/%s/udp/%d/quic-v1", family, every, at.Addr.Port()),

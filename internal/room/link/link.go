@@ -16,6 +16,7 @@ import (
 	"fmt"
 	"net"
 	"net/netip"
+	"os"
 	"slices"
 	"strings"
 	"sync"
@@ -110,6 +111,8 @@ func base(seed []byte) ([]libp2p.Option, error) {
 	if len(seed) != ed25519.SeedSize {
 		return nil, errors.New("the identity is damaged")
 	}
+	// quic-go would print advice about kernel settings that rooms do not need.
+	os.Setenv("QUIC_GO_DISABLE_RECEIVE_BUFFER_WARNING", "true")
 	key, err := crypto.UnmarshalEd25519PrivateKey(ed25519.NewKeyFromSeed(seed))
 	if err != nil {
 		return nil, err
@@ -138,11 +141,12 @@ func private(seed []byte, gate gater) ([]libp2p.Option, error) {
 	), err
 }
 
-// punching lets a node listen, on UDP only, and try for a direct connection.
-func punching() libp2p.Option {
+// punching lets a node listen, on UDP only, and try for a direct connection
+// to the peers that with names.
+func punching(with func(peer.ID) bool) libp2p.Option {
 	return libp2p.ChainOptions(
 		libp2p.ListenAddrStrings("/ip4/0.0.0.0/udp/0/quic-v1"),
-		libp2p.EnableHolePunching(holepunch.WithAddrFilter(publicOnly{})),
+		libp2p.EnableHolePunching(holepunch.WithAddrFilter(publicOnly{with})),
 	)
 }
 
@@ -165,10 +169,11 @@ func public(a ma.Multiaddr) bool {
 
 // publicOnly keeps addresses on private networks out of a hole punch, both our
 // own, which are nobody's business, and those another person might name.
-type publicOnly struct{}
+// Without an address to give, libp2p gives up the attempt.
+type publicOnly struct{ with func(peer.ID) bool }
 
-func (publicOnly) FilterLocal(_ peer.ID, all []ma.Multiaddr) []ma.Multiaddr {
-	return slices.DeleteFunc(slices.Clone(all), func(a ma.Multiaddr) bool { return !public(a) })
+func (p publicOnly) FilterLocal(id peer.ID, all []ma.Multiaddr) []ma.Multiaddr {
+	return slices.DeleteFunc(slices.Clone(all), func(a ma.Multiaddr) bool { return !public(a) || !p.with(id) })
 }
 
 func (p publicOnly) FilterRemote(id peer.ID, all []ma.Multiaddr) []ma.Multiaddr {
@@ -222,25 +227,38 @@ type Listener struct {
 	problem error
 }
 
+// Access is what the host lets a peer do.
+type Access int
+
+const (
+	Stranger Access = iota // cut off once they have shown their key
+	Former                 // may connect to be told so, but never directly
+	Member
+)
+
 // Listen makes the holder of seed reachable through the relay. admit says who
-// may connect; anyone else is cut off once they have shown their key, before
-// they can say anything.
-func Listen(seed []byte, relay Relay, admit func(ed25519.PublicKey) bool) (*Listener, error) {
+// may connect, and is asked for each connection and each stream.
+func Listen(seed []byte, relay Relay, admit func(ed25519.PublicKey) Access) (*Listener, error) {
 	at, err := relay.info()
 	if err != nil {
 		return nil, err
 	}
-	options, err := private(seed, gater{at, func(p peer.ID) bool { return admit(keyOf(p)) }})
+	known := func(p peer.ID) bool { return admit(keyOf(p)) != Stranger }
+	options, err := private(seed, gater{at, known})
 	if err != nil {
 		return nil, err
 	}
-	node, err := libp2p.New(append(options, punching())...)
+	node, err := libp2p.New(append(options, punching(func(p peer.ID) bool { return admit(keyOf(p)) == Member }))...)
 	if err != nil {
 		return nil, err
 	}
 	ctx, stop := context.WithCancel(context.Background())
 	l := &Listener{node: node, conns: make(chan net.Conn), ctx: ctx, stop: stop, problem: errNotYet}
 	node.SetStreamHandler(protocolID, func(s network.Stream) {
+		if !known(s.Conn().RemotePeer()) { // the relay, or a connection that outlived its welcome
+			s.Reset()
+			return
+		}
 		select {
 		case l.conns <- conn{s}:
 		case <-ctx.Done():
@@ -358,7 +376,7 @@ func NewDialer(seed []byte, relay Relay, hostKey ed25519.PublicKey, direct bool)
 		return nil, err
 	}
 	if direct {
-		options = append(options, punching())
+		options = append(options, punching(func(p peer.ID) bool { return p == id }))
 	} else {
 		options = append(options, libp2p.NoListenAddrs)
 	}

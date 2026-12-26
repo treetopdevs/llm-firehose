@@ -57,14 +57,19 @@ func linkKey(key string) string {
 
 // admits lets in whoever holds an invitation, and those whose invitation was
 // revoked: the room then tells them so, and they stop trying.
-func admits(dir string) func(ed25519.PublicKey) bool {
-	return func(k ed25519.PublicKey) bool {
+func admits(dir string) func(ed25519.PublicKey) link.Access {
+	return func(k ed25519.PublicKey) link.Access {
 		file, err := loadHost(dir)
-		if err != nil || len(k) == 0 {
-			return false
-		}
 		id := link.FormatKey(k)
-		return slices.Contains(file.Revoked, id) || slices.ContainsFunc(file.Members, func(m member) bool { return m.Link == id })
+		switch {
+		case err != nil || len(k) == 0:
+			return link.Stranger
+		case slices.ContainsFunc(file.Members, func(m member) bool { return m.Link == id }):
+			return link.Member
+		case slices.Contains(file.Revoked, id):
+			return link.Former
+		}
+		return link.Stranger
 	}
 }
 
