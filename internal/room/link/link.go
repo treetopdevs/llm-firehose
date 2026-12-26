@@ -223,9 +223,9 @@ type publicOnly struct {
 
 // holdHost is how long a member waits before it answers a host that wants to
 // connect directly. The host times the answer and sends its first packets half
-// that time after telling the member to start, so they leave a second later than
-// they would. One mobile network blocked the path for good if packets arrived on
-// it before the member had sent any, and could take 0.5 s to deliver that word.
+// that time after telling the member to start, so the member
+// gains a second on it. On one mobile network nothing got through to a member once
+// the host had sent first, and that word could take 0.5 s to arrive.
 const holdHost = 2 * time.Second
 
 func (p publicOnly) FilterLocal(id peer.ID, all []ma.Multiaddr) []ma.Multiaddr {
@@ -233,7 +233,7 @@ func (p publicOnly) FilterLocal(id peer.ID, all []ma.Multiaddr) []ma.Multiaddr {
 }
 
 func (p publicOnly) FilterRemote(id peer.ID, all []ma.Multiaddr) []ma.Multiaddr {
-	time.Sleep(p.hold) // libp2p calls this between the question and the answer
+	time.Sleep(p.hold) // the side that answers calls this just before it does
 	return p.FilterLocal(id, all)
 }
 
