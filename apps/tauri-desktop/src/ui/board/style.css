@@ -1,3 +1,6 @@
+.coord .assignment-links select { max-width: 100%; width: 100%; }
+.coord .assignment-links { margin-top: .65rem; }
+.coord .assignment-links small { display:block; margin-top: .35rem; }
 .coord .assignment-edit {
   margin: 8px 0;
   padding: 12px;

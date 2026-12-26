@@ -114,12 +114,19 @@ daemon you run yourself always wins.
 **Board.** Search assignments by request, objective, agent, path, or captured
 activity. Board uses readable prompts from the event feed. **Find requests**
 reads a single session’s history. Opening Summary also brings its requests
-back to Board. Up to 100 recent requests per session are kept in memory.
+back to Board. Board saves references to the latest 100 requests per session
+in local app storage. It does not copy prompt bodies into this index. After
+a restart, **Find requests** can reload text from captured history.
 When no request is readable, the session name stands in. Short acknowledgments
 and common automated notices are filtered heuristically.
 
 Use **Edit assignment** to name a request or put related requests under the
-same objective. Only your edits are saved in local app storage. Group by
+same objective. Clear follow-ups such as “try again” stay with the previous
+request. Use **Join previous assignment** or **Start new assignment here**
+to correct a grouping. **Continue an assignment** links work across agents
+or sessions, including indexed sessions outside Board’s 24-hour window.
+Links work in both directions. **Unlink** keeps the original work intact.
+Names, links and corrections are local to this app profile. Group by
 **Objectives**, **Agents**, or **Worktrees**. Earlier requests keep their
 original text and link to the corresponding turn when available. Current
 session status and pending actions appear only on the latest row.

@@ -292,7 +292,11 @@ export function createBoard(
               ? "Original request · Turn " + a.prompt.turn
               : "Original request",
           ),
-          el("div", { class: "assignment-prompt" }, a.prompt.text),
+          el(
+            "div",
+            { class: "assignment-prompt" },
+            a.prompt.text || "Choose Find requests to reload captured text.",
+          ),
         );
       else
         side.append(
@@ -302,6 +306,29 @@ export function createBoard(
             "Using session identity until a request is captured.",
           ),
         );
+      side.append(
+        assignments.controls(
+          r,
+          (older) =>
+            older && latest
+              ? assignments.candidatesFrom(
+                  rows,
+                  latest.data.sessions,
+                  latest.now,
+                )
+              : assignments.project(rows),
+          (key) => {
+            search.value = "";
+            selected = key;
+            side.removeAttribute("data-identity");
+            render(true);
+          },
+          (id, source, event) =>
+            event && openRequest
+              ? openRequest(id, source, event)
+              : open(id, source),
+        ),
+      );
       if (a.earlier) {
         side.append(
           muted("Earlier request · outcome unknown"),
@@ -428,6 +455,7 @@ export function createBoard(
             r.title,
             r.assignment?.objective,
             r.assignment?.prompt?.text,
+            r.assignment?.followups.map((p) => p.text).join(" "),
             r.session.title,
             r.agent,
             r.place,
@@ -475,8 +503,8 @@ export function createBoard(
       sections[0]?.rows[0];
     displayed = current?.key ?? "";
     if (!term) selected = displayed;
-    notice.textContent = missing;
-    notice.hidden = !missing;
+    notice.textContent = missing || assignments.warning();
+    notice.hidden = !notice.textContent;
     const needs = visible
       .filter((r) => r.needs)
       .sort((a, b) => oldestPending(a.session, b.session));

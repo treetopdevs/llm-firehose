@@ -32,13 +32,13 @@ function setup() {
     );
   board.activate();
   update();
-  const prompt = (id: string, message: string) =>
+  const prompt = (id: string, message: string, offset = 0) =>
     board.observe({
       source: s.source,
       session_id: s.id,
       id,
       category: "prompt",
-      time: new Date(NOW - 60000).toISOString(),
+      time: new Date(NOW - 60000 + offset).toISOString(),
       payload: { message },
     });
   const click = (text: string) =>
@@ -47,6 +47,118 @@ function setup() {
       .click();
   return { board, update, prompt, click, root: board.root, openRequest };
 }
+
+test("explicit continuations stay with their anchor, ambiguous requests stay separate and corrections survive restart", () => {
+  const b = setup();
+  b.prompt("a", "Review audio");
+  b.prompt("b", "Try again");
+  b.prompt("c", "Yes, deploy now");
+  b.update();
+  expect(b.root.querySelectorAll(".entry")).toHaveLength(3);
+  b.click("Join previous assignment");
+  expect(b.root.querySelectorAll(".entry")).toHaveLength(2);
+  expect(b.root.querySelector("aside")?.textContent).toContain("Try again");
+  expect(b.root.querySelector("aside")?.textContent).toContain(
+    "Yes, deploy now",
+  );
+  expect(b.root.textContent).toContain("1 pending");
+  const restored = setup();
+  expect(restored.root.querySelectorAll(".entry")).toHaveLength(2);
+  restored.prompt("c", "Yes, deploy now");
+  restored.prompt("a", "Review audio");
+  restored.prompt("b", "Try again");
+  restored.update();
+  restored.click("Start new assignment here");
+  expect(restored.root.querySelectorAll(".entry")).toHaveLength(3);
+  expect(setup().root.querySelectorAll(".entry")).toHaveLength(3);
+});
+
+test("keeps references without retaining captured text and lets users link different agents", () => {
+  const b = setup();
+  b.prompt("a", "private request here");
+  b.update();
+  b.board.observe({
+    source: "claude-code",
+    session_id: "same",
+    id: "a",
+    category: "prompt",
+    time: new Date(NOW).toISOString(),
+    payload: { message: "second session" },
+  });
+  b.update();
+  b.click("Continue an assignment");
+  const select = b.root.querySelector<HTMLSelectElement>("aside select")!;
+  select.selectedIndex = 1;
+  b.click("Link assignment");
+  expect(b.root.querySelector("aside")?.textContent).toContain(
+    "second session",
+  );
+  for (let i = 0; i < localStorage.length; i++)
+    expect(localStorage.getItem(localStorage.key(i)!)).not.toContain(
+      "private request here",
+    );
+  const next = setup();
+  expect(next.root.querySelector("aside")?.textContent).toContain(
+    "Linked work",
+  );
+  next.click("Unlink");
+  expect(setup().root.querySelector("aside")?.textContent).not.toContain(
+    "Linked work",
+  );
+});
+
+test("an indexed older session can be resumed without bringing its status onto Board", () => {
+  const b = setup();
+  b.board.observe({
+    source: "claude-code",
+    session_id: "same",
+    id: "anchor",
+    category: "prompt",
+    time: new Date(NOW - 90000000).toISOString(),
+    payload: { message: "Older job" },
+  });
+  b.prompt("a", "Resume yesterday’s work");
+  b.board.update(
+    {
+      warnings: [],
+      sessions: [
+        att({ id: "same", source: "codex", title: "Current" }),
+        att({
+          id: "same",
+          source: "claude-code",
+          title: "Archived",
+          lastAgoMs: 90000000,
+        }),
+      ],
+    },
+    NOW,
+    true,
+  );
+  expect(b.root.querySelectorAll(".entry")).toHaveLength(1);
+  b.click("Continue an assignment");
+  const select = b.root.querySelector<HTMLSelectElement>("aside select")!;
+  expect(select.textContent).toContain("Older job");
+  select.selectedIndex = 1;
+  b.click("Link assignment");
+  b.root
+    .querySelector<HTMLButtonElement>("aside .assignment-links button")!
+    .click();
+  expect(b.openRequest).toHaveBeenCalledWith("same", "claude-code", "anchor");
+  expect(b.root.querySelectorAll(".entry")).toHaveLength(1);
+});
+
+test("a late prompt cannot redirect an explicit join or its next continuation", () => {
+  const b = setup();
+  b.prompt("a", "Review audio");
+  b.prompt("b", "Deploy audio", 2);
+  b.update();
+  b.click("Join previous assignment");
+  b.prompt("late", "Earlier work", 1);
+  b.prompt("c", "Try again", 3);
+  b.update();
+  expect(b.root.querySelector("aside")?.textContent).toContain("Deploy audio");
+  expect(b.root.querySelector("aside")?.textContent).toContain("Try again");
+});
 
 test("requests have stable identities and do not multiply waiting sessions", () => {
   const { root, board, prompt, click, update } = setup();
