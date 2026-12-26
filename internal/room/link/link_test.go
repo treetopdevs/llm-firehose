@@ -122,6 +122,24 @@ func TestThroughTheRelay(t *testing.T) {
 	}
 }
 
+// Some networks pass no UDP. The relay is then reached over TCP, and the host
+// through it all the same.
+func TestThroughTheRelayWithoutUDP(t *testing.T) {
+	t.Parallel()
+	r, _ := startRelay(t, netip.AddrPort{})
+	echo(t, r)
+	d := dialer(t, samSeed, r, false)
+	d.relay.Addrs = d.relay.Addrs[1:]
+	if got, err := say(d, "hello"); err != nil || got != "hello" {
+		t.Errorf("%q, %v", got, err)
+	}
+	for _, c := range d.node.Network().ConnsToPeer(d.relay.ID) {
+		if _, err := c.RemoteMultiaddr().ValueForProtocol(ma.P_TCP); err != nil {
+			t.Errorf("reached the relay at %s", c.RemoteMultiaddr())
+		}
+	}
+}
+
 func TestAStrangerIsCutOff(t *testing.T) {
 	t.Parallel()
 	r, _ := startRelay(t, netip.AddrPort{})
