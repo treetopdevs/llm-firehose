@@ -1,0 +1,438 @@
+import {
+  ApiError,
+  capturedEvent,
+  sessionAutopsy,
+  type AutopsyText,
+  type AutopsyTurn,
+  type SessionAutopsy,
+} from "../../api";
+import { READ_DEADLINE_MS } from "../../deadlines";
+import { el } from "../../dom";
+import { formatClock } from "../../format";
+import type { SessionRef } from "../../scope";
+import { stripControl } from "../score/model";
+import "./summary.css";
+
+const count = (n: number, noun: string) => `${n} ${noun}${n === 1 ? "" : "s"}`;
+const dim = (text: string) => el("span", { class: "dim" }, text);
+const heading = (text: string) => el("h3", {}, text);
+function button(text: string, click: () => void) {
+  const b = el("button", { type: "button" }, text);
+  b.onclick = click;
+  return b;
+}
+
+function message(item: AutopsyText | undefined, kind: string) {
+  if (item?.status === "digested")
+    return el(
+      "p",
+      { class: "dim" },
+      kind + " stored as a digest. Text unavailable.",
+    );
+  if (!item?.text || item.status === "not_captured")
+    return el(
+      "p",
+      { class: "dim" },
+      "No " + kind.toLowerCase() + " text captured.",
+    );
+  return el(
+    "div",
+    { class: "summary-message" },
+    stripControl(item.text),
+    item.status === "truncated" ? dim(" · truncated") : null,
+  );
+}
+
+function list<T>(items: T[], row: (item: T) => HTMLElement) {
+  const host = el("div");
+  let offset = 0;
+  const more = button("Show more", append);
+  function append() {
+    more.remove();
+    const page = items.slice(offset, offset + 12);
+    for (const item of page) host.append(row(item));
+    offset += page.length;
+    if (offset < items.length) host.append(more);
+  }
+  append();
+  return host;
+}
+
+function reportView(
+  report: SessionAutopsy,
+  refresh: () => void,
+  signal: AbortSignal,
+  openFile?: (path: string) => void,
+  saved?: SummaryPosition,
+) {
+  const { end, files, errors, unknowns } = report;
+  const turns = [...report.turns];
+  if (report.unassigned) turns.push(report.unassigned);
+  const label = (t: AutopsyTurn) =>
+    t.index ? "Turn " + t.index : "Outside turns";
+  const selector = el("select", { "aria-label": "Captured turn" });
+  for (const t of turns)
+    selector.append(
+      el(
+        "option",
+        { value: String(t.index) },
+        label(t) + " · " + formatClock(t.first_time),
+      ),
+    );
+  const prev = button("Previous", () => show(selector.selectedIndex - 1));
+  const next = button("Next", () => show(selector.selectedIndex + 1));
+  prev.setAttribute("aria-label", "Previous turn");
+  next.setAttribute("aria-label", "Next turn");
+  selector.onchange = () => show(selector.selectedIndex);
+  const turnBody = el("div", { class: "summary-turn" });
+  const navigation = el(
+    "div",
+    { class: "summary-controls" },
+    prev,
+    selector,
+    next,
+  );
+  const main = el("div", { class: "summary-main" }, navigation, turnBody);
+  const facts = el(
+    "div",
+    { class: "summary-facts" },
+    heading("Where the session left off"),
+  );
+  facts.append(
+    el(
+      "strong",
+      {},
+      end.state === "session_end_captured"
+        ? "Session end recorded"
+        : end.state === "turn_end_captured"
+          ? "Turn ended · session end unknown"
+          : "No ending captured",
+    ),
+  );
+  if (end.summary)
+    facts.append(el("p", {}, "Last event · " + stripControl(end.summary)));
+  facts.append(heading("What remains open"));
+  if (end.open_calls)
+    facts.append(
+      el("p", {}, count(end.open_calls, "call") + " without a captured result"),
+    );
+  else facts.append(el("p", {}, "No tool calls missing results."));
+  facts.append(
+    dim("Captured events alone can’t confirm whether the task was completed."),
+  );
+
+  function receipt(id: string, summary: string) {
+    const detail = el(
+      "details",
+      { "data-event": id },
+      el("summary", {}, summary),
+    );
+    detail.ontoggle = async () => {
+      if (!detail.open || detail.querySelector("pre") || signal.aborted) return;
+      const pre = el("pre", {}, "Reading event…");
+      detail.append(pre);
+      try {
+        const ev = await capturedEvent(id, signal);
+        if (signal.aborted) return;
+        if (
+          ev.id !== id ||
+          ev.session_id !== report.session_id ||
+          ev.source !== report.sources[0]
+        )
+          throw Error();
+        pre.textContent = JSON.stringify(ev, null, 2);
+      } catch {
+        pre.textContent = "Event unavailable for this session.";
+      }
+    };
+    return detail;
+  }
+
+  function show(i: number) {
+    const t = turns[i];
+    if (!t) {
+      navigation.hidden = true;
+      turnBody.replaceChildren(
+        dim(
+          "No turn details captured. Open Score to inspect individual events.",
+        ),
+      );
+      return;
+    }
+    selector.selectedIndex = i;
+    prev.disabled = i === 0;
+    next.disabled = i === turns.length - 1;
+    const state = {
+      ended: "End recorded",
+      failed: "Failure recorded",
+      aborted: "Aborted",
+      no_end_captured: "No end recorded",
+    }[t.state];
+    turnBody.replaceChildren(
+      dim(count(t.events, "event") + " · " + state),
+      heading(t.index ? "What you asked" : "Requests outside turns"),
+    );
+    if (!t.asked.length) turnBody.append(message(undefined, "Request"));
+    if (t.asked.length)
+      turnBody.append(list(t.asked, (text) => message(text, "Request")));
+    turnBody.append(heading("Last captured reply"), message(t.reply, "Reply"));
+    turnBody.append(heading("What happened"));
+    if (t.tools.length)
+      turnBody.append(
+        el(
+          "p",
+          {},
+          t.tools
+            .map(
+              (tool) =>
+                stripControl(tool.name) +
+                " × " +
+                tool.calls +
+                (tool.failed ? " (" + tool.failed + " failed)" : "") +
+                (tool.no_result
+                  ? " (" + tool.no_result + " without results)"
+                  : ""),
+            )
+            .join(" · "),
+        ),
+      );
+    if (!t.steps.length)
+      turnBody.append(dim("No steps recorded in this group."));
+    for (const step of t.steps)
+      turnBody.append(
+        receipt(
+          step.event_id,
+          [
+            formatClock(step.time),
+            stripControl(step.summary || step.category),
+            step.outcome === "no_result" ? "No result captured" : step.outcome,
+          ]
+            .filter(Boolean)
+            .join(" · "),
+        ),
+      );
+    if (t.omitted_steps)
+      turnBody.append(
+        dim(count(t.omitted_steps, "step") + " omitted from this summary."),
+      );
+  }
+  // A tool or hook may have no native turn ID. Keep those observations separate.
+  const prior = turns.findIndex((t) => t.index === saved?.turn);
+  show(prior >= 0 ? prior : Math.max(0, report.turns.length - 1));
+  function turnLinks(indices: number[]) {
+    const links = el("div", { class: "summary-links" });
+    for (const n of indices) {
+      const i = turns.findIndex((t) => t.index === n);
+      if (i < 0) continue;
+      links.append(
+        button(label(turns[i]), () => {
+          show(i);
+          selector.focus();
+        }),
+      );
+    }
+    return links;
+  }
+  if (unknowns.length) {
+    const gaps = el(
+      "details",
+      {},
+      el("summary", {}, "Capture limits · " + unknowns.length),
+    );
+    for (const u of unknowns)
+      gaps.append(
+        el(
+          "p",
+          {},
+          stripControl(u.detail) + (u.count ? " (" + u.count + ")" : ""),
+        ),
+      );
+    facts.append(gaps);
+  }
+  facts.append(heading("Recorded errors · " + errors.length));
+  if (!errors.length) facts.append(dim("No error signatures recorded."));
+  else
+    facts.append(
+      list(errors, (e) =>
+        el(
+          "div",
+          { class: "summary-item" },
+          el("strong", {}, stripControl(e.summary)),
+          dim(
+            count(e.count, "occurrence") + (e.recurred ? " · recurring" : ""),
+          ),
+          turnLinks(e.turns),
+          ...e.event_ids.map((id, i) => receipt(id, "Evidence " + (i + 1))),
+        ),
+      ),
+    );
+  facts.append(heading("Files touched · " + files.length));
+  if (!files.length) facts.append(dim("No file paths captured."));
+  else
+    facts.append(
+      list(files, (f) =>
+        el(
+          "div",
+          { class: "summary-item" },
+          openFile
+            ? fileButton(f.path, openFile)
+            : el("code", {}, stripControl(f.path)),
+          dim(
+            count(f.calls, "call") +
+              (f.failed ? " · " + f.failed + " failed" : ""),
+          ),
+          turnLinks(f.turns),
+        ),
+      ),
+    );
+  return el(
+    "div",
+    {},
+    el(
+      "div",
+      { class: "summary-meta" },
+      dim(
+        [
+          count(report.events, "event"),
+          count(report.turns.length, "turn"),
+          "Snapshot through " + new Date(report.last_time).toLocaleString(),
+        ].join(" · "),
+      ),
+      button("Refresh summary", refresh),
+    ),
+    el("div", { class: "summary-layout" }, main, facts),
+  );
+}
+
+function fileButton(path: string, open: (path: string) => void) {
+  const b = button(stripControl(path), () => open(path));
+  b.className = "summary-file";
+  b.dataset.path = path;
+  b.title = "Find this path in Files";
+  return b;
+}
+
+interface SummaryPosition {
+  turn: number;
+  expanded: string[];
+  path?: string;
+  scroll: number;
+  pages: number;
+}
+export function createSummary(openFile?: (path: string) => void, rememberRequests?: (report:SessionAutopsy)=>void) {
+  const root = el("section", {
+    class: "session-summary",
+    "aria-label": "Session summary",
+  });
+  let controller: AbortController | undefined;
+  let selected: SessionRef | null = null;
+  let saved: SummaryPosition | undefined;
+  let targetRequest: {ref:SessionRef; id:string}|undefined;
+  function position(): SummaryPosition | undefined {
+    const select = root.querySelector("select");
+    if (!select) return saved;
+    return {
+      turn: Number(select.value),
+      expanded: [
+        ...root.querySelectorAll<HTMLDetailsElement>(
+          "details[open][data-event]",
+        ),
+      ].map((d) => d.dataset.event!),
+      path: root.contains(document.activeElement)
+        ? (document.activeElement as HTMLElement).dataset.path
+        : undefined,
+      scroll: root.parentElement?.scrollTop ?? 0,
+      pages: root.querySelectorAll(".summary-file").length,
+    };
+  }
+  const refresh = () => open(selected);
+  function deactivate() {
+    controller?.abort();
+    controller = undefined;
+    selected = null;
+    root.replaceChildren();
+  }
+  async function open(ref: SessionRef | null) {
+    let prior = saved;
+    const target=targetRequest;
+    targetRequest=undefined;
+    saved = undefined;
+    deactivate();
+    if (!ref) {
+      root.append(dim("Open a session to see its summary."));
+      return;
+    }
+    selected = ref;
+    const request = new AbortController();
+    controller = request;
+    const { signal } = controller;
+    const timer = setTimeout(() => request.abort(), READ_DEADLINE_MS);
+    root.append(
+      el("p", { role: "status" }, "Reading captured session history…"),
+    );
+    try {
+      const report = await sessionAutopsy(ref.id, ref.source, signal);
+      if (signal.aborted) return;
+      if (
+        report.session_id !== ref.id ||
+        report.sources?.length !== 1 ||
+        (ref.source && report.sources[0] !== ref.source)
+      )
+        throw Error();
+      rememberRequests?.(report);
+      const id = target && target.ref.id===ref.id && target.ref.source===ref.source ? target.id : undefined;
+      const match = id && [...report.turns,report.unassigned].find(t=>t?.asked.some(p=>p.event_id===id));
+      if(match) prior={turn:match.index,expanded:[],pages:0,scroll:0};
+      root.replaceChildren(
+        reportView(report, refresh, signal, openFile, prior),
+      );
+      if(id&&!match) root.prepend(el("p",{role:"status"},"This request could not be located. Showing the latest available turn."));
+      if (prior) {
+        const files =
+          root.querySelector(".summary-file")?.parentElement?.parentElement;
+        for (let n = 12; files && n < prior.pages; n += 12)
+          files.querySelector<HTMLButtonElement>(":scope > button")?.click();
+        for (const detail of root.querySelectorAll<HTMLDetailsElement>(
+          "details[data-event]",
+        ))
+          if (prior.expanded.includes(detail.dataset.event!))
+            detail.open = true;
+        const target = [
+          ...root.querySelectorAll<HTMLButtonElement>(".summary-file"),
+        ].find((b) => b.dataset.path === prior?.path);
+        (target ?? root.querySelector("select"))?.focus({
+          preventScroll: true,
+        });
+        if (root.parentElement) root.parentElement.scrollTop = prior.scroll;
+      }
+    } catch (err) {
+      if (controller?.signal !== signal) return;
+      const reason =
+        err instanceof ApiError && err.status === 400
+          ? "Choose a session with a specific source."
+          : err instanceof ApiError && err.status === 404
+            ? "No report available for this session or daemon."
+            : signal.aborted
+              ? "Reading the session timed out."
+              : "Couldn’t read this session’s summary.";
+      root.replaceChildren(
+        el("p", { role: "status" }, reason + " Score is still available."),
+        button("Retry", refresh),
+      );
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+  return {
+    root,
+    open,
+    openSession: open,
+    refresh,
+    deactivate,
+    position,
+    focusRequest(ref: SessionRef,id:string) {targetRequest={ref,id};},
+    restore(p?: SummaryPosition) {
+      saved = p;
+    },
+  };
+}

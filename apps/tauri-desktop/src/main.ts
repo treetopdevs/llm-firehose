@@ -13,11 +13,15 @@ import { renderDetail } from "./ui/detail";
 import { inspectorShowing, renderInspector } from "./ui/inspector";
 import type { Inspected } from "./ui/inspector";
 import { createAttention } from "./ui/attention";
+import { createBoard } from "./ui/board";
+import { createRoomMode } from "./ui/board/room";
+import { createSummary } from "./ui/session/summary";
+import { pendingNow, needsLabel } from "./needs";
 import { createCourt } from "./ui/court";
 import { createDoctor } from "./ui/doctor";
 import { createEventList } from "./ui/events";
 import { liveSource } from "./ui/events/model";
-import { createFiles } from "./ui/files";
+import { createFiles, type FileMode } from "./ui/files";
 import { createTranscripts } from "./ui/transcripts";
 import { createOnboarding, isOnboarded } from "./ui/onboarding";
 import { createLoops } from "./ui/loops";
@@ -140,7 +144,7 @@ let inspectClickGeneration = navGeneration;
 const showInspected = (ev: FirehoseEvent): void => {
   if (inspectClickGeneration === navGeneration) showDetail(ev);
 };
-const attentionPanel=createAttention({onSelect:showInspected,onOpenSession:openSessionAltitude,onDoctor:()=>show("doctor"),onOpenInbox:()=>go("attention"),onSessions:(l)=>sessionDirectory.remember(l),labels:{worktree:(id,repoId)=>id?scope.resolver()?.labels({...scope.get(),project:repoId,worktree:id}).worktree:undefined,project:(id)=>id?scope.resolver()?.labels({...scope.get(),project:id,worktree:undefined}).project:undefined}});
+const attentionPanel=createAttention({navigate:pushSelection,run:(...args)=>actions.run(...args),onHistory:()=>show("transcripts"),name:sessionDirectory.name,onSelect:showInspected,onOpenSession:openSessionAltitude,onDoctor:()=>show("doctor"),onOpenInbox:()=>go("attention"),onSessions:(l)=>sessionDirectory.remember(l),labels:{worktree:(id,repoId)=>id?scope.resolver()?.labels({...scope.get(),project:repoId,worktree:id}).worktree:undefined,project:(id)=>id?scope.resolver()?.labels({...scope.get(),project:id,worktree:undefined}).project:undefined}});
 attentionPanel.setConnected(false);
 attentionPanel.root.addEventListener("click", (e) => {
   // Only an Inspect click starts an inspection; Working, Snooze and the rest must not revalidate a stale one.
@@ -162,7 +166,7 @@ function openSession(id: string, source?: string) {
 
 // Attention's "Session history": same membership rule as openSession, but the
 // destination is the Session altitude.
-function openSessionAltitude(id: string, source?: string, tab: SessionTab = "score") {
+function openSessionAltitude(id: string, source?: string, tab: SessionTab = "summary") {
   const cur = scope.get();
   const ref = refOf(id, source);
   const member = cur.project || cur.worktree ? membership(scope, cur) : undefined;
@@ -237,7 +241,27 @@ const feedPanel = createEventList(liveSource(feedState, { renderLimit: 1000 }), 
   },
   resetWindow: () => scope.narrow({ window: "live" }),
 });
+const boardPanel = createBoard(openSessionAltitude, {
+  openRequest: (id,source,eventId) => {
+    summaryPanel.focusRequest({id,source},eventId);
+    openSessionAltitude(id,source);
+  },
+  openRoom: () => roomMode.open(),
+  navigate: pushSelection,
+  snoozed: attentionPanel.snoozed,
+  toggleSnooze: attentionPanel.toggleSnooze,
+  name: sessionDirectory.name,
+  run: actions.run,
+});
+function syncBoard() {
+  const { snapshot, fresh, checkedAt } = attentionPanel.currentSnapshot();
+  boardPanel.update(snapshot, Date.now(), fresh, checkedAt ?? null);
+  roomMode.refresh();
+}
+const roomMode = createRoomMode(app, boardPanel.roomStatus);
+attentionPanel.onCount(syncBoard);
 const fleetPanel = createFleet({
+  snoozed: attentionPanel.snoozed,
   store: scope,
   attention: (signal) => attentionPanel.read(signal),
   actions,
@@ -255,7 +279,7 @@ const fleetPanel = createFleet({
   hosts: {
     events: { root: feedPanel.root, activate: () => feedPanel.activate(), deactivate: () => {} },
     strata: strataPanel,
-    ecosystem: { root: ecosystemPanel.root, activate: () => { renderDetail(detailPane, null, () => {}); return ecosystemPanel.refresh(); }, deactivate: () => ecosystemPanel.deactivate() },
+    board: boardPanel,
   },
 });
 fleetPanel.setConnected(false);
@@ -279,13 +303,31 @@ const makeScore = () => createScore((ev, sessionSiblings, signature, dismiss) =>
 );
 // A host that owns subscriptions brings its own deactivate; the rest re-run refresh to settle.
 const adapt = (p: { root: HTMLElement; refresh(): unknown; deactivate?(): unknown }) => ({ root: p.root, refresh: p.refresh, deactivate: p.deactivate ?? p.refresh });
+const summaryPanel = createSummary(path => {
+  show("files", {fileMode:"sessions", filePosition:{query:path,shared:false,page:0,exact:true}});
+}, report => boardPanel.rememberRequests(report));
 const sessionPanel = createSession({
+  pendingStatus: (ref) => {
+    const { snapshot, fresh } = attentionPanel.currentSnapshot();
+    const source = ref.source ?? sessionDirectory.lookup(ref)?.source;
+    if (!source) return;
+    const s = snapshot.sessions.find(s => s.id === ref.id && s.source === source);
+    const now = Date.now();
+    if (!s?.pending || !pendingNow(s, now)) return;
+    const label = attentionPanel.snoozed(s) ? "snoozed" : needsLabel(s, now);
+    const text = [fresh ? "" : "Last known", label, s.pending.summary || s.pending.kind].filter(Boolean).join(" · ");
+    return {text, needs: fresh && label !== "snoozed"};
+  },
   store: scope,
   directory: sessionDirectory,
   lenses: {
     // Factories: each lens is built on first entry (or via sessionPanel.lens), not at boot.
+    summary: () => summaryPanel,
     score: makeScore,
-    loops: () => createLoops(scope, sessionDirectory),
+    loops: () => createLoops(scope, sessionDirectory, key => {
+      strataPanel.selectSignature(key);
+      go("strata");
+    }),
     loom: () => createLoom(openScore, { readAttention: (s) => attentionPanel.read(s) }),
     replay: () => createReplay(openScore, sessionDirectory, { readAttention: (s) => attentionPanel.read(s) }),
     handoffs: () => adapt(createHandoffs(openScore, () => feedState.events(), undefined, sessionDirectory)),
@@ -295,17 +337,18 @@ const sessionPanel = createSession({
     },
   },
   onTabShown: (tab) => {
-    if (tab === "loom" || tab === "court" || tab === "handoffs" || tab === "replay") renderDetail(detailPane, null, () => {});
-    recordPlace();
+    if (tab !== "score" && tab !== "loops") renderDetail(detailPane, null, () => {});
+    syncTransport();
   },
 });
+attentionPanel.onCount(sessionPanel.refreshPending);
 const panels = {
   fleet: fleetPanel,
   project: projectPanel,
   sessions: sessionsPanel,
   session: sessionPanel,
-  transcripts: createTranscripts(scope, openScore),
-  files: createFiles(sessionDirectory),
+  transcripts: createTranscripts(scope, openScore, sessionDirectory, openSessionAltitude, () => attentionPanel.currentSnapshot().snapshot.sessions),
+  files: createFiles(sessionDirectory, ecosystemPanel, () => recordPlace()),
   doctor: createDoctor({
     issues: () => attentionPanel.captureIssues(),
     onInspectWarning: (id) => attentionPanel.inspectWarning(id),
@@ -408,7 +451,7 @@ export const PANEL_TITLES: Record<PanelName, string> = {
   project: "Project",
   sessions: "Worktree",
   session: "Session",
-  transcripts: "Transcripts",
+  transcripts: "History",
   files: "Files",
   doctor: "Doctor",
   settings: "Settings",
@@ -433,7 +476,9 @@ const transport = createTransport({
 sessionDirectory.subscribe(() => transport.refresh());
 
 /** Whether the shell transport is shown: scope-window panels, minus Fleet's host encodings (Events, Strata, Patches). */
-const transportShown = (): boolean => TRANSPORT_PANELS.has(active) && !(active === "fleet" && isHostEncoding(fleetPanel.encoding));
+const transportShown = (): boolean => TRANSPORT_PANELS.has(active) &&
+  !(active === "session" && sessionPanel.tab() === "summary") &&
+  !(active === "fleet" && isHostEncoding(fleetPanel.encoding));
 function syncTransport(): void {
   transport.setApplies(transportShown());
   transport.refresh();
@@ -451,6 +496,7 @@ export function go(name: GoName, rawPatch?: ScopePatch & { encoding?: ProjectEnc
   const encoding = patchEncoding;
   if (isAlias(name)) {
     const land = resolveAlias(name, scope.get(), (id) => projectPanel.registered(id));
+    if (land.panel === "files") return show("files", { fileMode: land.fileMode });
     // Only an explicit alias landing on Fleet selects its encoding; ascent never writes it.
     if (land.fleetEncoding) fleetPanel.encoding = land.fleetEncoding;
     // The strip and the alias are the same entry as the Worktree nav button: no stale Fleet retrace.
@@ -462,7 +508,13 @@ export function go(name: GoName, rawPatch?: ScopePatch & { encoding?: ProjectEnc
   else show(name, tab || encoding ? { ...(tab ? { tab } : {}), ...(encoding ? { encoding } : {}) } : undefined);
 }
 
-function show(name: PanelName, opts?: { tab?: SessionTab; encoding?: ProjectEncoding; needsOnly?: boolean }) {
+function show(name: PanelName, opts?: { tab?: SessionTab; encoding?: ProjectEncoding; needsOnly?: boolean; fileMode?: FileMode; filePosition?: Visit["files"]; historyPosition?: Visit["history"] }) {
+  if (!travelling) savePosition();
+  // Reading a row in another view should not narrow the project or change its window.
+  const follow = travelling ? undefined :
+    active === "fleet" && fleetPanel.encoding === "board" ? boardPanel.selectedRef() :
+    needsView() ? attentionPanel.selectedRef() :
+    active === "transcripts" ? panels.transcripts.position().ref : scope.get().session;
   // All projects reads the range, not a session. A session left for it by the sidebar (which writes no scope) must
   // give the held range back, or the session's own zoom would be drawn over every project (MS-7). A session installed
   // whole (scope.set) holds no range and keeps what it was given.
@@ -491,7 +543,11 @@ function show(name: PanelName, opts?: { tab?: SessionTab; encoding?: ProjectEnco
   else if (name === "project") activation = projectPanel.activate(opts?.encoding ? { encoding: opts.encoding } : undefined);
   else if (name === "sessions") activation = sessionsPanel.activate({ needsOnly: !!opts?.needsOnly });
   else if (name === "session") sessionPanel.activate(opts?.tab);
+  else if (name === "files") activation = panels.files.refresh(opts?.fileMode, opts?.filePosition);
+  else if (name === "transcripts") activation = panels.transcripts.refresh(opts?.historyPosition, follow);
   else panels[name].refresh();
+  if (follow && name === "fleet" && fleetPanel.encoding === "board") boardPanel.follow(follow);
+  if (follow && needsView()) attentionPanel.follow(follow);
   activation.catch(() => {});
   // After the panel has taken its mode (Needs you is the Worktree panel's own state).
   syncChrome();
@@ -504,7 +560,39 @@ function show(name: PanelName, opts?: { tab?: SessionTab; encoding?: ProjectEnco
 // place, so changing it never adds an entry and going back never changes it.
 // `sel` is the selected row's key and `at` its place in the list when it was recorded: a key that is gone
 // comes back as the row now at that place.
-const places = createHistory<{ cell?: CellScope; sel?: string; at?: number }>();
+type Visit = {
+  cell?: CellScope;
+  sel?: string;
+  at?: number;
+  board?: ReturnType<typeof boardPanel.position>;
+  requests?: ReturnType<typeof attentionPanel.position>;
+  summary?: ReturnType<typeof summaryPanel.position>;
+  files?: ReturnType<typeof panels.files.position>;
+  history?: ReturnType<typeof panels.transcripts.position>;
+};
+const places = createHistory<Visit>();
+function positionHere(): Partial<Visit> {
+  if(active==="fleet" && fleetPanel.encoding==="board")return {board:boardPanel.position()};
+  if(needsView())return {requests:attentionPanel.position()};
+  if(active==="session" && sessionPanel.tab()==="summary")return {summary:summaryPanel.position()};
+  if(active==="files")return {files:panels.files.position()};
+  if(active==="transcripts")return {history:panels.transcripts.position()};
+  return {};
+}
+function savePosition() {
+  const entry=places.current();
+  if (!entry || travelling || entry.place.panel!==active || entry.place.view!==viewOf()) return;
+  places.record(entry.place,{...entry.state,...positionHere()});
+}
+// Explicit row and grouping choices are history stops. Polls, typing and
+// scroll only refine the current stop.
+function pushSelection(){
+  if(travelling)return;
+  const here=placeNow();
+  const cell=scope.get().cell;
+  places.record(here,{cell,...positionHere()},true);
+  syncHistory();
+}
 let here: Place | undefined;
 let travelling = false;
 let recordQueued = false;
@@ -513,6 +601,7 @@ let cancelScrollRestore: () => void = () => {};
 // belong to the clearing, not to the user, and must not overwrite the place's stored marks.
 let restoringScroll = false;
 const viewOf = (): string | undefined =>
+  active === "files" ? panels.files.mode() :
   active === "fleet" ? fleetPanel.encoding : active === "project" ? projectPanel.encoding() : active === "session" ? sessionPanel.tab() : active === "sessions" && sessionsPanel.needsOnly() ? "needs" : undefined;
 function placeNow(): Place {
   const sc = scope.get();
@@ -536,14 +625,15 @@ function recordPlace(): void {
     const first = here === undefined;
     const moved = !here || !samePlace(here, place);
     const cell = scope.get().cell;
-    places.record(place, { ...(cell ? { cell } : {}), ...selectionState() });
+    const restored = travelling ? places.current()?.state : undefined;
+    places.record(place, { ...(cell ? { cell } : {}), ...selectionState(), ...positionHere(), ...restored });
     travelling = false;
     here = place;
     syncHistory();
     if (!moved || first) return;
     cancelScrollRestore();
     restoringScroll = false;
-    const marks = places.recall(place);
+    const marks = restored?.board || restored?.requests || restored?.summary ? undefined : places.recall(place);
     if (marks) {
       restoringScroll = true;
       cancelScrollRestore = restoreScroll(content, marks, { done: () => { restoringScroll = false; } });
@@ -612,6 +702,7 @@ function restoreSelection(name: PanelName, sel: string | undefined, at: number |
 }
 /** Back or forward one place. False when there is nowhere to go. */
 function travel(dir: "back" | "forward"): boolean {
+  savePosition();
   const entry = dir === "back" ? places.back() : places.forward();
   if (!entry) return false;
   travelling = true;
@@ -619,9 +710,11 @@ function travel(dir: "back" | "forward"): boolean {
   scope.replaceContext({ project: p.project, worktree: p.worktree, session: p.session, cell: entry.state.cell });
   if (p.panel === "fleet" && p.view) fleetPanel.encoding = p.view as typeof fleetPanel.encoding;
   const name = p.panel as PanelName;
+  if(name==="session" && p.view==="summary")summaryPanel.restore(entry.state.summary);
   show(
     name,
-    name === "session" && p.view
+    name === "transcripts" ? {historyPosition:entry.state.history} :
+    name === "files" ? {fileMode: p.view as FileMode,filePosition:entry.state.files} : name === "session" && p.view
       ? { tab: p.view as SessionTab }
       : name === "project" && p.view
         ? { encoding: p.view as ProjectEncoding }
@@ -631,12 +724,17 @@ function travel(dir: "back" | "forward"): boolean {
   );
   // The Worktree panel shows a session's history only once it has been told to open it; a place that has a session
   // in scope there (Back into an opened session) brings that history back, as the list's own Open does.
-  if ((name === "sessions" || (name === "project" && p.view === "sessions")) && p.session) void sessionsPanel.openSession(p.session.id, p.worktree ? p.session.source : undefined);
-  restoreSelection(name, entry.state.sel, entry.state.at);
+  if ((name === "sessions" && p.view !== "needs" || (name === "project" && p.view === "sessions")) && p.session) void sessionsPanel.openSession(p.session.id, p.worktree ? p.session.source : undefined);
+  if(entry.state.board)boardPanel.restorePosition(entry.state.board);
+  else if(entry.state.requests)attentionPanel.restorePosition(entry.state.requests);
+  else restoreSelection(name, entry.state.sel, entry.state.at);
   syncHistory();
   return true;
 }
 scope.subscribe(() => recordPlace());
+content.addEventListener("click", savePosition, true);
+content.addEventListener("input", savePosition);
+content.addEventListener("change", savePosition);
 // Scroll events do not bubble; capture sees every scroller inside the content area.
 content.addEventListener(
   "scroll",
@@ -675,6 +773,19 @@ const dialogOpen = (): boolean => document.querySelector('[aria-modal="true"], .
 const navEnabled = (): boolean => app.isConnected && !dialogOpen();
 
 registerKeys([
+  {
+    scope: "global",
+    keys: ["R"],
+    display: "Shift+R",
+    label: "open Room mode with details hidden",
+    enabled: navEnabled,
+    handler: (e) => {
+      if (!e.shiftKey || e.repeat) return false;
+      e.preventDefault();
+      actions.cancelAll();
+      roomMode.open();
+    },
+  },
   {
     scope: "global",
     keys: ["["],
@@ -914,6 +1025,7 @@ let received = 0;
 let renderQueued = false;
 
 function onEvent(ev: FirehoseEvent) {
+  boardPanel.observe(ev);
   feedState.push(ev);
   received++;
   sidebar.setEventCount(`${received.toLocaleString()} events`);
@@ -980,6 +1092,7 @@ setInterval(() => {
   void connector.connect();
 }, 3000);
 show("fleet");
+roomMode.resume();
 // Membership, worktree names and lifetimes come from the Project panel's rows. Load them here so
 // they do not depend on which panel is shown first (the landing is Fleet, not Project). After
 // show(): leaving the initial Project state deactivates it, which would drop an earlier request.

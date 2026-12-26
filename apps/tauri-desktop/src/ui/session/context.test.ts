@@ -37,7 +37,8 @@ describe("session context helpers", () => {
 
   test("there is no effectiveWindow; tabs and window modes are declared", () => {
     expect("effectiveWindow" in ctx).toBe(false);
-    expect(SESSION_TABS).toEqual(["score", "loops", "loom", "replay", "handoffs", "court"]);
+    expect(SESSION_TABS).toEqual(["summary", "score", "loops", "loom", "replay", "handoffs", "court"]);
+    expect(WINDOW_MODE.summary).toBe("whole");
     expect(WINDOW_MODE.score).toBe("transport");
     expect(WINDOW_MODE.court).toBe("none");
   });

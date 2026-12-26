@@ -165,6 +165,7 @@ const enterSpace = ['Enter', ' '];
 
 /** Every command a local handler acts on. Handlers import these and call matches(e). */
 export const LOCAL = {
+  roomHide: local('Room mode', 'Esc', 'hide the request or cancel exit', 'Escape'),
   scoreTrack: local('score track', 'Enter / Space', 'step to the next event in this track', ...enterSpace),
   scoreStep: local('score', '← / →', 'previous / next event', 'ArrowLeft', 'ArrowRight'),
   scorePlay: local('score', 'Space', 'play or pause', ' '),

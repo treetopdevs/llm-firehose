@@ -398,7 +398,8 @@ describe("panel context", () => {
   });
 
   test("non-Score session tabs do not advertise Score controls", () => {
-    for (const tab of ["loops", "loom", "replay", "handoffs", "court"]) {
+    expect(localScopesFor({panel:"session",tab:"summary"}).has("time window")).toBe(false);
+    for (const tab of ["summary", "loops", "loom", "replay", "handoffs", "court"]) {
       expect(localScopesFor({ panel: "session", tab }).has("score")).toBe(false);
       expect(spaceNotes({ panel: "session", tab }).join(" ")).not.toContain("score: Space");
     }

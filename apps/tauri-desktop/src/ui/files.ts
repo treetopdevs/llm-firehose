@@ -46,7 +46,8 @@ const label = (s: string) => {
 };
 
 // Selected mode lives in this panel instance; no new disk/browser persistence.
-export function createFiles(directory?: SessionDirectory) {
+export type FileMode = "summary" | "sessions" | "map";
+export function createFiles(directory?: SessionDirectory, map?: { root: HTMLElement; refresh(): Promise<void>; deactivate(): void }, onMode?: () => void) {
   const root = el("section", { class: "files" }),
     heading = el("h2", { tabindex: "-1" }, "Files");
   const body = el("div"),
@@ -66,7 +67,7 @@ export function createFiles(directory?: SessionDirectory) {
     el("label", {}, "Filter scope, path or session ", filter),
     el("label", {}, shared, " Only shared comparable paths"),
   );
-  let mode: "summary" | "sessions" = "summary",
+  let mode: FileMode = "summary",
     version = 0,
     detailVersion = 0,
     page = 0;
@@ -96,31 +97,37 @@ export function createFiles(directory?: SessionDirectory) {
     cancelDetail();
   }
   function deactivate() {
+    if (map?.root.parentElement) {
+      map.deactivate();
+      map.root.remove();
+    }
     cancelWork();
     unsubscribe?.();
     unsubscribe = undefined;
   }
-  const summaryButton = button("Path summary", () => {
-    if (mode === "summary") return;
-    mode = "summary";
-    void refresh();
-  });
-  const sessionsButton = button("Activity by session", () => {
-    if (mode === "sessions") return;
-    mode = "sessions";
-    void refresh();
-  });
+  function select(next: FileMode) {
+    if (mode === next) return;
+    void refresh(next);
+    onMode?.();
+  }
+  const summaryButton = button("Path summary", () => select("summary"));
+  const sessionsButton = button("Activity by session", () => select("sessions"));
+  const mapButton = button("File map", () => select("map"));
+  const reload = button("Refresh files", () => void refresh());
   root.append(
     heading,
     summaryButton,
     sessionsButton,
-    button("Refresh files", () => void refresh()),
+    ...(map ? [mapButton] : []),
+    reload,
     controls,
     status,
     body,
     detail,
   );
-  filter.oninput = shared.onchange = () => {
+  let exact = false;
+  filter.oninput = shared.onchange = (e: Event) => {
+    if (e.target === filter) exact = false;
     page = 0;
     cancelDetail();
     if (phase === "ready") draw();
@@ -184,15 +191,15 @@ export function createFiles(directory?: SessionDirectory) {
       (r) =>
         (!shared.checked ||
           (comparableFileScope(r) && (groups.get(groupKey(r))?.size ?? 0) > 1)) &&
-        [r.workspace_kind, r.workspace, r.path, r.source, r.session_id]
+        (exact ? r.path === filter.value : [r.workspace_kind, r.workspace, r.path, r.source, r.session_id]
           .join(" ")
           .toLowerCase()
-          .includes(query),
+          .includes(query)),
     );
     page = Math.min(page, Math.max(0, Math.ceil(visible.length / 40) - 1));
     const start = page * 40,
       end = Math.min(start + 40, visible.length);
-    status.textContent = `${visible.length ? start + 1 : 0}–${end} of ${visible.length} scoped rows (${rows.length} loaded).`;
+    status.textContent = (exact ? "Exact path · " : "") + `${visible.length ? start + 1 : 0}–${end} of ${visible.length} scoped rows (${rows.length} loaded).`;
     if (!visible.length)
       body.append(
         el(
@@ -215,6 +222,7 @@ export function createFiles(directory?: SessionDirectory) {
         () => void inspectRow(row, inspect),
       );
       inspect.disabled = !row.last_event_id;
+      inspect.dataset.key = JSON.stringify([row.source, row.session_id, groupKey(row)]);
       body.append(
         el(
           "article",
@@ -293,8 +301,26 @@ export function createFiles(directory?: SessionDirectory) {
       );
     }
   }
-  async function refresh() {
-    cancelWork();
+  const position = (): {query:string; shared:boolean; page:number; exact:boolean; focus?:string} => ({
+    query: filter.value, shared: shared.checked, page, exact,
+    focus: root.contains(document.activeElement) ? (document.activeElement as HTMLElement).dataset.key : undefined,
+  });
+  async function refresh(next: FileMode = mode, saved?: ReturnType<typeof position>) {
+    deactivate();
+    mode = next;
+    if (saved) {
+      exact = saved.exact;
+      filter.value = saved.query;
+      shared.checked = saved.shared;
+    }
+    mapButton.setAttribute("aria-pressed", String(mode === "map"));
+    reload.hidden = status.hidden = body.hidden = detail.hidden = mode === "map";
+    if (mode === "map" && map) {
+      phase = "idle";
+      draw();
+      root.append(map.root);
+      return map.refresh();
+    }
     // Names that arrive later redraw the rows in place; page, filter and receipt stay.
     unsubscribe ??= directory?.subscribe(() => {
       if (phase !== "ready" || mode !== "sessions") return;
@@ -305,7 +331,7 @@ export function createFiles(directory?: SessionDirectory) {
     const current = version,
       ctl = new AbortController();
     listAbort = ctl;
-    page = 0;
+    page = saved?.page ?? 0;
     phase = "loading";
     status.textContent = "Loading files…";
     draw();
@@ -321,6 +347,10 @@ export function createFiles(directory?: SessionDirectory) {
       phase = "ready";
       status.textContent = "";
       draw();
+      if (saved?.focus) {
+        const target = [...body.querySelectorAll<HTMLButtonElement>("button[data-key]")].find(b=>b.dataset.key===saved.focus);
+        (target ?? filter).focus({preventScroll:true});
+      }
     } catch {
       if (current !== version || ctl.signal.aborted) return;
       phase = "error";
@@ -337,5 +367,5 @@ export function createFiles(directory?: SessionDirectory) {
       );
     }
   }
-  return { root, refresh, deactivate };
+  return { root, refresh, deactivate, position, mode: () => mode };
 }

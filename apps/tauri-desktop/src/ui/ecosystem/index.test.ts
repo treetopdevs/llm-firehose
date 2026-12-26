@@ -109,7 +109,7 @@ test("map caption retains filtered totals on later pages",async()=>{
 test("opens with an h2 equal to the nav label", () => {
     const panel = createEcosystem(vi.fn());
     expect(panel.root.firstElementChild?.tagName).toBe("H2");
-    expect(panel.root.firstElementChild?.textContent).toBe("Patch ecosystem");
+    expect(panel.root.firstElementChild?.textContent).toBe("File map");
 });
 test("choices come from the injected attention reader, not the API", async () => {
     const read = vi.fn(async () => ({ sessions: [{ source: event.source, id: event.session_id }], warnings: [] }));

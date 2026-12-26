@@ -175,12 +175,12 @@ test("offers captured event to Evidence Court only on explicit action", () => {
   const offered: string[] = [];
   renderDetail(pane, ev({ id: "receipt-one" }), () => {}, undefined, undefined, id => offered.push(id));
   expect(offered).toEqual([]);
-  const button = [...pane.querySelectorAll("button")].find(b => b.textContent === "Use in Evidence Court");
+  const button = [...pane.querySelectorAll("button")].find(b => b.textContent === "Check a claim");
   expect(button).toBeDefined();
   button!.click();
   expect(offered).toEqual(["receipt-one"]);
   renderDetail(pane, null, () => {});
-  expect(pane.textContent).not.toContain("Use in Evidence Court");
+  expect(pane.textContent).not.toContain("Check a claim");
 });
 import { createSessionDirectory } from "../session-directory";
 describe("renderDetail names", () => {

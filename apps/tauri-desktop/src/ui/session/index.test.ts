@@ -62,12 +62,12 @@ beforeEach(() => {
 });
 
 describe("session panel", () => {
-  test("tablist structure and aria wiring: Score and Loops are tabs, the notebooks are the More menu's items (MS-9)", () => {
+  test("tablist structure and aria wiring: Summary, Score and Loops are tabs, the notebooks are the More menu's items (MS-9)", () => {
     const list = panel.root.querySelector(".session-tabs.graph-tabs")!;
     expect(list.getAttribute("role")).toBe("tablist");
     expect(list.getAttribute("aria-label")).toBe("Session lenses");
     const tabs = [...list.querySelectorAll('[role="tab"]')];
-    expect(tabs.map((t) => t.id)).toEqual(["session-tab-score", "session-tab-loops"]);
+    expect(tabs.map((t) => t.id)).toEqual(["session-tab-summary", "session-tab-score", "session-tab-loops"]);
     const items = [...panel.root.querySelectorAll(".session-views .more-item")];
     expect(items.map((t) => t.id)).toEqual(["session-tab-loom", "session-tab-replay", "session-tab-handoffs", "session-tab-court"]);
     // Every lens still has a labelled tabpanel, whether its label is a tab or a menu item.
@@ -79,7 +79,7 @@ describe("session panel", () => {
     panel.activate();
     expect(tabs.filter((t) => t.getAttribute("aria-selected") === "true")).toHaveLength(1);
     expect(tabs.filter((t) => t.getAttribute("tabindex") === "0")).toHaveLength(1);
-    expect(tabs.filter((t) => t.getAttribute("tabindex") === "-1")).toHaveLength(1);
+    expect(tabs.filter((t) => t.getAttribute("tabindex") === "-1")).toHaveLength(2);
     expect([...panel.root.querySelectorAll('[role="tabpanel"]')].filter((p) => !(p as HTMLElement).hidden)).toHaveLength(1);
   });
 
@@ -88,11 +88,11 @@ describe("session panel", () => {
     const more = panel.root.querySelector<HTMLButtonElement>(".more-btn")!;
     expect(more.textContent).toContain("More");
     panel.select("court");
-    expect(more.textContent).toContain("Court");
+    expect(more.textContent).toContain("Check a claim");
     expect(tabBtn("court").getAttribute("aria-checked")).toBe("true");
     expect(tabBtn("loom").getAttribute("aria-checked")).toBe("false");
     expect(tabBtn("score").getAttribute("aria-selected")).toBe("false");
-    expect(tabBtn("score").tabIndex).toBe(0);
+    expect(tabBtn("summary").tabIndex).toBe(0);
     panel.select("loops");
     expect(more.textContent).toContain("More");
   });
@@ -157,7 +157,7 @@ describe("session panel", () => {
     expect(onTabShown).toHaveBeenLastCalledWith("loom");
   });
 
-  test("keyboard: arrows/Home/End move between the two tabs and focus; others ignored", () => {
+  test("keyboard: arrows/Home/End move between visible tabs and focus; others ignored", () => {
     panel.activate();
     let e = key("score", "ArrowRight");
     expect(e.defaultPrevented).toBe(true);
@@ -166,10 +166,12 @@ describe("session panel", () => {
     e = key("loops", "ArrowLeft");
     expect(panel.tab()).toBe("score");
     key("score", "ArrowLeft");
+    expect(panel.tab()).toBe("summary");
+    key("summary", "ArrowLeft");
     expect(panel.tab()).toBe("loops");
     key("loops", "Home");
-    expect(panel.tab()).toBe("score");
-    key("score", "End");
+    expect(panel.tab()).toBe("summary");
+    key("summary", "End");
     expect(panel.tab()).toBe("loops");
     for (const k of ["Escape", "a", "Enter"]) {
       e = key("loops", k);
@@ -277,7 +279,7 @@ describe("session panel", () => {
     expect(fakes.loom.setContext).not.toHaveBeenCalled();
   });
 
-  test("escapes only for score and loops while entered", () => {
+  test("escapes only for visible tabs while entered", () => {
     expect(panel.escapes()).toBe(false);
     panel.activate();
     const out: Record<string, boolean> = {};
@@ -285,7 +287,7 @@ describe("session panel", () => {
       panel.select(t);
       out[t] = panel.escapes();
     }
-    expect(out).toEqual({ score: true, loops: true, loom: false, replay: false, handoffs: false, court: false });
+    expect(out).toEqual({ summary: true, score: true, loops: true, loom: false, replay: false, handoffs: false, court: false });
     panel.deactivate();
     panel.select("score");
     expect(panel.escapes()).toBe(false);

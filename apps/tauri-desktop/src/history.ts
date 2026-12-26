@@ -31,8 +31,8 @@ export interface ScrollMark {
 }
 
 export interface History<S> {
-  /** Push a new place (dropping any forward entries) or update the state of the current one. True when pushed. */
-  record(place: Place, state: S): boolean;
+  /** New places and explicit selections push. Other updates only refine this entry. */
+  record(place: Place, state: S, push?: boolean): boolean;
   back(): Entry<S> | undefined;
   forward(): Entry<S> | undefined;
   current(): Entry<S> | undefined;
@@ -52,9 +52,9 @@ export function createHistory<S>(cap = 50): History<S> {
   let at = -1;
   const scroll = new Map<string, ScrollMark[]>();
   return {
-    record(place, state) {
+    record(place, state, push = false) {
       const cur = entries[at];
-      if (cur && samePlace(cur.place, place)) {
+      if (!push && cur && samePlace(cur.place, place)) {
         cur.state = state;
         return false;
       }
@@ -88,7 +88,8 @@ export function createHistory<S>(cap = 50): History<S> {
       entries.forEach((e, i) => {
         const place = fn(e.place);
         const last = next[next.length - 1];
-        if (last && samePlace(last.place, place)) next[next.length - 1] = { place, state: e.state };
+        const explicitSelection = i > 0 && samePlace(entries[i - 1].place, e.place);
+        if (last && !explicitSelection && samePlace(last.place, place)) next[next.length - 1] = { place, state: e.state };
         else next.push({ place, state: e.state });
         if (i === at) idx = next.length - 1;
       });

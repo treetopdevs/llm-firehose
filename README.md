@@ -23,7 +23,7 @@ Everything runs on-device. No backend, no accounts, no sync, no telemetry.
 
 **Before upgrading to 0.9.0**, check your Codex capture setting. As soon as
 the updated engine runs, it saves new prompts, progress messages and replies
-from completed items, even if you never open Transcripts. Balanced (the
+from completed items, even if you never open History. Balanced (the
 default) saves up to 240 characters per message. Full saves the message when
 the record fits within 8 MiB. Local history and exports can include this text.
 To keep only digests of new message bodies, choose **Minimal** in Settings
@@ -93,24 +93,95 @@ A Tauri shell in [apps/tauri-desktop](apps/tauri-desktop) wraps the engine
 for non-terminal users with a native source-list sidebar, light and dark
 appearance following the system, one kept time range across views, Back and
 Forward history (`[` / `]` or toolbar buttons), and select-then-open rows with
-an optional inspector. **All projects** is the landing view (expandable project
-rows matching the sidebar with needs-you and working worktrees), alongside
+an optional inspector. **All projects** opens on **Board**. Switch to **List**
+for expandable project rows showing worktrees with active or waiting agents, or open
 **Needs you** (sessions waiting on you within the last 24 hours). Each project
 opens with a segmented view switcher — **Lanes** (worktree lanes leaving and
 rejoining the default branch, sessions as beads, commits as ticks), **Graph**
 (read-only workspace ancestry), **Map** (file-activity treemap and scrubber),
 **Events** (scoped timeline), and **Sessions** (worktree sessions and **Score**
 detail, pairing a tool call's request and response) — while `Esc` clears a
-selection before ascending. Secondary views (**Files**, **Doctor** with its
-warning badge and one-click adapter install, **Settings**, and **More** lenses:
-loops, strata, court, handoffs, loom, ecosystem, and replay) stay out of the
-way until opened. The All projects and Project views need a daemon that serves
+selection before ascending. **Files** groups path summaries, activity by
+session and the **File map** playback. Open **Recurring errors** within a
+session and choose **Compare across sessions** for a signature observed
+elsewhere. **All projects → More** also opens the cross-session list.
+The session’s **More** menu holds related events, session links, claim
+checking and hypothetical alternatives. The All projects and Project views need a daemon that serves
 `GET /worktrees` and degrade to a notice against an older one. It bundles
 `firehosed` as a sidecar and spawns it when no daemon is already running — a
 daemon you run yourself always wins.
 
-**Chat replay.** Choose **Transcripts** in the sidebar to read the selected
-thread or the most recent one. Find threads by name, project or agent.
+**Board.** Search assignments by request, objective, agent, path, or captured
+activity. Board uses readable prompts from the event feed. **Find requests**
+reads a single session’s history. Opening Summary also brings its requests
+back to Board. Up to 100 recent requests per session are kept in memory.
+When no request is readable, the session name stands in. Short acknowledgments
+and common automated notices are filtered heuristically.
+
+Use **Edit assignment** to name a request or put related requests under the
+same objective. Only your edits are saved in local app storage. Group by
+**Objectives**, **Agents**, or **Worktrees**. Earlier requests keep their
+original text and link to the corresponding turn when available. Current
+session status and pending actions appear only on the latest row.
+
+Board covers the last 24 hours and current requests. **Urgency** and **Next
+request** put the longest wait first, even when another session has newer
+activity. Snooze a request for 15 minutes across Board, Needs you and List.
+**Open session** keeps the pending question above the session tabs. For supported
+Claude Code and Codex sessions you can also copy a resume command.
+
+**Room mode.** Choose **Room mode** on Board or press **Shift+R** outside a
+text field. The large display spans all projects, ignores Board search and
+counts snoozed requests separately. It shows the oldest wait, sessions working
+now and finished and error counts since your Catch up mark. If updates stop
+for a minute, the counts disappear until a fresh snapshot arrives.
+
+Names, paths and previews start hidden. **Show request for 15s** can expose
+private text from the oldest request or failure. Escape, switching windows
+or a change to that request hides it early. **Exit room mode** asks before
+showing the full app. Reloading the same tab restores the mask when session
+storage is available. This affects only the Firehose display. Capture settings
+stay unchanged and Firehose desktop notifications keep their generic wording.
+
+**Needs you** uses Board’s list and inspector for current requests and failures.
+Switch to **Snoozed** or **Older** to review requests outside the current count.
+Search or narrow by source and worktree. **All history** includes quiet and
+finished sessions too.
+
+**Summary.** Choose **Open session** from Board or Needs you
+to see the latest turn’s request, reply and steps. Choose an earlier turn or
+**Outside turns** for activity that couldn’t be grouped. Expand steps and
+errors to inspect captured events. Files and errors cover the whole session.
+Missing results and capture limits tell you what the record leaves uncertain.
+**Refresh summary** rebuilds the snapshot. Switch to **Score** for the timeline
+and its time window.
+
+**Worktrees** shows who else is working in the same place.
+
+**Catch up** follows sessions from the first fresh Board snapshot or your last
+**Mark now**, including while you use other views. It combines snapshots with
+the local event stream to show intermediate requests, errors, later activity,
+reported finishes and captured reply excerpts. Select a session and expand
+an observation under **Since your mark** for the event. Counts can overlap
+when a session encounters an error and later finishes. A finish or more
+activity alone cannot confirm a fix.
+
+Clear search to mark all sessions. The mark and highlights live in memory until
+you close this window. Marking leaves pending requests alone. Catch up keeps
+up to 12 highlights per session, prioritizing requests and errors. Disconnected
+periods can leave gaps. Sessions leaving Board’s 24-hour view have unknown
+outcomes.
+
+**Back and Forward** follow Board selections, including worktree peers.
+Choose a file path in Summary to find matching recorded paths across sessions.
+Back returns to your turn and expanded evidence. Back again restores your
+Board search, scroll and selected row. If that row has gone, Board explains
+the change and selects the nearest remaining row.
+
+**History.** Search across agents by session name, project, path or recent
+activity. Open **Summary** or **Score** for any session. For Claude Code and
+Codex, read the selected conversation directly in History. Your search and
+message position are kept while the app remains open.
 Step through messages or choose a reading pace and press **Play**. For
 the original timing alongside tool activity, open **Score** and turn on
 **Transcript**. Both views read saved text on demand.

@@ -1,4 +1,4 @@
-// Session altitude: score, loops, loom, replay, handoffs and court as tabs over one
+// Session altitude: summary, score, loops, loom, replay, handoffs and court over one
 // session. scope.session owns the session and scope.window is the one transport; this
 // panel only writes the store through the "whole session" reset chip.
 
@@ -20,6 +20,7 @@ import { LOCAL } from "../../keys";
 import { createMoreMenu } from "../more-menu";
 
 export interface SessionLens {
+  openSession?(ref: SessionRef | null): unknown;
   root: HTMLElement;
   refresh(): unknown;
   deactivate?(): void;
@@ -32,6 +33,7 @@ export interface SessionLens {
 }
 
 export interface SessionDeps {
+  pendingStatus?: (ref: SessionRef) => { text: string; needs: boolean } | undefined;
   store: ScopeStore;
   // Factories: a lens is constructed on its first entry and cached, so a never-opened
   // lens costs nothing at boot.
@@ -42,6 +44,7 @@ export interface SessionDeps {
 }
 
 export interface SessionPanel {
+  refreshPending(): void;
   root: HTMLElement;
   tab(): SessionTab;
   tabFor(ref: SessionRef): SessionTab;
@@ -55,17 +58,17 @@ export interface SessionPanel {
   lens(tab: SessionTab): SessionLens;
 }
 
-/** Score and Loops are views of activity; the other four are notebooks and sit behind More (MS-9). */
-const VISIBLE_TABS: readonly SessionTab[] = ["score", "loops"];
+const VISIBLE_TABS: readonly SessionTab[] = ["summary", "score", "loops"];
 const MORE_TABS: readonly SessionTab[] = SESSION_TABS.filter((t) => !VISIBLE_TABS.includes(t));
 
 const TITLES: Record<SessionTab, string> = {
+  summary: "Summary",
   score: "Score",
-  loops: "Loops",
-  loom: "Loom",
-  replay: "Replay",
-  handoffs: "Handoffs",
-  court: "Court",
+  loops: "Recurring errors",
+  loom: "Related events",
+  replay: "Explore an alternative",
+  handoffs: "Session links",
+  court: "Check a claim",
 };
 
 export function createSession(deps: SessionDeps): SessionPanel {
@@ -125,7 +128,16 @@ export function createSession(deps: SessionDeps): SessionPanel {
     }, heads[t]);
     panels[t].hidden = true;
   }
-  root.append(el("h2", {}, "Session"), el("div", { class: "session-views" }, tablist, more.root), ...SESSION_TABS.map((t) => panels[t]));
+  const pending = el("div", { class: "session-pending", role: "status" });
+  function refreshPending() {
+    const ref = entered ? store.get().session : undefined;
+    const status = ref && deps.pendingStatus?.(ref);
+    const text = status?.text ?? "";
+    pending.classList.toggle("needs", !!status?.needs);
+    pending.hidden = !text;
+    if (pending.textContent !== text) pending.textContent = text;
+  }
+  root.append(el("h2", {}, "Session"), el("div", { class: "session-views" }, tablist, more.root), pending, ...SESSION_TABS.map((t) => panels[t]));
 
   tablist.addEventListener("keydown", (e) => {
     if (!LOCAL.sessionTabs.matches(e)) return;
@@ -155,7 +167,7 @@ export function createSession(deps: SessionDeps): SessionPanel {
       if (VISIBLE_TABS.includes(t)) {
         tabs[t].setAttribute("aria-selected", on ? "true" : "false");
         // A notebook is showing: the first tab keeps the tab stop so the strip stays reachable.
-        tabs[t].tabIndex = on || (t === "score" && MORE_TABS.includes(current)) ? 0 : -1;
+        tabs[t].tabIndex = on || (t === VISIBLE_TABS[0] && MORE_TABS.includes(current)) ? 0 : -1;
       }
       panels[t].hidden = !on;
     }
@@ -163,6 +175,7 @@ export function createSession(deps: SessionDeps): SessionPanel {
   }
 
   function renderHead(): void {
+    refreshPending();
     const { session, window: win } = ctxNow();
     for (const t of SESSION_TABS) {
       const h = heads[t];
@@ -171,7 +184,9 @@ export function createSession(deps: SessionDeps): SessionPanel {
         h.append(el("span", { class: "session-lens-title" }, "no session in scope"));
         continue;
       }
-      const ref = sessionRefLabel(session, deps.directory?.lookup(session));
+      const known = deps.directory?.lookup(session);
+      const ref = sessionRefLabel(session, known);
+      if (known && deps.directory) ref.label = deps.directory.name(known);
       h.append(
         el(
           "span",
@@ -180,7 +195,9 @@ export function createSession(deps: SessionDeps): SessionPanel {
           el("span", { class: ref.resolved ? "session-lens-name" : "session-lens-name unresolved", title: stripControl(session.id) }, stripControl(ref.label)),
         ),
       );
-      if (WINDOW_MODE[t] === "none") {
+      if (WINDOW_MODE[t] === "whole") {
+        h.append(el("span", { class: "session-lens-window" }, " whole session"));
+      } else if (WINDOW_MODE[t] === "none") {
         h.append(el("span", { class: "session-lens-window" }, " whole session (notebook: the window does not apply)"));
       } else if (win === "live") {
         h.append(el("span", { class: "session-lens-window" }, ` ${windowLabel(win)}`));
@@ -215,7 +232,9 @@ export function createSession(deps: SessionDeps): SessionPanel {
     const ctx = ctxNow();
     delivered = { key: ctx.session ? sessionKey(ctx.session) : null, win: ctx.window };
     remember();
-    if (WINDOW_MODE[tab] === "transport") {
+    if (WINDOW_MODE[tab] === "whole") {
+      l.openSession?.(ctx.session);
+    } else if (WINDOW_MODE[tab] === "transport") {
       l.followWindow?.();
       if (ctx.session) l.activate?.();
       else l.showEmpty?.();
@@ -235,6 +254,14 @@ export function createSession(deps: SessionDeps): SessionPanel {
     remember();
     const now = store.get().session;
     if (now) deps.directory?.ensure(now);
+    if (WINDOW_MODE[current] === "whole") {
+      const key = now ? sessionKey(now) : null;
+      if (key !== delivered?.key) {
+        delivered = { key, win: store.get().window };
+        lens(current).openSession?.(now ?? null);
+      }
+      return;
+    }
     if (WINDOW_MODE[current] === "transport" && !store.get().session) lens(current).showEmpty?.();
     if (WINDOW_MODE[current] !== "filters") return;
     const ctx = ctxNow();
@@ -286,6 +313,7 @@ export function createSession(deps: SessionDeps): SessionPanel {
 
   return {
     root,
+    refreshPending,
     tab: () => current,
     tabFor: (ref) => memory.get(sessionKey(ref)) ?? "score",
     select,
@@ -296,7 +324,7 @@ export function createSession(deps: SessionDeps): SessionPanel {
       lens(current).refresh();
     },
     lens,
-    escapes: () => entered && (current === "score" || current === "loops"),
+    escapes: () => entered && VISIBLE_TABS.includes(current),
   };
 }
 

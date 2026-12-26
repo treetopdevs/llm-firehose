@@ -4,12 +4,13 @@
 import { formatClockMs, formatDuration } from "../../format";
 import type { ScopeWindow, SessionRef } from "../../scope";
 
-export type SessionTab = "score" | "loops" | "loom" | "replay" | "handoffs" | "court";
+export type SessionTab = "summary" | "score" | "loops" | "loom" | "replay" | "handoffs" | "court";
 
-export const SESSION_TABS: readonly SessionTab[] = ["score", "loops", "loom", "replay", "handoffs", "court"];
+export const SESSION_TABS: readonly SessionTab[] = ["summary", "score", "loops", "loom", "replay", "handoffs", "court"];
 
 /** How each tab relates to scope.window: drives it, filters by it, or ignores it. */
-export const WINDOW_MODE: Record<SessionTab, "transport" | "filters" | "none"> = {
+export const WINDOW_MODE: Record<SessionTab, "whole" | "transport" | "filters" | "none"> = {
+  summary: "whole",
   score: "transport",
   loops: "filters",
   loom: "filters",

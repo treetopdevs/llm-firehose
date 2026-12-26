@@ -82,13 +82,33 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
+test("Needs you uses Board with only current requests by default and a separate snoozed filter",async()=>{
+  const p=mount();
+  await p.refresh();
+  expect(p.root.querySelectorAll(".coord .entry")).toHaveLength(1);
+  expect(p.root.textContent).not.toContain("reason last-active");
+  button(p.root,"Snooze 15 minutes").click();
+  expect(p.root.querySelectorAll(".coord .entry")).toHaveLength(0);
+  button(p.root,"Snoozed").click();
+  expect(p.root.querySelector(".coord aside")?.textContent).toContain("Unsnooze");
+});
+
+test("the longest wait leads even if a newer question has more recent activity", async () => {
+  const older = session("older");
+  older.pending = {...evidence("older","failure"),time:new Date(now-480000).toISOString()};
+  snapshot.sessions.push(older);
+  const p = mount();
+  await p.refresh();
+  expect(p.root.querySelector(".coord .entry")?.textContent).toContain("reason older");
+});
+
 test.each(["r1", ".", "..", "a/b?&= %+"])("opens exact captured evidence for ID %s", async (id) => {
   snapshot.sessions[0].pending = evidence(id);
   const selected = vi.fn();
   const panel = mount({ onSelect: selected });
   await panel.refresh();
   expect(panel.strip.textContent).toContain("1 needs you");
-  expect(panel.root.querySelector(".attention-row")?.textContent).toContain(
+  expect(panel.root.querySelector(".coord .entry")?.textContent).toContain(
     `reason ${id}`,
   );
   expect(panel.root.textContent).toContain("No later resolution captured");
@@ -115,8 +135,10 @@ test("snooze survives a desktop restart, can be cleared, and never hides a new e
   const reopened = mount();
   await reopened.refresh();
   expect(reopened.strip.textContent).toContain("1 snoozed");
+  button(reopened.root, "Snoozed").click();
   button(reopened.root, "Unsnooze").click();
   expect(reopened.strip.textContent).toContain("0 snoozed");
+  button(reopened.root, "Current").click();
   button(reopened.root, "Snooze 15 minutes").click();
   snapshot.sessions[0].pending = evidence("r2");
   await reopened.refresh();
@@ -124,9 +146,9 @@ test("snooze survives a desktop restart, can be cleared, and never hides a new e
   expect(reopened.strip.textContent).toContain("0 snoozed");
 });
 
-test("keeps history behind search and source/workspace scope, and labels stale observations", async () => {
+test("older requests support search, source and worktree filters", async () => {
   snapshot.sessions.push({
-    ...session("old", false),
+    ...daysOld("old", 27),
     source: "claude-code",
     cwd: "/work/other",
     state: "done",
@@ -135,21 +157,21 @@ test("keeps history behind search and source/workspace scope, and labels stale o
   const p = mount();
   await p.refresh();
   expect(p.root.textContent).not.toContain("reason old");
-  button(p.root, "History").click();
+  button(p.root, "Older").click();
   expect(p.root.textContent).toContain("reason old");
-  expect(p.root.textContent).toContain("Stale observation");
+  expect(p.root.textContent).toContain("Older than 24 hours");
   const search = p.root.querySelector<HTMLInputElement>(
     'input[type="search"]',
   )!;
   search.value = "old";
   search.dispatchEvent(new Event("input"));
-  expect(p.root.querySelectorAll(".attention-row")).toHaveLength(1);
+  expect(p.root.querySelectorAll(".coord .entry")).toHaveLength(1);
   const source = p.root.querySelector<HTMLSelectElement>(
     'select[aria-label="Source"]',
   )!;
   source.value = "codex";
   source.dispatchEvent(new Event("change"));
-  expect(p.root.querySelectorAll(".attention-row")).toHaveLength(0);
+  expect(p.root.querySelectorAll(".coord .entry")).toHaveLength(0);
 });
 
 test("rejects an old response after disconnect and recovers with an authoritative snapshot", async () => {
@@ -285,6 +307,7 @@ test("a resolution or snooze during a delayed OS check suppresses the notificati
 
 test("only the most recently selected evidence can open and failures are readable", async () => {
   let finish!: (r: Response) => void;
+  snapshot.sessions.push(session("second"));
   const select = vi.fn();
   const p = mount({ onSelect: select });
   await p.refresh();
@@ -294,17 +317,15 @@ test("only the most recently selected evidence can open and failures are readabl
         finish = resolve;
       }),
   );
-  const actions = [...p.root.querySelectorAll("button")].filter(
-    (b) => b.textContent === "Inspect evidence",
-  );
-  actions[0].click();
-  actions[1].click();
+  button(p.root, "Inspect evidence").click();
+  p.root.querySelectorAll<HTMLButtonElement>(".entry")[1].click();
+  button(p.root, "Inspect evidence").click();
   await vi.waitFor(() => expect(select).toHaveBeenCalledTimes(1));
   finish(new Response(JSON.stringify({ id: "late" })));
   await new Promise((resolve) => setTimeout(resolve, 0));
   expect(select).toHaveBeenCalledTimes(1);
   fetcher.mockResolvedValueOnce(new Response("gone", { status: 404 }));
-  actions[1].click();
+  button(p.root, "Inspect evidence").click();
   await vi.waitFor(() =>
     expect(p.root.textContent).toContain("Captured evidence is unavailable"),
   );
@@ -340,12 +361,14 @@ test("snooze expires and keyboard focus survives polling", async () => {
   const p = mount();
   await p.refresh();
   button(p.root, "Snooze 15 minutes").click();
+  button(p.root, "Snoozed").click();
   button(p.root, "Unsnooze").focus();
   await p.refresh();
   expect(document.activeElement?.textContent).toBe("Unsnooze");
   vi.mocked(Date.now).mockReturnValue(now + 15 * 60_000);
   await p.refresh();
   expect(p.strip.textContent).toContain("0 snoozed");
+  button(p.root, "Current").click();
   const inspect = button(p.root, "Inspect evidence");
   inspect.focus();
   await p.refresh();
@@ -477,7 +500,7 @@ test("the panel heading is the nav label and the old name is gone", async () => 
   expect(p.root.textContent).not.toContain("Attention inbox");
 });
 
-test("rows are named, not identified: titled and untitled h3, short agent line, copyable full id chip", async () => {
+test("rows are named, not identified: titled and untitled entries, short agent line, copyable full id chip", async () => {
   const UUID = "2385e3bc-aaaa-bbbb-cccc-111122223333";
   const OTHER = "bbbbbbbb-aaaa-bbbb-cccc-111122223333";
   snapshot.sessions = [
@@ -486,17 +509,17 @@ test("rows are named, not identified: titled and untitled h3, short agent line, 
   ];
   const p = mount();
   await p.refresh();
-  const h3s = [...p.root.querySelectorAll("h3")].map((h) => h.textContent);
+  const h3s = [...p.root.querySelectorAll(".entry strong")].map((h) => h.textContent);
   expect(h3s).toContain("Fix login bug");
   expect(h3s).toContain("codex in llm-firehose");
   for (const h of h3s) {
     expect(h).not.toContain(UUID);
     expect(h).not.toContain(OTHER);
   }
-  const row = p.root.querySelector("article")!;
-  expect(row.textContent).toContain("codex · codex");
+  const row = p.root.querySelector("aside")!;
+  expect(row.textContent).toContain("codex");
   const chip = row.querySelector<HTMLButtonElement>("button.session-id")!;
-  expect(chip.textContent).toBe(row.querySelector("h3")!.textContent === "Fix login bug" ? UUID : OTHER);
+  expect(chip.textContent).toBe(row.querySelector("h2")!.textContent === "Fix login bug" ? UUID : OTHER);
   expect(chip.getAttribute("aria-label")).toBe(`copy session id ${chip.textContent}`);
 });
 
@@ -508,7 +531,7 @@ test("duplicate titles are told apart by source and short id", async () => {
   ];
   const p = mount();
   await p.refresh();
-  const h3s = [...p.root.querySelectorAll("h3")].map((h) => h.textContent);
+  const h3s = [...p.root.querySelectorAll(".entry strong")].map((h) => h.textContent);
   expect(h3s).toContain("Same · codex aaaaaaaa");
   expect(h3s).toContain("Same · claude-code cccccccc");
   expect(h3s).toContain("Unique");
@@ -565,7 +588,7 @@ test("worktree filter and card line name through labels, never a 64-hex value; o
   const REPO = "cd".repeat(32);
   snapshot.sessions = [
     { ...session("r1"), worktree_id: HEX, repo_id: REPO, cwd: undefined as unknown as string },
-    { ...session("r2", false), worktree_id: "/Users/n/develop/proj", cwd: undefined as unknown as string },
+    { ...session("r2"), worktree_id: "/Users/n/develop/proj", cwd: undefined as unknown as string },
   ] as typeof snapshot.sessions;
   const panel = mount({ labels: { worktree: (id) => (id === HEX ? "alpha-wt" : undefined), project: (id) => (id === REPO ? "alpha" : undefined) } });
   await panel.refresh();
@@ -577,7 +600,7 @@ test("worktree filter and card line name through labels, never a 64-hex value; o
   expect(panel.root.textContent).not.toContain(HEX);
   select.value = HEX;
   select.dispatchEvent(new Event("change"));
-  expect(panel.root.querySelectorAll(".attention-row")).toHaveLength(1);
+  expect(panel.root.querySelectorAll(".coord .entry")).toHaveLength(1);
 });
 
 test("without labels a digest worktree shows its 8-character prefix, not 64 hex", async () => {
@@ -611,11 +634,12 @@ test("a pending episode past the freshness limit is listed but not counted", asy
   await p.refresh();
   expect(p.count()).toBe(1);
   expect(p.byProject().get("repoA")).toEqual({ needs: 1, active: 0 });
-  const rows = [...p.root.querySelectorAll(".attention-row")].map((r) => r.textContent ?? "");
-  expect(rows).toHaveLength(2);
+  const rows = [...p.root.querySelectorAll(".coord .entry")].map((r) => r.textContent ?? "");
+  expect(rows).toHaveLength(1);
   expect(rows[0]).toContain("reason fresh");
-  expect(rows[1]).toContain("Older than 24 hours");
-  expect(rows[1]).not.toContain("Snooze");
+  button(p.root, "Older").click();
+  expect(p.root.querySelector(".entry")?.textContent).toContain("Older than 24 hours");
+  expect(p.root.querySelector("aside")?.textContent).not.toContain("Snooze");
 });
 
 test("with only an old episode the count is zero", async () => {

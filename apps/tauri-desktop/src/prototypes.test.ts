@@ -41,7 +41,7 @@ test("all prototypes coexist and close a shared receipt on entry",async()=>{
     if (tab) {nav("session");document.querySelector<HTMLElement>(`#session-tab-${name}`)!.click();}
     else if (name==="ecosystem") goFn("ecosystem");
     else nav(name);
-    expect(active()).toBe(tab?"session":name==="ecosystem"?"fleet":name);
+    expect(active()).toBe(tab?"session":name==="ecosystem"?"files":name);
     expect(document.querySelector("aside.detail")?.textContent).not.toContain(event.id);
     expect(document.querySelector(".nav-btn[data-panel=needs]")).not.toBeNull();
   }

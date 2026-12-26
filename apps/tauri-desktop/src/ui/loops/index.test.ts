@@ -13,6 +13,15 @@ const click = (root: HTMLElement, text: string) => { const b = [...root.querySel
 beforeEach(() => { vi.resetAllMocks(); api.sessionEvents.mockResolvedValue(events); api.errorSignatures.mockResolvedValue([]); api.sessions.mockResolvedValue([]); api.capturedEvent.mockRejectedValue(new Error("not available")); });
 afterEach(() => document.body.replaceChildren());
 
+test("session errors link to the authoritative signature across sessions", async()=>{
+  const compare=vi.fn();
+  const panel=createLoops(createScope(), undefined, compare);
+  api.errorSignatures.mockResolvedValue([{key:"captured",source:"codex",sessions:3,members:events.filter(e=>e.severity==="error"||e.category==="error").map(e=>e.id)}]);
+  await panel.open(sid,"codex");
+  click(panel.root,"Compare across sessions");
+  expect(compare).toHaveBeenCalledWith("captured");
+});
+
 test("opens local recurrence evidence and fetches detail only on explicit selection", async () => {
   const panel = createLoops(); document.body.append(panel.root);
   await panel.open(sid, "codex");

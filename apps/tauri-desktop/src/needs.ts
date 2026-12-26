@@ -17,6 +17,13 @@ export function pendingNow(s: AttentionSession, nowMs: number): boolean {
   return stateFresh("needs_input", Number.isFinite(last) ? Math.max(since, last) : since, nowMs);
 }
 
+/** New activity on another turn cannot move a waiting episode ahead in line. */
+export function oldestPending(a: AttentionSession, b: AttentionSession): number {
+  return evidenceTime(a.pending) - evidenceTime(b.pending) ||
+    (a.source < b.source ? -1 : a.source > b.source ? 1 :
+      a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
+}
+
 export function isFailure(s: AttentionSession): boolean {
   return s.pending?.kind === "failure" || s.state === "failed";
 }

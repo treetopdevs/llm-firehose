@@ -202,6 +202,42 @@ export const recent = (limit = 500) => getJSON<FirehoseEvent[]>(`/events?limit=$
 export const sessions = (signal?: AbortSignal) => getCachedJSON<SessionSummary[]>("/sessions", signal);
 export const sessionEvents = (id: string, view?: "timeline" | "correlation", signal?: AbortSignal) =>
   getJSON<FirehoseEvent[]>(`/sessions/${encodeURIComponent(id)}${view ? `?view=${view}` : ""}`, signal);
+/** Desktop projection of the CLI's whole-session autopsy (internal/capture/autopsy.go). */
+export interface AutopsyText {
+  event_id: string;
+  status: "captured" | "truncated" | "digested" | "not_captured";
+  text?: string;
+}
+export interface AutopsyTurn {
+  index: number;
+  state: "ended" | "failed" | "aborted" | "no_end_captured";
+  first_time: string;
+  last_time: string;
+  events: number;
+  asked: AutopsyText[];
+  reply?: AutopsyText;
+  tools: { name: string; calls: number; failed: number; no_result: number }[];
+  steps: { event_id: string; time: string; category: string; summary: string; outcome?: string }[];
+  omitted_steps?: number;
+}
+export interface SessionAutopsy {
+  session_id: string;
+  sources: string[];
+  last_time: string;
+  events: number;
+  turns: AutopsyTurn[];
+  unassigned?: AutopsyTurn;
+  files: { path: string; calls: number; failed: number; turns: number[] }[];
+  errors: { summary: string; count: number; recurred: boolean; turns: number[]; event_ids: string[] }[];
+  end: { state: string; summary?: string; open_calls: number };
+  unknowns: { detail: string; count: number }[];
+}
+export function sessionAutopsy(id: string, source: string | undefined, signal: AbortSignal) {
+  if (!id || id === "." || id === "..") throw new Error("Invalid session path");
+  const query = source ? `?source=${encodeURIComponent(source)}` : "";
+  return getJSON<SessionAutopsy>(`/sessions/${encodeURIComponent(id)}/autopsy${query}`, signal);
+}
+
 export interface TranscriptLine {
   id: string;
   time?: string;

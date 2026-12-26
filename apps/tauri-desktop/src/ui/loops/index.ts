@@ -18,7 +18,7 @@ export const PAGE_SIZE = 40;
 export const SIGNATURE_TIMEOUT_MS = 4000;
 
 /** A historical snapshot. Its own detail region never writes the shared pane. */
-export function createLoops(store: ScopeStore = createScope(), directory?: SessionDirectory) {
+export function createLoops(store: ScopeStore = createScope(), directory?: SessionDirectory, compare?: (key: string) => void) {
   const sessionSelect = el("select", {"aria-label": "Loop session"});
   const sourceSelect = el("select", {"aria-label": "Loop source"});
   const refreshButton = el("button", {}, "Refresh history");
@@ -27,7 +27,7 @@ export function createLoops(store: ScopeStore = createScope(), directory?: Sessi
   const notice = el("p", {role:"status"});
   const detail = el("section", {class: "loops-detail", "aria-label": "Captured event detail"});
   const root = el("section", {class: "loops"},
-    el("h2", {}, "Loop Observatory"),
+    el("h2", {}, "Recurring errors in this session"),
     el("p", {class: "dim"}, "Recurring error observations in one session. Compare captured activity between recurrences; these are not proven attempts or evidence of a fix."),
     el("div", {class: "loops-controls"}, el("label", {}, "Session ", sessionSelect), el("label", {}, "Source ", sourceSelect), refreshButton, sessionStatus), body, notice, detail);
   let phase: "idle" | "loading" | "error" | "ready" = "idle";
@@ -183,6 +183,10 @@ export function createLoops(store: ScopeStore = createScope(), directory?: Sessi
     body.append(groups);
     pager(body, groupPage, model.groups.length, "signatures", page => { groupPage = page; draw(); });
     body.append(el("h3", {}, stripControl(active.key)), el("p", {class: "dim"}, `${active.fallbackOccurrences} of ${active.occurrences.length} selected occurrences use local fallback identity.`), overview(active));
+    if (compare && active.fallbackOccurrences < active.occurrences.length &&
+        signatures.some(s => s.key === active.key && (!source || s.source === source) && s.sessions > 1)) {
+      body.append(button("Compare across sessions", () => compare(active.key)));
+    }
     const visible = active.occurrences.map((event, i) => ({event, i})).filter(item => inWindow(item.event.time, win));
     occurrencePage = Math.min(occurrencePage, Math.max(0, Math.ceil(visible.length / PAGE_SIZE) - 1));
     if (win) body.append(el("p", {class: "dim", role: "status", "data-key": "occurrence-window"}, `${visible.length} of ${active.occurrences.length} occurrences in window`));

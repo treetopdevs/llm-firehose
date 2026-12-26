@@ -2,13 +2,14 @@
 // /sessions and /attention at different times; the directory remembers them by
 // source and id so a bare ref (scope crumb, lens head) can be named without a
 // fetch of its own. A load never overwrites what was remembered after it began.
-import { sessionRefLabel } from "./format";
+import { sessionName, sessionRefLabel, shortId } from "./format";
 import type { SessionLike } from "./format";
 import { sessionRefKey } from "./scope";
 
 export type SessionRefLike = { id: string; source?: string };
 
 export interface SessionDirectory {
+  name(s: SessionLike): string;
   remember(list: readonly SessionLike[]): void;
   /** A ref with a source is exact; an id alone resolves only when one source holds it. */
   lookup(ref: SessionRefLike): SessionLike | undefined;
@@ -27,6 +28,26 @@ export function createSessionDirectory(
 ): SessionDirectory {
   const entries = new Map<string, { s: SessionLike; gen: number }>();
   const byId = new Map<string, Set<string>>();
+  // Index both the friendly label and the short reference. UUIDs can share
+  // prefixes, particularly when several agents started at the same time.
+  const counts = new Map<string, number>();
+  const prefix = (s: SessionLike) => JSON.stringify([s.source, shortId(s.id)]);
+  const suffix = (s: SessionLike) => JSON.stringify([s.source, s.id.slice(-8)]);
+  function index(s: SessionLike, delta: number) {
+    for (const field of ["name:" + sessionName(s), "head:" + prefix(s), "tail:" + suffix(s)]) {
+      const count = (counts.get(field) ?? 0) + delta;
+      if (count) counts.set(field, count);
+      else counts.delete(field);
+    }
+  }
+  function name(s: SessionLike): string {
+    const known = lookup(s) ?? s;
+    const label = sessionName(known);
+    if ((counts.get("name:" + label) ?? 0) < 2) return label;
+    const id = (counts.get("head:" + prefix(known)) ?? 0) < 2 ? shortId(known.id)
+      : counts.get("tail:" + suffix(known)) === 1 ? `…${known.id.slice(-8)}` : known.id;
+    return `${label} · ${known.source} ${id}`;
+  }
   const subs = new Set<() => void>();
   let counter = 0;
   let loading = false;
@@ -40,6 +61,10 @@ export function createSessionDirectory(
     const merged = { ...s };
     for (const f of ["first_time", "last_time", "title"] as const)
       if (merged[f] === undefined && prev?.s[f] !== undefined) merged[f] = prev.s[f];
+    if (!prev || sessionName(prev.s) !== sessionName(merged)) {
+      if (prev) index(prev.s, -1);
+      index(merged, 1);
+    }
     entries.set(k, { s: merged, gen });
     let set = byId.get(s.id);
     if (!set) byId.set(s.id, (set = new Set()));
@@ -64,7 +89,7 @@ export function createSessionDirectory(
       for (const s of list) if (put(s, ++counter)) changed = true;
       if (changed) notify();
     },
-    lookup,
+    lookup, name,
     subscribe(fn) {
       subs.add(fn);
       return () => void subs.delete(fn);

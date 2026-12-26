@@ -11,6 +11,15 @@ const page: ErrorSignatureSessions = {key: sig.key, total: 3, offset: 0, limit: 
 const settle = async () => { for (let i=0;i<10;i++) await Promise.resolve(); };
 const click = (root: HTMLElement, text: string) => { const b = [...root.querySelectorAll("button")].find(b => b.textContent?.includes(text)); expect(b).toBeTruthy(); b!.click(); };
 beforeEach(() => { vi.resetAllMocks(); api.errorSignatures.mockResolvedValue([sig]); api.errorSignatureSessions.mockResolvedValue(page); api.capturedEvent.mockResolvedValue(event); });
+test("a session can open the exact recurring signature without matching by sample text", async()=>{
+  api.errorSignatures.mockResolvedValue([{...sig,key:"other"},sig]);
+  const panel=createStrata();
+  panel.selectSignature(sig.key);
+  await panel.activate();
+  expect(api.errorSignatureSessions).toHaveBeenCalledExactlyOnceWith(sig.key,0,50,expect.any(AbortSignal));
+  expect(panel.root.querySelector('[aria-pressed="true"]')?.textContent).toContain(sig.key);
+});
+
 test("loads one selected signature page without history fanout and opens scoped evidence and navigation", async () => {
   const loops = vi.fn(), score = vi.fn(); const panel = createStrata(loops, score); await panel.refresh();
   expect(api.errorSignatureSessions).not.toHaveBeenCalled();
@@ -20,7 +29,7 @@ test("loads one selected signature page without history fanout and opens scoped 
   expect(panel.root.textContent).toContain("2 matching observations");
   expect(panel.root.textContent).toContain("not session duration");
   expect(api.capturedEvent).not.toHaveBeenCalled();
-  click(panel.root, "Open Loops"); click(panel.root, "Open Score");
+  click(panel.root, "View session errors"); click(panel.root, "Open Score");
   expect(loops).toHaveBeenCalledWith(event.session_id, event.source); expect(score).toHaveBeenCalledWith(event.session_id, event.source);
   click(panel.root, "View evidence"); await settle(); expect(panel.root.querySelector("pre")?.textContent).toContain(event.id);
 });
@@ -106,7 +115,7 @@ test("404 explains both an older daemon and a signature missing from the current
 test("opens with an h2 equal to the nav label", () => {
   const panel = createStrata();
   expect(panel.root.firstElementChild?.tagName).toBe("H2");
-  expect(panel.root.firstElementChild?.textContent).toBe("Session stratigraphy");
+  expect(panel.root.firstElementChild?.textContent).toBe("Recurring errors across sessions");
 });
 import { createSessionDirectory } from "../../session-directory";
 test("names sessions from the directory, relabels late without refetching, and stops after deactivate", async () => {

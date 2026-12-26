@@ -1,0 +1,125 @@
+.session-summary button.summary-file {
+  display: block;
+  font: var(--fs-sm)/1.5 var(--font-mono);
+  color: var(--focus);
+  text-align: left;
+  border: none;
+  padding: .2rem 0;
+  overflow-wrap: anywhere;
+}
+.session-summary button.summary-file:hover { text-decoration: underline; }
+.session-summary {
+  container-type: inline-size;
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+  padding: 0.25rem 0.6rem 2rem;
+}
+.session-summary :is(button, select) {
+  background: var(--bg-panel);
+  border: 1px solid var(--border);
+  color: var(--text);
+  font: inherit;
+  border-radius: var(--radius-md);
+  padding: 0.25rem 0.6rem;
+  cursor: pointer;
+  max-width: 100%;
+}
+.session-summary :is(button, select, summary):hover {
+  background: var(--bg-hover);
+}
+.session-summary button:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+.session-summary :focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+}
+.summary-meta,
+.summary-controls,
+.summary-links {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  flex-wrap: wrap;
+}
+.summary-meta {
+  justify-content: space-between;
+  padding-bottom: 0.75rem;
+  border-bottom: 1px solid var(--border);
+}
+.summary-layout {
+  display: grid;
+  grid-template-columns: minmax(0, 2fr) minmax(17rem, 1fr);
+  gap: 1.5rem;
+  padding-top: 1rem;
+}
+.summary-facts {
+  border-left: 1px solid var(--border);
+  padding-left: 1.25rem;
+}
+.session-summary h3 {
+  font-size: var(--fs-lg);
+  margin: 1.25rem 0 0.4rem;
+}
+.summary-facts h3:first-child {
+  margin-top: 0;
+}
+.session-summary p {
+  margin: 0.3rem 0;
+}
+.session-summary .dim {
+  color: var(--text-dim);
+  font-size: var(--fs-sm);
+}
+.summary-turn {
+  margin-top: 0.35rem;
+}
+.summary-message {
+  white-space: pre-wrap;
+  max-width: 85ch;
+  font-size: var(--fs-md);
+  padding: 0.75rem 1rem;
+  background: var(--bg-panel);
+  border-radius: var(--radius-md);
+  margin-bottom: 0.5rem;
+}
+.summary-turn h3:first-of-type + div .summary-message {
+  border-left: 3px solid var(--accent);
+}
+.summary-item,
+.session-summary details {
+  padding: 0.45rem 0;
+  border-bottom: 1px solid var(--bg-hover);
+}
+.summary-item :is(code, strong) {
+  display: block;
+}
+.summary-links button {
+  padding: 0 0.3rem;
+  font-size: var(--fs-sm);
+  margin-top: 0.25rem;
+}
+.session-summary summary {
+  cursor: pointer;
+}
+.session-summary :is(pre, code) {
+  font: var(--fs-sm)/1.5 var(--font-mono);
+  white-space: pre-wrap;
+}
+.session-summary pre {
+  max-height: 24rem;
+  overflow: auto;
+  padding: 0.75rem;
+  background: var(--bg-panel);
+}
+@container (max-width: 680px) {
+  .summary-layout {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .summary-facts {
+    padding: 1rem 0 0;
+    border-left: none;
+    border-top: 1px solid var(--border);
+  }
+}

@@ -47,6 +47,7 @@ export interface FleetApi {
 }
 
 export interface FleetDeps {
+  snoozed?: (s: AttentionSession) => boolean;
   store: ScopeStore;
   go(name: "project" | "sessions" | "score" | "live", patch?: ScopePatch): void;
   /** The live event buffer; lanes are drawn from it. */
@@ -108,9 +109,9 @@ const LANES_REDRAW_MS = 250;
 const AIRSPACE_WINDOW_MS = 15 * 60_000;
 const BLOCKS = "▁▂▃▄▅▆▇█";
 /** Visible labels. The retired encodings (dwell, matrix, airspace) have none: the List carries what they showed (MS-9). */
-const ENCODING_LABEL: Partial<Record<Encoding, string>> = { map: "List", lanes: "Lanes", strata: "Strata", ecosystem: "Patches", events: "Events" };
+const ENCODING_LABEL: Partial<Record<Encoding, string>> = { map: "List", lanes: "Lanes", strata: "Recurring errors", ecosystem: "Patches", events: "Events", board: "Board" };
 /** The tabs of the switcher, and the views that sit behind More (MS-9). The rest stay reachable by name, not by tab. */
-const TAB_ENCODINGS: readonly Encoding[] = ["map", "lanes", "events"];
+const TAB_ENCODINGS: readonly Encoding[] = ["board", "map", "lanes", "events"];
 const MORE_ENCODINGS: readonly Encoding[] = ["strata", "ecosystem"];
 const FALLBACK_W = 800;
 const TOAST_MS = 2500;
@@ -185,7 +186,7 @@ export function createFleet(deps: FleetDeps): FleetPanel {
   let attBy = new Map<string, AttentionSession>();
 
   // View state.
-  let encoding: Encoding = "map";
+  let encoding: Encoding = deps.hosts?.board ? "board" : "map";
   let selRow: string | undefined;
   let selNeed: string | undefined;
   /** A selected worktree, as "repo\u0000worktree". */
@@ -518,7 +519,7 @@ export function createFleet(deps: FleetDeps): FleetPanel {
     const now = nowFn();
     prunePulses(now);
     attBy = new Map((att ?? []).map((s) => [sessionKey(s), s]));
-    result = buildFleet({ worktrees: wt, sessions: att ?? [], now, order, resolveLabel, isTracked, resolvePath });
+    result = buildFleet({ worktrees: wt, sessions: att ?? [], now, order, resolveLabel, isTracked, resolvePath, snoozed: deps.snoozed, name: deps.directory?.name });
     order = result.order;
     // Mid double click the selection is part of what waits: relocating it would redraw the rows under the pointer.
     // An explicit act (force) relocates at once; otherwise the relocation runs when the hold ends.

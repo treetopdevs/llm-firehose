@@ -177,9 +177,9 @@ describe("vocabulary guard", () => {
     expect(hits).toEqual([]);
   });
 
-  test("Fleet switcher labels are List, Lanes and Events, with Strata and Patches behind More views (MS-9)", () => {
+  test("Fleet switcher labels are List, Lanes and Events, with recurring errors behind More views (MS-9)", () => {
     const text = all.filter((c) => c.file === "ui/fleet/index.ts").map((c) => c.text);
-    for (const w of ["List", "Lanes", "Events", "Strata", "Patches", "More views"]) expect(text).toContain(w);
+    for (const w of ["List", "Lanes", "Events", "Recurring errors", "More views"]) expect(text).toContain(w);
     // The merged list replaces these three views (MS-9): their names are gone from visible copy.
     for (const w of ["Table", "Waiting", "By state"]) expect(text).not.toContain(w);
   });

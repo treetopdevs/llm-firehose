@@ -14,7 +14,7 @@ export function createCourt(openScore: (session: string, source: string) => void
   const detail = el("section", {class: "court-evidence", "aria-label": "Evidence preview"});
   const eventID = el("input", {"aria-label": "Event ID", maxlength: "512", placeholder: "Exact captured event ID"});
   const lookupButton = button("Look up event", () => void lookup());
-  const root = el("section", {class: "court"}, el("h2", {}, "Evidence Court"),
+  const root = el("section", {class: "court"}, el("h2", {}, "Check a claim"),
     el("p", {class: "dim"}, "A manual notebook of claims and requested evidence. Attachments are associations you choose, not verified claims or proof of success."),
     el("p", {class: "dim"}, "Notes and receipt identities stay in this app origin and profile’s local storage (development and release builds are separate), separate from captured history. They are not exported or synced; clearing app data loses notes. Multi-window writes use best-effort conflict detection."),
     button("Reload notebook", reload), el("p", {class:"dim"}, "Reload notebook discards all unsaved drafts and previews; copy edits first."), notice, recovery, body, confirmation,

@@ -3,9 +3,9 @@ import { isAlias, resolveAlias } from "./nav";
 
 const sc = { window: "live" } as const;
 
-test("resolveAlias lands strata and ecosystem as Fleet host encodings", () => {
+test("legacy routes open recurring errors and the File map", () => {
   expect(resolveAlias("strata", sc)).toEqual({ panel: "fleet", fleetEncoding: "strata" });
-  expect(resolveAlias("ecosystem", { ...sc, project: "p" })).toEqual({ panel: "fleet", fleetEncoding: "ecosystem" });
+  expect(resolveAlias("ecosystem", { ...sc, project: "p" })).toEqual({ panel: "files", fileMode: "map" });
 });
 
 test("resolveAlias lands workspace on the Project Graph chip", () => {
@@ -37,7 +37,7 @@ test("attention lands on the Worktree rung in Needs you mode and never clears sc
 
 test("every alias resolves to a landing", () => {
   for (const n of ["live", "attention", "strata", "ecosystem", "workspace"] as const) {
-    expect(["fleet", "project", "sessions"]).toContain(resolveAlias(n, sc).panel);
+    expect(["fleet", "project", "sessions", "files"]).toContain(resolveAlias(n, sc).panel);
   }
 });
 

@@ -9,8 +9,8 @@ import type {
 import { clear, el, keepFocus } from "../dom";
 import { disambiguateSessionLabel, projectName, sessionName, workspaceLabel, worktreeName } from "../format";
 import { needYouCount, pendingNow } from "../needs";
-import { formatAge } from "../spark";
-import { idChip } from "./session-id";
+import { createBoard } from "./board";
+import type { ActionsUi } from "./actions";
 
 import { createAttentionPreferences } from "./attention-preferences";
 import type { LocalStorage } from "./attention-preferences";
@@ -20,6 +20,10 @@ import type { NotificationDelivery } from "../notifications";
 import { sessionRefKey } from "../scope";
 
 export type AttentionOptions = {
+  navigate?: () => void;
+  run?: ActionsUi["run"];
+  onHistory?(): void;
+  name?: (s: AttentionSession) => string;
   notifications?: NotificationDelivery;
   storage?: LocalStorage;
   onSelect(ev: FirehoseEvent): void;
@@ -81,11 +85,17 @@ export function createAttention(options: AttentionOptions) {
     class: "attention-strip",
     "aria-label": "Needs you status",
   });
-  const rows = el("div", { class: "attention-rows" });
+  const preferenceWarning = el("div", { class: "error", role: "status" });
   const status = el("p", { class: "dim", role: "status" });
-  let history = false;
-  const working = el("button", { "aria-pressed": "true" }, "Working set");
-  const historyButton = el("button", { "aria-pressed": "false" }, "History");
+  const modes = ["Current", "Snoozed", "Older"] as const;
+  let mode: typeof modes[number] = "Current";
+  const tabs = modes.map(label => {
+    const b = el("button", {type:"button"}, label);
+    b.onclick = () => { if (mode !== label) { mode = label; render(); options.navigate?.(); } };
+    return b;
+  });
+  const historyButton = el("button", {type:"button"}, "All history");
+  historyButton.onclick = () => options.onHistory?.();
   const search = el("input", {
     type: "search",
     placeholder: "Search sessions and reasons…",
@@ -113,38 +123,30 @@ export function createAttention(options: AttentionOptions) {
     if (s.repo_id) return projectName(s.repo_id, resolved(options.labels?.project, s.repo_id)).label;
     return "";
   };
-  working.addEventListener("click", () => {
-    history = false;
-    render();
-  });
-  historyButton.addEventListener("click", () => {
-    history = true;
-    render();
-  });
   search.addEventListener("input", render);
   source.addEventListener("change", render);
   workspace.addEventListener("change", render);
   const filters = el(
     "div",
     { class: "attention-filters" },
-    working,
-    historyButton,
+    ...tabs,
     search,
     source,
     workspace,
+    options.onHistory ? historyButton : null,
   );
   const root = el(
     "section",
     { class: "attention-inbox" },
     el("h2", {}, "Needs you"),
     filters,
-    notifyButton,
-    notificationStatus,
+    preferenceWarning,
     status,
-    rows,
+    el("details", {class:"request-settings"}, el("summary", {}, "Desktop notifications"), notifyButton, notificationStatus),
   );
   let connected = true;
   let fresh = false;
+  let checkedAt: number | undefined;
   let disposed = false;
   let epoch = 0;
   let inFlight: Promise<void> | null = null;
@@ -215,82 +217,30 @@ export function createAttention(options: AttentionOptions) {
   const keyOf = (s: AttentionSession) => sessionRefKey(s.source, s.id);
   /** Names of the whole snapshot, so two sessions with one title can be told apart. */
   let names: (readonly [string, string])[] = [];
-  const nameOf = (s: AttentionSession) => disambiguateSessionLabel(keyOf(s), sessionName(s), names);
-  function row(s: AttentionSession) {
-    const evidence = s.pending ?? s.last;
-    const inspectButton = el(
-      "button",
-      { "data-key": `inspect:${episodeKey(s)}` },
-      "Inspect evidence",
-    );
-    inspectButton.addEventListener(
-      "click",
-      () => void inspect(evidence.event_id),
-    );
-    const sessionButton = el(
-      "button",
-      { "data-key": `history:${episodeKey(s)}` },
-      "Session history",
-    );
-    sessionButton.addEventListener("click", () =>
-      options.onOpenSession(s.id, s.source),
-    );
-    const current = !!s.pending && pendingNow(s, Date.now());
-    const snooze = current
-      ? el(
-          "button",
-          { "data-key": `snooze:${episodeKey(s)}` },
-          prefs.snoozed(episodeKey(s)) ? "Unsnooze" : "Snooze 15 minutes",
-        )
-      : null;
-    snooze?.addEventListener("click", () => {
-      const key = episodeKey(s);
-      if (prefs.snoozed(key)) prefs.unsnooze(key);
-      else prefs.snooze(key);
-      render();
-    });
-    return el(
-      "article",
-      { class: "attention-row" },
-      el("h3", {}, nameOf(s)),
-      el("p", { class: "dim" }, `${s.agent || s.source} · ${s.source}`),
-      idChip(s.id),
-      el(
-        "p",
-        {},
-        repoName(s) || whereName(s) || "Worktree unknown",
-      ),
-      el(
-        "p",
-        { class: "dim" },
-        `Worktree: ${whereName(s) || "unknown"}`,
-      ),
-      el(
-        "p",
-        { class: "attention-kind" },
-        s.pending
-          ? s.pending.kind === "request"
-            ? "Request captured"
-            : "Session failure captured"
-          : "Activity captured",
-      ),
-      el("p", {}, evidence.summary || "Captured activity"),
-      el(
-        "p",
-        { class: "dim" },
-        `${formatAge(Math.max(0, Date.now() - eventTime(evidence)))} ago · ${s.pending ? (current ? "No later resolution captured" : "Older than 24 hours · not counted as needing you") : s.state}`,
-      ),
-      el(
-        "p",
-        { class: "dim" },
-        `${!Number.isFinite(eventTime(s.last)) || Date.now() - eventTime(s.last) > 30 * 60_000 ? "Stale observation · current state unknown" : "Last observed"} · ${formatAge(Math.max(0, Date.now() - Date.parse(s.last_observed_at ?? s.last.observed_at)))} ago`,
-      ),
-      s.uncertainty ? el("p", { class: "dim" }, s.uncertainty) : null,
-      inspectButton,
-      sessionButton,
-      snooze,
-    );
+  const nameOf = (s: AttentionSession) => options.name?.(s) ?? disambiguateSessionLabel(keyOf(s), sessionName(s), names);
+  function toggleSnooze(s: AttentionSession) {
+    if (!s.pending || !pendingNow(s, Date.now()) || disposed) return;
+    const key = episodeKey(s);
+    if (prefs.snoozed(key)) prefs.unsnooze(key);
+    else prefs.snooze(key);
+    render();
   }
+  const queue = createBoard(options.onOpenSession, {
+    navigate: options.navigate,
+    name: nameOf, toggleSnooze, run: options.run,
+    snoozed: s => prefs.snoozed(episodeKey(s)),
+    requests: {
+      inspect: id => void inspect(id),
+      location: s => {
+        const place = whereName(s);
+        return [repoName(s), place && "Worktree: " + place].filter(Boolean).join(" · ") || "Worktree unknown";
+      },
+      empty: () => search.value || workspace.value || source.value ? "No matching requests." :
+        mode === "Current" ? "No current requests or failures." : mode === "Older" ? "No older requests." : "No snoozed requests.",
+    },
+  });
+  root.insertBefore(queue.root, status);
+  queue.activate();
   function render() {
     const restore = keepFocus(root);
     const restoreStrip = keepFocus(strip);
@@ -301,9 +251,9 @@ export function createAttention(options: AttentionOptions) {
     notificationStatus.textContent =
       notificationMessage ||
       "Desktop notifications are opt-in and require this app to stay open.";
-    clear(rows);
+    preferenceWarning.textContent = prefs.warning || "";
     clear(strip);
-    names = snapshot.sessions.map((s) => [keyOf(s), sessionName(s)] as const);
+    if (!options.name) names = snapshot.sessions.map((s) => [keyOf(s), sessionName(s)] as const);
     // One freshness rule for who needs you: an old episode stays listed but is not counted.
     const pending = snapshot.sessions.filter((s) => s.pending && pendingNow(s, Date.now()));
     const snoozed = pending.filter((s) => prefs.snoozed(episodeKey(s))).length;
@@ -332,8 +282,7 @@ export function createAttention(options: AttentionOptions) {
       ),
       doctor,
     );
-    working.setAttribute("aria-pressed", String(!history));
-    historyButton.setAttribute("aria-pressed", String(history));
+    tabs.forEach((b,i) => b.setAttribute("aria-pressed", String(modes[i] === mode)));
     function choices(
       select: HTMLSelectElement,
       values: string[],
@@ -346,67 +295,22 @@ export function createAttention(options: AttentionOptions) {
       for (const v of [...new Set(values)].filter(Boolean).sort())
         select.append(el("option", { value: v }, text(v)));
       select.value = value;
+      if (select.selectedIndex < 0) select.selectedIndex = 0;
     }
-    choices(
-      source,
-      snapshot.sessions.map((s) => s.source),
-      "All sources",
-    );
-    const nameById = new Map(snapshot.sessions.map((s) => [where(s), whereName(s)]));
-    choices(workspace, snapshot.sessions.map(where), "All worktrees", (v) => nameById.get(v) || v);
+    const requests = snapshot.sessions.filter(s => !!s.pending);
+    choices(source, requests.map(s => s.source), "All sources");
+    const places = new Map(requests.map(s => [where(s), whereName(s)]));
+    choices(workspace, [...places.keys()], "All worktrees", id => places.get(id) || id);
     const term = search.value.trim().toLocaleLowerCase();
-    const rank = (s: AttentionSession) =>
-      s.pending
-        ? !pendingNow(s, Date.now())
-          ? 3
-          : prefs.snoozed(episodeKey(s))
-            ? 2
-            : s.pending.kind === "request"
-              ? 0
-              : 1
-        : 4;
-    const all = snapshot.sessions
-      .filter(
-        (s) =>
-          (history ||
-            s.pending ||
-            (s.state !== "done" &&
-              Date.now() - eventTime(s.last) < 30 * 60_000)) &&
-          (!source.value || source.value === s.source) &&
-          (!workspace.value || workspace.value === where(s)) &&
-          [
-            s.id,
-            s.title,
-            s.source,
-            s.agent,
-            s.repo,
-            where(s),
-            s.pending?.summary,
-            s.last.summary,
-          ]
-            .join(" ")
-            .toLocaleLowerCase()
-            .includes(term),
-      )
-      .sort(
-        (a, b) =>
-          rank(a) - rank(b) ||
-          eventTime(b.last) - eventTime(a.last) ||
-          a.id.localeCompare(b.id),
-      );
-    for (const s of all) rows.append(row(s));
-    if (prefs.warning)
-      rows.prepend(el("p", { class: "error", role: "status" }, prefs.warning));
-    if (!all.length)
-      rows.append(
-        el(
-          "p",
-          { class: "dim" },
-          snapshot.sessions.length
-            ? "No sessions match this view."
-            : "No sessions captured yet.",
-        ),
-      );
+    const now = Date.now();
+    const sessions = requests.filter(s => {
+      const group = !pendingNow(s, now) ? "Older" : prefs.snoozed(episodeKey(s)) ? "Snoozed" : "Current";
+      return mode === group && (!source.value || source.value === s.source) &&
+        (!workspace.value || workspace.value === where(s)) &&
+        (!term || [nameOf(s), s.id, s.title, s.agent, s.source, s.cwd, repoName(s), where(s), whereName(s),
+          s.pending?.summary, s.last.summary].join(" ").toLocaleLowerCase().includes(term));
+    });
+    queue.update({ ...snapshot, sessions }, now, fresh);
     restore();
     restoreStrip();
   }
@@ -457,6 +361,7 @@ export function createAttention(options: AttentionOptions) {
       applied++;
       snapshot = result;
       fresh = true;
+      checkedAt = Date.now();
       options.onSessions?.(result.sessions);
       const keys = new Set(
         snapshot.sessions.filter((s) => s.pending).map(episodeKey),
@@ -559,7 +464,20 @@ export function createAttention(options: AttentionOptions) {
     }, ACTIVITY_DEBOUNCE_MS);
   }
   schedulePoll(DEFAULT_POLL_MS);
+  const position = () => ({ mode, query: search.value, source: source.value, workspace: workspace.value, board: queue.position() });
   return {
+    position,
+    selectedRef: queue.selectedRef,
+    follow: queue.follow,
+    restorePosition(p: ReturnType<typeof position>) {
+      mode = p.mode;
+      search.value = p.query;
+      source.value = p.source;
+      workspace.value = p.workspace;
+      render();
+      queue.restorePosition(p.board);
+      if (!queue.root.querySelector(".entry")) search.focus({preventScroll:true});
+    },
     root,
     strip,
     refresh,
@@ -585,6 +503,9 @@ export function createAttention(options: AttentionOptions) {
     },
     /** The strip's count (pending, not snoozed). */
     count: () => needing,
+    currentSnapshot: () => ({ snapshot, fresh, checkedAt }),
+    toggleSnooze,
+    snoozed: (s: AttentionSession) => !!s.pending && prefs.snoozed(episodeKey(s)),
     /** Per project: sessions that need you (pending, not snoozed) and sessions working now, from the last snapshot. */
     byProject(current: (id: string) => string = (id) => id): Map<string, { needs: number; active: number }> {
       const out = new Map<string, { needs: number; active: number }>();

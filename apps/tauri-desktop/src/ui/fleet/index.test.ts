@@ -917,7 +917,7 @@ describe("Fleet host encodings", () => {
     await panel.activate();
     expect(q(".fleet-enc").map((b) => b.textContent)).toEqual(["List", "Lanes", "Events"]);
     expect(q(".fleet-views .more-btn")).toHaveLength(1);
-    expect(q(".fleet-views .more-item").map((b) => [b.textContent, b.getAttribute("data-enc")])).toEqual([["Strata", "strata"], ["Patches", "ecosystem"]]);
+    expect(q(".fleet-views .more-item").map((b) => [b.textContent, b.getAttribute("data-enc")])).toEqual([["Recurring errors", "strata"], ["Patches", "ecosystem"]]);
     const bare = setup();
     expect(bare.q(".fleet-enc")).toHaveLength(2);
     expect(bare.q(".more-btn")).toHaveLength(0);
@@ -933,7 +933,7 @@ describe("Fleet host encodings", () => {
     expect(q(".fleet-enc[aria-selected='true']")).toHaveLength(0);
     // The tablist stays reachable: exactly one tab keeps the tab stop while a More view shows.
     expect(q(".fleet-enc[tabindex='0']")).toHaveLength(1);
-    expect(q(".more-btn")[0]!.textContent).toContain("Strata");
+    expect(q(".more-btn")[0]!.textContent).toContain("Recurring errors");
     expect(q(".more-item[data-enc='strata']")[0]!.getAttribute("aria-checked")).toBe("true");
     expect(q(".fleet-hint")[0]!.hidden).toBe(true);
     q(".more-item[data-enc='ecosystem']")[0]!.click();
@@ -1827,7 +1827,7 @@ describe("fork aria labels", () => {
 describe("Fleet Events host", () => {
   test("ENCODINGS lists the host encodings last", async () => {
     const { ENCODINGS } = await import("./model");
-    expect([...ENCODINGS]).toEqual(["map", "dwell", "matrix", "lanes", "airspace", "strata", "ecosystem", "events"]);
+    expect([...ENCODINGS]).toEqual(["map", "dwell", "matrix", "lanes", "airspace", "strata", "ecosystem", "events", "board"]);
   });
 
   test("clicking Events mounts the host, activates once and presses the button; leaving detaches and deactivates", async () => {

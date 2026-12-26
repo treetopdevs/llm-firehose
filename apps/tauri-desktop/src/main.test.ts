@@ -48,6 +48,8 @@ test("All projects (Fleet) is the landing view; live and the attention strip rem
   expect(document.querySelector(".nav-btn.active")?.getAttribute("data-panel")).toBe("fleet");
   expect(document.querySelector(".nav-btn.active")?.textContent).toBe("All projects");
   expect(document.querySelector(".content .fleet")).not.toBeNull();
+  expect(document.querySelector(".fleet-enc[aria-selected=true]")?.textContent).toBe("Board");
+  expect(document.querySelector(".fleet-body .coord")).not.toBeNull();
   // The strip is folded into the sidebar: Needs you is an item, not a bar above the window.
   expect(document.querySelector(".attention-strip")).toBeNull();
   const btn = (n: string) =>
@@ -275,6 +277,7 @@ type Boot = {
 let tracked: Boot["keydownListeners"] = [];
 
 type BootOpts = {
+  report?: unknown;
   // Leaves the first-run onboarding overlay up.
   firstRun?: boolean;
   sessions?: unknown[]; repos?: unknown[] | (() => unknown[] | Promise<unknown[]>); snapshots?: Record<string, unknown>; attentionSessions?: unknown[];
@@ -326,6 +329,7 @@ async function boot(opts: BootOpts = {}): Promise<Boot> {
     if (p === "/attention/event" && opts.attentionEvent) return json(await opts.attentionEvent(u.searchParams.get("id") ?? ""));
     if (p === "/attention") return json({ sessions: opts.attentionSessions ?? [], warnings: opts.attentionWarnings ?? [], ...(opts.attentionGaps ? { gaps: opts.attentionGaps } : {}) });
     if (p === "/sessions") { await opts.sessionsHold?.p; return json(opts.sessions ?? []); }
+    if (p.endsWith("/autopsy") && opts.report) return json(opts.report);
     if (p.startsWith("/sessions/")) return json(opts.sessionEvents ?? scoreFixture);
     if (p === "/events") return json(opts.events ?? []);
     if (p === "/workspace-graph/repos") return json(typeof opts.repos === "function" ? await opts.repos() : opts.repos ?? []);
@@ -464,12 +468,14 @@ const attn = (id: string) => {
 test("F6: openSession outside the resolver membership replaces the context; inside keeps parents", async () => {
   const b = await boot({
     sessions: [sessionRow("X"), sessionRow("Y")],
-    attentionSessions: [attn("X"), attn("Y")],
+    attentionSessions: [needy("X",undefined), needy("Y",undefined)],
   });
   const { scope } = b;
   const cell = { where: "w", agent: "codex", label: "l" };
   const openHistory = async (id: string) => {
     b.go("attention");
+    await vi.waitFor(() => expect(document.querySelectorAll(".coord .entry")).toHaveLength(2));
+    document.querySelector<HTMLButtonElement>(`.coord .entry[data-key$="${id}"]`)!.click();
     await vi.waitFor(() => expect(document.querySelector(`[data-key^="history:"][data-key*="${id}"]`)).not.toBeNull());
     document.querySelector<HTMLElement>(`[data-key^="history:"][data-key*="${id}"]`)!.click();
   };
@@ -481,7 +487,7 @@ test("F6: openSession outside the resolver membership replaces the context; insi
   expect(scope.get().worktree).toBeUndefined();
   expect(scope.get().cell).toBeUndefined();
   expect(b.active()).toBe("session");
-  expect(tabOn("score")).toBe(true);
+  expect(tabOn("summary")).toBe(true);
   scope.set({ project: "A", worktree: "wA", window: "live" });
   await openHistory("Y");
   expect(scope.get()).toMatchObject({ project: "A", worktree: "wA", session: { id: "Y", source: "codex" } });
@@ -928,6 +934,9 @@ const openFleetRows = (): void => {
 
 test("landing: one repository lands on All projects and stays there", async () => {
   const b = await boot({ worktrees: [wtRow()] });
+  await vi.waitFor(() => expect(document.querySelector(".coord")?.textContent).toContain("No sessions"));
+  expect(fleetEnc("board").getAttribute("aria-selected")).toBe("true");
+  fleetEnc("map").click();
   await vi.waitFor(() => expect(document.querySelector(".fleet-row")).not.toBeNull());
   await new Promise((r) => setTimeout(r, 0));
   expect(b.active()).toBe("fleet");
@@ -936,6 +945,7 @@ test("landing: one repository lands on All projects and stays there", async () =
 test("landing: two repositories land on All projects and never move; a later visit to Project stays on Project", async () => {
   const b = await boot({ worktrees: twoRepos() });
   await vi.waitFor(() => expect(document.querySelector(".content .fleet")).not.toBeNull());
+  fleetEnc("map").click();
   await vi.waitFor(() => expect(document.querySelectorAll(".fleet-row").length).toBeGreaterThan(1));
   expect(b.active()).toBe("fleet");
   // The landing never opened Project, so nothing of its was started and then aborted.
@@ -984,6 +994,7 @@ test("landing: a failed first load lands on All projects and a later recovery do
 
 test("landing: an older daemon (404) lands on All projects", async () => {
   const b = await boot({ worktreesStatus: 404 });
+  fleetEnc("map").click();
   await vi.waitFor(() => expect(document.querySelector(".fleet-unsupported")).not.toBeNull());
   expect(b.active()).toBe("fleet");
 });
@@ -1006,10 +1017,161 @@ test("Escape: Project ascends to Fleet when there is more than one repository; F
   expect(b.active()).toBe("fleet");
 });
 
+test("Board and Needs you share snoozes and keep duplicate titles distinct", async () => {
+  const sessions = [needy("one","repoA",{title:"Audio"}),needy("two","repoA",{title:"Audio"})];
+  const b=await boot({attentionSessions:sessions});
+  await vi.waitFor(()=>expect(document.querySelectorAll(".coord .entry")).toHaveLength(2));
+  const titles=[...document.querySelectorAll(".coord .entry strong")].map(n=>n.textContent);
+  expect(new Set(titles).size).toBe(2);
+  document.querySelector<HTMLButtonElement>('.coord [data-key="snooze"]')!.click();
+  expect(document.querySelector(".coord")?.textContent).toContain("1 pending");
+  b.go("attention");
+  expect(document.querySelector(".coord .entry strong")?.textContent).toBe(titles[1]);
+  [...document.querySelectorAll<HTMLButtonElement>(".attention-filters button")].find(b=>b.textContent==="Snoozed")!.click();
+  expect(document.querySelector(".coord aside")?.textContent).toContain("Unsnooze");
+  b.nav("fleet").click();
+  fleetEnc("map").click();
+  await vi.waitFor(()=>expect(document.querySelectorAll(".fleet-need")).toHaveLength(1));
+});
+
+test("Back and Forward restore individual Board selections, filters and focus through Summary",async()=>{
+  const b=await boot({attentionSessions:[needy("one",undefined,{title:"Mixer one"}),needy("two",undefined,{title:"Mixer two"})]});
+  const entries=()=>document.querySelectorAll<HTMLButtonElement>(".coord .entry");
+  await vi.waitFor(()=>expect(entries()).toHaveLength(2));
+  const search=document.querySelector<HTMLInputElement>(".coord input")!;
+  search.value="Mixer";
+  search.dispatchEvent(new Event("input"));
+  document.querySelector<HTMLButtonElement>('[data-key="Catch up"]')!.click();
+  await settle();
+  entries()[1].click();
+  await settle();
+  const chosen=document.querySelector(".coord aside h2")!.textContent;
+  document.querySelector<HTMLElement>(".coord .board")!.scrollTop=83;
+  document.querySelector<HTMLButtonElement>('.coord [data-key="Open session"]')!.click();
+  await settle();
+  expect(b.active()).toBe("session");
+  const back=()=>document.querySelector<HTMLButtonElement>(".toolbar-back")!.click();
+  back();
+  await settle();
+  expect(document.querySelector(".coord .catchup")).not.toBeNull();
+  expect(document.querySelector(".coord aside h2")?.textContent).toBe(chosen);
+  expect(document.querySelector(".coord .board")?.scrollTop).toBe(83);
+  expect(document.activeElement).toBe(entries()[1]);
+  back();
+  await settle();
+  expect(document.querySelector(".coord aside h2")?.textContent).not.toBe(chosen);
+  expect(search.value).toBe("Mixer");
+  document.querySelector<HTMLButtonElement>(".toolbar-forward")!.click();
+  await settle();
+  expect(document.querySelector(".coord aside h2")?.textContent).toBe(chosen);
+});
+
+test("two Back steps from a file restore the earlier turn and then the searched Board, Forward restores the file filter",async()=>{
+  const turn={index:1,events:2,state:"ended",first_time:iso(NOW),asked:[],tools:[],steps:[]};
+  const b=await boot({attentionSessions:[needy("audio",undefined,{title:"Fix echo"})],report:{
+    session_id:"audio",sources:["codex"],last_time:iso(NOW),events:4,turns:[turn,{...turn,index:2}],
+    files:[{path:"src/mixer.ts",calls:1,turns:[1]}],errors:[],unknowns:[],end:{state:"turn_end_captured",open_calls:0}
+  }});
+  await vi.waitFor(()=>expect(document.querySelector(".coord .entry")).not.toBeNull());
+  const search=document.querySelector<HTMLInputElement>(".coord input")!;
+  search.value="echo";
+  search.dispatchEvent(new Event("input"));
+  const click=(selector:string)=>document.querySelector<HTMLButtonElement>(selector)!.click();
+  click('.coord [data-key="Open session"]');
+  await settle();
+  click('[aria-label="Previous turn"]');
+  document.querySelector<HTMLElement>(".summary-file")!.focus();
+  click(".summary-file");
+  await settle();
+  const query=()=>document.querySelector<HTMLInputElement>(".files input[type=search]")!.value;
+  expect(query()).toBe("src/mixer.ts");
+  click(".toolbar-back");
+  await settle();
+  expect(document.querySelector<HTMLSelectElement>(".session-summary select")?.value).toBe("1");
+  expect(document.activeElement?.classList.contains("summary-file")).toBe(true);
+  click(".toolbar-back");
+  await settle();
+  expect(b.active()).toBe("fleet");
+  expect(search.value).toBe("echo");
+  expect(document.activeElement).toBe(document.querySelector(".coord .entry"));
+  click(".toolbar-forward");
+  await settle();
+  click(".toolbar-forward");
+  await settle();
+  expect(query()).toBe("src/mixer.ts");
+});
+
+test("Board, Needs you and History follow the same source-qualified selection without changing project scope",async()=>{
+  const a=needy("same",undefined,{source:"claude-code",title:"Video"});
+  const b=await boot({attentionSessions:[a,needy("same",undefined,{title:"Audio"})]});
+  await vi.waitFor(()=>expect(document.querySelectorAll(".coord .entry")).toHaveLength(2));
+  const scope=b.scope.get();
+  document.querySelectorAll<HTMLButtonElement>(".coord .entry")[1].click();
+  await settle();
+  b.go("attention");
+  await settle();
+  expect(document.querySelector(".coord aside h2")?.textContent).toBe("Audio");
+  expect(b.scope.get()).toBe(scope);
+  b.nav("transcripts").click();
+  await settle();
+  expect(document.querySelector(".thread-row[aria-current]")?.textContent).toContain("Audio");
+  expect(b.urls.some(u=>u.endsWith("/sessions/same?view=transcript&source=codex"))).toBe(true);
+});
+
+test("Room mode masks the shell without changing scope, capture, or navigation and returns focus to Board",async()=>{
+  const b=await boot({attentionSessions:[needy("secret-id",undefined,{title:"Private session"})]});
+  await vi.waitFor(()=>expect(document.querySelector(".coord .entry")).not.toBeNull());
+  const before=b.scope.get();
+  const button=document.querySelector<HTMLButtonElement>('.coord [data-key="Room mode"]')!;
+  button.focus();
+  button.click();
+  const room=document.querySelector<HTMLDialogElement>("dialog.room[open]")!;
+  expect(room.textContent).toContain("1 waiting");
+  expect(room.innerHTML).not.toContain("secret-id");
+  expect(room.innerHTML).not.toContain("Private session");
+  expect(document.querySelector(".shell")?.hasAttribute("inert")).toBe(true);
+  document.dispatchEvent(new KeyboardEvent("keydown",{key:",",metaKey:true,bubbles:true}));
+  document.dispatchEvent(new KeyboardEvent("keydown",{key:"?",bubbles:true}));
+  expect(b.active()).toBe("fleet");
+  expect(document.querySelector(".legend")).toBeNull();
+  const click=(text:string)=>[...room.querySelectorAll("button")].find(b=>b.textContent===text)!.click();
+  click("Exit room mode");
+  expect(document.querySelector("dialog.room[open]")).toBeTruthy();
+  click("Show full app");
+  expect(document.querySelector(".shell")?.hasAttribute("inert")).toBe(false);
+  expect(document.activeElement).toBe(button);
+  expect(b.scope.get()).toBe(before);
+  expect(b.urls.some(u=>u.includes("/sessions/"))).toBe(false);
+  document.dispatchEvent(new KeyboardEvent("keydown",{key:"R",shiftKey:true,bubbles:true}));
+  expect(document.querySelector("dialog.room[open]")).toBeTruthy();
+  click("Exit room mode");
+  click("Show full app");
+});
+
+test("Board opens the selected source-qualified session from the shared snapshot", async () => {
+  const b = await boot({ attentionSessions: [needy("audio", "repoA", { title: "Fix echo" })] });
+  expect(fleetEnc("board").getAttribute("aria-selected")).toBe("true");
+  await vi.waitFor(() => expect(document.querySelector(".coord aside h2")?.textContent).toBe("Fix echo"));
+  document.querySelector<HTMLButtonElement>('.coord [data-key="Open session"]')!.click();
+  expect(b.active()).toBe("session");
+  expect(b.scope.get().session).toMatchObject({ id: "audio", source: "codex" });
+  expect(tabOn("summary")).toBe(true);
+  expect(b.urls.some(url=>url.endsWith("/sessions/audio/autopsy?source=codex"))).toBe(true);
+  expect(timelineCalls(b,"audio")).toBe(0);
+  expect(applies()).toBe(false);
+  tabBtn("score").click();
+  expect(applies()).toBe(true);
+  expect(timelineCalls(b,"audio")).toBe(1);
+  expect(document.querySelector(".session-pending")?.textContent).toContain("may I run this?");
+  b.scope.narrow({session:{id:"audio",source:"claude-code"}});
+  expect(document.querySelector(".session-pending")?.textContent).not.toContain("may I run this?");
+});
+
 test("Fleet descents carry the window; row, fork and need open project, sessions (project+worktree) and score", async () => {
   const win = { from: NOW - 86_400_000, to: NOW - 3_600_000 };
   const b = await boot({ worktrees: twoRepos(), sessions: [sessionRow("s-n1")], attentionSessions: [needy("s-n1", "repoA", { worktree_id: "wt-open" })] });
   await vi.waitFor(() => expect(b.active()).toBe("fleet"));
+  fleetEnc("map").click();
   await vi.waitFor(() => expect(document.querySelector(".fleet-need")).not.toBeNull());
   b.scope.set({ project: "repoA", window: win });
   const label = (r: Element) => r.querySelector(".fleet-row-label")!.textContent!;
@@ -1039,6 +1201,7 @@ test("Fleet descents carry the window; row, fork and need open project, sessions
 test("Escape from Sessions reached by a Fleet fork widens to the worktree list, then Fleet (not stuck on Sessions)", async () => {
   const b = await boot({ worktrees: twoRepos() });
   await vi.waitFor(() => expect(b.active()).toBe("fleet"));
+  fleetEnc("map").click();
   await vi.waitFor(() => expect(document.querySelector(".fleet-disclose")).not.toBeNull());
   openFleetRows();
   await vi.waitFor(() => expect(document.querySelector(".fleet-fork")).not.toBeNull());
@@ -1076,6 +1239,7 @@ test("Fleet is inert off-screen: keys, stream reconnects and events cause no req
 test("Fleet labels rows from attention when /worktrees is a 404, and says so", async () => {
   const b = await boot({ worktreesStatus: 404, attentionSessions: [needy("s-f1", "repoZ")] });
   b.nav("fleet").click();
+  fleetEnc("map").click();
   await vi.waitFor(() => expect(document.querySelector(".fleet-row-label")).not.toBeNull());
   expect(document.querySelector(".fleet-row-label")!.textContent).toBe("name-repoZ");
   expect(document.querySelector(".fleet-unsupported")).not.toBeNull();
@@ -1158,10 +1322,10 @@ test("tab keyboard: ArrowRight, End and Home move the selected tab, focus and th
   expect(document.activeElement).toBe(document.querySelector(".session-views .more-btn"));
   tabBtn("score").focus();
   press("Home");
-  expect(tabOn("score")).toBe(true);
-  expect(document.activeElement?.id).toBe("session-tab-score");
+  expect(tabOn("summary")).toBe(true);
+  expect(document.activeElement?.id).toBe("session-tab-summary");
   expect(visiblePanels()).toHaveLength(1);
-  expect(visiblePanels()[0]!.id).toBe("session-panel-score");
+  expect(visiblePanels()[0]!.id).toBe("session-panel-summary");
 });
 
 test("the tab is remembered per session across nav away and back; openers naming no tab land on Score", async () => {
@@ -1271,13 +1435,13 @@ test("empty scope: every tab opens without error or session fetch and says no se
   expect(errors).not.toHaveBeenCalled();
 });
 
-test("Use in Evidence Court opens the Court tab with the event id carried over", async () => {
+test("Check a claim opens the Court tab with the event id carried over", async () => {
   const ev = scoreFixture[0];
   const b = await boot({ events: [ev] });
   b.go("live");
   await vi.waitFor(() => expect(document.querySelector(".feed-row")).not.toBeNull());
   document.querySelector<HTMLElement>(".feed-row")!.click();
-  const offer = [...document.querySelectorAll<HTMLButtonElement>("aside.detail button")].find((x) => x.textContent === "Use in Evidence Court")!;
+  const offer = [...document.querySelectorAll<HTMLButtonElement>("aside.detail button")].find((x) => x.textContent === "Check a claim")!;
   expect(offer).toBeTruthy();
   offer.click();
   expect(tabOn("court")).toBe(true);
@@ -1351,6 +1515,7 @@ test("transport: mounted once in the toolbar, same node across navigation, no bo
 
 test("transport: always present, live only where consumed; the window persists while inert", async () => {
   const b = await boot({ worktrees: [wtRow()] });
+  fleetEnc("map").click();
   const { TRANSPORT_PANELS } = await import("./main");
   expect([...TRANSPORT_PANELS].sort()).toEqual(["fleet", "project", "session"]);
   for (const n of ["fleet", "project", "session"]) {
@@ -1466,6 +1631,7 @@ test("transport: preset carry rules", async () => {
     attentionSessions: [needy("s-n1", "repoA", { worktree_id: "wt-open" })],
   });
   await vi.waitFor(() => expect(b.active()).toBe("fleet"));
+  fleetEnc("map").click();
   await vi.waitFor(() => expect(document.querySelector(".fleet-need")).not.toBeNull());
   tpPreset("24h").click();
   const win = b.scope.get().window;
@@ -1555,6 +1721,7 @@ test("transport: Escape and ArrowLeft in body-appended inputs leave scope unchan
 test("transport: a mouse click blurs the button so Project and Fleet keys still act", async () => {
   const b = await boot({ worktrees: twoRepos() });
   await vi.waitFor(() => expect(b.active()).toBe("fleet"));
+  fleetEnc("map").click();
   await vi.waitFor(() => expect(fleetRows().length).toBe(2));
   tpPreset("8h").focus();
   mouseClick(tpPreset("8h"));
@@ -1573,6 +1740,7 @@ test("transport: a mouse click blurs the button so Project and Fleet keys still 
 test("transport: older daemon (404) mounts, presets work, no extra /worktrees requests", async () => {
   const b = await boot({ worktreesStatus: 404, attentionSessions: [needy("s-f1", "repoZ")] });
   b.nav("fleet").click();
+  fleetEnc("map").click();
   await vi.waitFor(() => expect(document.querySelector(".fleet-row-label")).not.toBeNull());
   expect(document.querySelector(".fleet-unsupported")).not.toBeNull();
   // The row above is drawn from /attention, which can land before the launch reads of /worktrees
@@ -2137,14 +2305,9 @@ test("names not ids: the scope crumb names a session the sessions list has loade
 });
 
 test("names not ids: the attention inbox feeds the directory, so the lens head is named", async () => {
-  const attn = (id: string, extra: Record<string, unknown>) => ({
-    id, source: "codex", agent: "codex", events: 1, state: "working",
-    last: { event_id: "e", source: "codex", kind: "activity", summary: "", time: iso(NOW - 1000), observed_at: iso(NOW - 1000) },
-    ...extra,
-  });
-  const b = await boot({ attentionSessions: [attn(TITLED, { title: "Fix login bug" })] });
+  const b = await boot({ attentionSessions: [needy(TITLED, undefined, { title: "Fix login bug" })] });
   b.go("attention");
-  await vi.waitFor(() => expect(document.querySelector(".attention-row h3")?.textContent).toBe("Fix login bug"));
+  await vi.waitFor(() => expect(document.querySelector(".coord .entry strong")?.textContent).toBe("Fix login bug"));
   b.scope.narrow({ session: { id: TITLED, source: "codex" } });
   b.nav("session").click();
   expect(document.querySelector(".session-lens-head .session-lens-name")?.textContent).toBe("Fix login bug");
@@ -2218,6 +2381,7 @@ test("Fleet keys are listed and live only while Fleet is the active view", async
   const b = await boot({ worktrees: twoRepos() });
   const { listKeys } = await import("./keys");
   await vi.waitFor(() => expect(b.active()).toBe("fleet"));
+  fleetEnc("map").click();
   await vi.waitFor(() => expect(document.querySelector(".fleet-row")).not.toBeNull());
   expect(listKeys().some((r) => r.scope === "fleet")).toBe(true);
   const onFleet = new KeyboardEvent("keydown", { key: "1", bubbles: true, cancelable: true });
@@ -2270,6 +2434,7 @@ test("? opens the legend with Project lane keys, then Fleet keys after navigatin
   press("?");
   expect(legendOpen()).toBe(0);
   b.nav("fleet").click();
+  fleetEnc("map").click();
   await vi.waitFor(() => expect(document.querySelector(".fleet-row")).not.toBeNull());
   press("?");
   expect(here()).toContain("select a project row by number");
@@ -2309,6 +2474,7 @@ test("Escape closes the legend and restores focus to an SVG opener", async () =>
 test("Escape with the legend open does not ascend scope; keys 1, n and Space do not reach the panel", async () => {
   const b = await boot({ worktrees: twoRepos() });
   await vi.waitFor(() => expect(b.active()).toBe("fleet"));
+  fleetEnc("map").click();
   await vi.waitFor(() => expect(document.querySelector(".fleet-row")).not.toBeNull());
   b.nav("project").click();
   b.scope.narrow({ project: "repoA" });
@@ -2370,7 +2536,7 @@ test("? panel context: Doctor has no panel keys, Session lists score keys, Proje
 // Fleet host encodings and the alias router (slice 14, T4)
 // ---------------------------------------------------------------------------
 
-// A tab (List, Lanes, Events) or, for Strata and Patches, an item of the More menu (MS-9).
+// A tab (Board, List, Lanes, Events) or, for Strata and Patches, an item of the More menu (MS-9).
 const fleetEnc = (e: string) => document.querySelector<HTMLButtonElement>(`.fleet-enc[data-enc=${e}], .fleet-views .more-item[data-enc=${e}]`)!;
 
 test("go('strata') lands on Fleet with Strata pressed and its own heading in the body", async () => {
@@ -2378,20 +2544,21 @@ test("go('strata') lands on Fleet with Strata pressed and its own heading in the
   b.go("strata");
   expect(b.active()).toBe("fleet");
   expect(fleetEnc("strata").getAttribute("aria-checked")).toBe("true");
-  expect(document.querySelector(".fleet-views .more-btn")!.textContent).toContain("Strata");
-  expect(document.querySelector(".fleet-body .strata h2")?.textContent).toBe("Session stratigraphy");
+  expect(document.querySelector(".fleet-views .more-btn")!.textContent).toContain("Recurring errors");
+  expect(document.querySelector(".fleet-body .strata h2")?.textContent).toBe("Recurring errors across sessions");
   expect(document.querySelector(".fleet-body .ecosystem")).toBeNull();
 });
 
-test("go('ecosystem') lands on Fleet Patches; leaving it removes the panel", async () => {
+test("the legacy Patches route opens File map in Files and can return to path activity", async () => {
   const b = await boot({ worktrees: [wtRow()] });
+  expect(fleetEnc("ecosystem")).toBeNull();
   b.go("ecosystem");
-  expect(b.active()).toBe("fleet");
-  expect(fleetEnc("ecosystem").textContent).toBe("Patches");
-  expect(fleetEnc("ecosystem").getAttribute("aria-checked")).toBe("true");
-  expect(document.querySelector(".fleet-body .ecosystem h2")?.textContent).toBe("Patch ecosystem");
-  fleetEnc("map").click();
+  expect(b.active()).toBe("files");
+  expect(document.querySelector(".files .ecosystem h2")?.textContent).toBe("File map");
+  const activity = [...document.querySelectorAll<HTMLButtonElement>(".files button")].find(b=>b.textContent==="Activity by session")!;
+  activity.click();
   expect(document.querySelector(".ecosystem")).toBeNull();
+  expect(activity.getAttribute("aria-pressed")).toBe("true");
 });
 
 test("go('workspace') lands on the Project Graph chip", async () => {
@@ -2411,8 +2578,6 @@ test("transport follows (panel, encoding): Fleet drawn encodings, Project chips,
     expect(applies(), e).toBe(true);
   }
   fleetEnc("strata").click();
-  expect(applies()).toBe(false);
-  fleetEnc("ecosystem").click();
   expect(applies()).toBe(false);
   fleetEnc("lanes").click();
   expect(applies()).toBe(true);
@@ -2540,7 +2705,7 @@ test("onEvent gating: the feed refreshes only on Fleet Events, once per animatio
   const rowsNow = () => document.querySelectorAll(".feed-row").length;
   const flushFrames = () => { const f = frames.splice(0); f.forEach((cb) => cb()); };
   b.nav("fleet").click();
-  for (const e of ["map", "lanes", "strata", "ecosystem"]) {
+  for (const e of ["map", "lanes", "strata"]) {
     fleetEnc(e).click();
     frames.length = 0;
     sendEvent(b, feedEvent(`g-${e}`));
@@ -2683,11 +2848,11 @@ test("Transcripts opens a readable conversation straight from the sidebar", asyn
   expect(panel.textContent).not.toContain("Run <script>");
 });
 
-test("nav puts Transcripts above the projects list", async () => {
+test("nav puts History above the projects list", async () => {
   const b = await boot({ repos: [repoOf("r1"), repoOf("r2")] });
   await vi.waitFor(() => expect(document.querySelectorAll(".nav-project")).toHaveLength(2));
   const labels = [...document.querySelectorAll(".sidebar .nav-btn > .nav-label")].map((x) => x.textContent);
-  expect(labels.slice(0, 3)).toEqual(["Needs you", "All projects", "Transcripts"]);
+  expect(labels.slice(0, 3)).toEqual(["Needs you", "All projects", "History"]);
   expect(labels.filter((l) => ["Files", "Doctor", "Settings"].includes(l!))).toEqual(["Files", "Doctor", "Settings"]);
   // Levels are not sidebar entries: Fleet, Worktree and Session are gone.
   for (const level of ["Fleet", "Worktree", "Session"]) expect(labels).not.toContain(level);
@@ -2875,6 +3040,7 @@ test("navigation cancels actions: an open menu, a pending confirmation, and a pr
 test("Fleet shares the one controller: its fork menu renders in the shell-owned host", async () => {
   const b = await boot({ worktrees: twoRepos(), repos: [] });
   await vi.waitFor(() => expect(b.active()).toBe("fleet"));
+  fleetEnc("map").click();
   await vi.waitFor(() => expect(document.querySelector(".fleet-disclose")).not.toBeNull());
   openFleetRows();
   await vi.waitFor(() => expect(document.querySelector(".fleet-fork")).not.toBeNull());
@@ -3143,10 +3309,10 @@ describe("detail pane ownership and stale inspection (slice 17 T4)", () => {
       attentionEvent: (id) => new Promise((r) => gates.set(id, r)),
     });
     b.go("attention");
-    await vi.waitFor(() => expect(document.querySelectorAll("[data-key^='inspect:']").length).toBe(2));
-    const [first, second] = [...document.querySelectorAll<HTMLElement>("[data-key^='inspect:']")];
-    first.click();
-    second.click();
+    await vi.waitFor(() => expect(document.querySelectorAll(".coord .entry")).toHaveLength(2));
+    document.querySelector<HTMLElement>("[data-key^='inspect:']")!.click();
+    document.querySelectorAll<HTMLButtonElement>(".coord .entry")[1].click();
+    document.querySelector<HTMLElement>("[data-key^='inspect:']")!.click();
     await vi.waitFor(() => expect(gates.size).toBe(2));
     const ids = [...gates.keys()];
     gates.get(ids[1])!({ ...fixture[0], summary: "SECOND" });
@@ -3163,7 +3329,7 @@ describe("detail pane ownership and stale inspection (slice 17 T4)", () => {
 describe("attention worktree names resolve against the session's own repo (slice 17 trust pass)", () => {
   const WT = "a".repeat(64);
   const rows = () => [wtRow({ worktree_id: WT, label: "/w/alpha-open" }), wtRow({ repo_id: "repoB", worktree_id: "wt-b", label: "/w/beta" })];
-  const cardText = () => document.querySelector(".attention-row")?.textContent ?? "";
+  const cardText = () => document.querySelector(".coord .entry")?.textContent ?? "";
   test("an unscoped inbox names the known worktree", async () => {
     const b = await boot({ worktrees: rows(), attentionSessions: [needy("s-1", "repoA", { worktree_id: WT })] });
     await vi.waitFor(() => expect(b.active()).toBe("fleet"));
@@ -3216,6 +3382,7 @@ describe("history: back, forward, scroll and focus", () => {
   const settle = () => new Promise((r) => setTimeout(r, 0));
   const toProject = async (b: Boot) => {
     await vi.waitFor(() => expect(b.active()).toBe("fleet"));
+    fleetEnc("map").click();
     await vi.waitFor(() => expect(fleetRows().length).toBe(2));
     await settle();
     const head = fleetRows()[0].querySelector<HTMLElement>(".fleet-row-head")!;
@@ -3308,6 +3475,7 @@ describe("history: back, forward, scroll and focus", () => {
   test("a place's scroll position is put back when the user returns to it", async () => {
     const b = await boot({ worktrees: twoRepos() });
     await vi.waitFor(() => expect(b.active()).toBe("fleet"));
+    fleetEnc("map").click();
     await vi.waitFor(() => expect(fleetRows().length).toBe(2));
     await settle();
     const fleet = document.querySelector<HTMLElement>(".content .fleet")!;
@@ -3328,6 +3496,7 @@ describe("history: back, forward, scroll and focus", () => {
 test("a scroll event queued by clearing the content does not erase the mark of the place being restored", async () => {
   const b = await boot({ worktrees: twoRepos() });
   await vi.waitFor(() => expect(b.active()).toBe("fleet"));
+  fleetEnc("map").click();
   await vi.waitFor(() => expect(fleetRows().length).toBe(2));
   await new Promise((r) => setTimeout(r, 0));
   const fleet = document.querySelector<HTMLElement>(".content .fleet")!;
@@ -3382,6 +3551,7 @@ describe("select, open, back (inspector)", () => {
   const backBtn = () => document.querySelector<HTMLElement>(".toolbar-back")!;
   const ready = async (b: Boot) => {
     await vi.waitFor(() => expect(b.active()).toBe("fleet"));
+    fleetEnc("map").click();
     await vi.waitFor(() => expect(fleetRows().length).toBe(2));
     await settle();
   };
@@ -3397,8 +3567,12 @@ describe("select, open, back (inspector)", () => {
     expect(b.active()).toBe("fleet");
     expect(b.scope.get().project).toBeUndefined();
     await settle();
-    expect(backBtn().getAttribute("aria-disabled")).toBe("true");
     expect(document.activeElement).not.toBe(pane().querySelector("h2"));
+    // Switching from Board to List added one place. Selecting a row added none.
+    backBtn().click();
+    await settle();
+    expect(fleetEnc("board").getAttribute("aria-selected")).toBe("true");
+    expect(backBtn().getAttribute("aria-disabled")).toBe("true");
   });
 
   test("the inspector's Open button and a double click open the project, which is a history stop; Back restores the selection", async () => {
@@ -3525,6 +3699,7 @@ describe("select, open, back (inspector)", () => {
     for (const tick of intervals) tick();
     await settle();
     b.nav("fleet").click();
+    fleetEnc("map").click();
     await vi.waitFor(() => expect(fleetRows().length).toBe(2));
     await settle();
     headOf(0).click();
@@ -3655,6 +3830,7 @@ describe("select, open, back (inspector)", () => {
   test("opening a needs-you chip from the inspector lands on Score with the pane closed, not on a stale inspector", async () => {
     const b = await boot({ worktrees: twoRepos(), sessions: [sessionRow("s-n1")], attentionSessions: [needy("s-n1", "repoA", { worktree_id: "wt-open" })] });
     await ready(b);
+    fleetEnc("map").click();
     await vi.waitFor(() => expect(document.querySelector(".fleet-need")).not.toBeNull());
     document.querySelector<HTMLElement>(".fleet-need")!.click();
     expect(pane().getAttribute("data-inspector")).toBe("session");
@@ -3841,6 +4017,7 @@ describe("Project's Sessions view (MS-9)", () => {
 
 test("a worktree row of All projects selected, opened and Back again is selected and focused", async () => {
   const b = await boot({ worktrees: twoRepos(), sessions: [sessionRow("s-n1")], attentionSessions: [needy("s-n1", "repoA", { worktree_id: "wt-open" })] });
+  fleetEnc("map").click();
   await vi.waitFor(() => expect(document.querySelector(".fleet-fork")).not.toBeNull());
   await new Promise((r) => setTimeout(r, 0));
   const child = () => document.querySelector<HTMLElement>(".fleet-fork")!;
@@ -3859,6 +4036,7 @@ test("a gone selection falls to the nearest drawn row and never opens a collapse
   const wts = (repo: string, label: string) => [wtRow({ repo_id: repo, worktree_id: `${repo}-w1`, label: `/w/${label}1` }), wtRow({ repo_id: repo, worktree_id: `${repo}-w2`, label: `/w/${label}2` })];
   const opts = { worktrees: [...wts("pa", "a"), ...wts("pb", "b"), ...wts("pc", "c")] as unknown[] };
   const b = await boot(opts);
+  fleetEnc("map").click();
   await vi.waitFor(() => expect(fleetRows().length).toBe(3));
   await new Promise((r) => setTimeout(r, 0));
   const disclosure = (): string[] => [...document.querySelectorAll<HTMLElement>(".fleet-disclose")].map((d) => d.getAttribute("aria-expanded")!);
@@ -3953,6 +4131,7 @@ test("toolbar: the view switcher of the shown panel is hosted in the toolbar and
 
 test("toolbar: the range is one pop-up control; Escape closes it and returns focus without leaving the place", async () => {
   const b = await boot({ worktrees: twoRepos() });
+  fleetEnc("map").click();
   const trigger = document.querySelector<HTMLButtonElement>(".transport-trigger")!;
   const pop = document.querySelector<HTMLElement>(".transport-pop")!;
   expect(trigger.getAttribute("aria-expanded")).toBe("false");
@@ -4039,6 +4218,7 @@ test("narrow window: the sidebar overlay closes on a scrim click and on Escape",
 test("narrow window: Escape closes the sidebar overlay and leaves the selection under it alone", async () => {
   vi.stubGlobal("matchMedia", () => ({ matches: true, addEventListener: () => {}, removeEventListener: () => {} }));
   await boot({ worktrees: twoRepos() });
+  fleetEnc("map").click();
   await vi.waitFor(() => expect(document.querySelectorAll(".fleet-row").length).toBe(2));
   await flush();
   const head = document.querySelector<HTMLElement>(".fleet-row .fleet-row-head") ?? document.querySelector<HTMLElement>(".fleet-row")!;

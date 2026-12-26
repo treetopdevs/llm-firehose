@@ -19,6 +19,15 @@ describe("places", () => {
 });
 
 describe("history", () => {
+  test("explicit selections within a view survive identity rewrites",()=>{
+    const h=createHistory<string>();
+    h.record(fleet,"first");
+    h.record(fleet,"second",true);
+    h.rewrite(p=>p);
+    expect(h.back()?.state).toBe("first");
+    expect(h.forward()?.state).toBe("second");
+  });
+
   test("record pushes a new place and only updates the state of the same place", () => {
     const h = createHistory<number>();
     expect(h.record(fleet, 1)).toBe(true);

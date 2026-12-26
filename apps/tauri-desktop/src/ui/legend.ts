@@ -49,6 +49,7 @@ export function localScopesFor(ctx: PanelContext): ReadonlySet<string> {
     case "sessions":
       return new Set(["rows and cards"]);
     case "session":
+      if (ctx.tab === "summary") return new Set(["session tabs", LOCAL.moreMenu.scope]);
       // The score's step and play keys act only on the Score tab; the other tabs own just the tab strip.
       return new Set(ctx.tab === undefined || ctx.tab === "score" ? ["session tabs", "score", "score track", "time window", LOCAL.moreMenu.scope] : ["session tabs", "time window", LOCAL.moreMenu.scope]);
     default:

@@ -10,11 +10,11 @@ import { isFailure, needYouCount } from "../../needs";
 import { liveSessions, sessionKey } from "../dwell/model";
 import { IDLE_AFTER_MS, isIdleWorker, orderLanes } from "../project/model";
 
-export type Encoding = "map" | "dwell" | "matrix" | "lanes" | "airspace" | "strata" | "ecosystem" | "events";
-export const ENCODINGS: readonly Encoding[] = ["map", "dwell", "matrix", "lanes", "airspace", "strata", "ecosystem", "events"];
+export type Encoding = "map" | "dwell" | "matrix" | "lanes" | "airspace" | "strata" | "ecosystem" | "events" | "board";
+export const ENCODINGS: readonly Encoding[] = ["map", "dwell", "matrix", "lanes", "airspace", "strata", "ecosystem", "events", "board"];
 /** Encodings whose body is a hosted lens panel rather than a Fleet drawing. */
-export type HostEncoding = "strata" | "ecosystem" | "events";
-export const isHostEncoding = (e: Encoding): e is HostEncoding => e === "strata" || e === "ecosystem" || e === "events";
+export type HostEncoding = "strata" | "ecosystem" | "events" | "board";
+export const isHostEncoding = (e: Encoding): e is HostEncoding => e === "strata" || e === "ecosystem" || e === "events" || e === "board";
 
 /** One glyph per worktree state; Project and Fleet share the vocabulary. */
 export { FORK_GLYPH, IDLE_MARK };
@@ -110,6 +110,8 @@ export interface FleetRow {
 export interface FleetOrder { rows: string[]; forks: Record<string, string[]> }
 
 export interface FleetInput {
+  snoozed?: (s: AttentionSession) => boolean;
+  name?: (s: AttentionSession) => string;
   /** undefined when /worktrees is unavailable. */
   worktrees: readonly WorktreeLifetimeView[] | undefined;
   sessions: readonly AttentionSession[];
@@ -354,6 +356,7 @@ export function buildFleet(input: FleetInput): FleetResult {
   };
   const unattributed: AttentionSession[] = [];
   for (const { s, since, last } of seen) {
+    if (s.pending && input.snoozed?.(s)) continue;
     const pending = !!s.pending;
     const rowId = s.repo_id || (pending ? NOREPO_KEY : undefined);
     if (rowId === undefined) { unattributed.push(s); continue; }
@@ -365,7 +368,7 @@ export function buildFleet(input: FleetInput): FleetResult {
       a.needs.push({
         key: sessionKey(s), id: s.id, source: s.source, repoId: rowId,
         ...(s.worktree_id ? { worktreeId: s.worktree_id } : {}),
-        label: sessionName(s), dwellMs: Math.max(0, now - since), failed: isFailure(s), summary: s.pending?.summary ?? "",
+        label: input.name?.(s) ?? sessionName(s), dwellMs: Math.max(0, now - since), failed: isFailure(s), summary: s.pending?.summary ?? "",
       });
     } else if (s.state === "working") {
       a.working++;

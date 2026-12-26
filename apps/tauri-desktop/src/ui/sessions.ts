@@ -94,6 +94,7 @@ export function createSessions(
   onSelectSession: (ref: SessionRef) => void = () => {},
   opts: WorktreeOptions = {},
 ): SessionsPanel {
+  const displayName = directory?.name ?? sessionName;
   const readAttention = (signal?: AbortSignal): Promise<AttentionSnapshot> => (opts.inbox?.read ? opts.inbox.read(signal) : attention(signal));
   const listBox = el("div", { class: "sessions-list", tabindex: "-1", "aria-label": "Sessions" });
   const eventsBox = el("div", { class: "sessions-events" });
@@ -320,7 +321,7 @@ export function createSessions(
     historyRef = source === undefined ? { id } : { id, source };
     clear(eventsBox);
     const named = headingSubject(id, known.get(id), source);
-    eventsBox.append(el("p", { class: "dim" }, `loading ${named ? sessionName(named) : `session ${shortId(id)}`}…`));
+    eventsBox.append(el("p", { class: "dim" }, `loading ${named ? displayName(named) : `session ${shortId(id)}`}…`));
     try {
       // Arriving from the graph, dwell or lanes, the list may not have loaded yet:
       // fetch the summary alongside the history so the heading is the name, not the id.
@@ -387,6 +388,7 @@ export function createSessions(
   function sessionHeading(id: string, summary: SessionSummary | undefined, source: string | undefined, count: number): HTMLElement {
     const s = headingSubject(id, summary, source) ?? directory?.lookup({ id, source });
     const ref = sessionRefLabel({ id, source }, s);
+    if (s) ref.label = displayName(s);
     const where = s ? sessionWhere(s) : { label: "", full: undefined };
     const facts = [source || s?.source, where.label, s?.first_time ? `started ${formatClock(s.first_time)}` : "", `${count} events`].filter(Boolean);
     return el(
@@ -407,7 +409,7 @@ export function createSessions(
     const row = el(
       "div",
       { class: "band-row", style: `--hue:${sessionHue(s.id)}` },
-      el("span", { class: "cell name", title: s.title ? sessionName(s) : "" }, sessionName(s)),
+      el("span", { class: "cell name", title: s.title ? displayName(s) : "" }, displayName(s)),
       el("span", { class: "cell spark", "aria-hidden": "true" }, sparkline(buckets, scale)),
       el("span", { class: `cell age${timeKnown ? "" : " unknown"}`, ...(timeKnown ? {} : { title: NO_TIME_REASON }) }, age),
       el(
@@ -430,7 +432,7 @@ export function createSessions(
     const subRow = el("div", { class: "session-sub" }, el("span", { class: "session-facts", title: where.full ?? "" }, facts.join(" · ")));
     if (onOpenScore) {
       // The score replays this one session; the row itself still opens the list.
-      const score = el("button", { class: "score-open", "aria-label": `open score for ${sessionName(s)}`, title: "replay this session as a score" }, "score");
+      const score = el("button", { class: "score-open", "aria-label": `open score for ${displayName(s)}`, title: "replay this session as a score" }, "score");
       score.addEventListener("click", (e) => {
         e.stopPropagation();
         onOpenScore(s.id, s.source);
@@ -438,7 +440,7 @@ export function createSessions(
       subRow.append(score);
     }
     if (onOpenLoops) {
-      const loops = el("button", { class: "loops-open", "aria-label": `open loops for ${sessionName(s)}` }, "loops");
+      const loops = el("button", { class: "loops-open", "aria-label": `open recurring errors for ${displayName(s)}` }, "errors");
       loops.addEventListener("click", (e) => { e.stopPropagation(); onOpenLoops(s.id, s.source); });
       subRow.append(loops);
     }
@@ -449,7 +451,7 @@ export function createSessions(
         tabindex: "0",
         // A group, not a button: it holds the Score, Loops and id controls, and a button's children are presentational.
         role: "group",
-        "aria-label": `open ${sessionName(s)}, ${status.label}`,
+        "aria-label": `open ${displayName(s)}, ${status.label}`,
         "data-id": s.id,
         "data-key": sessionRefKey(s.source, s.id),
         ...(s.source ? { "data-source": s.source } : {}),
@@ -474,7 +476,7 @@ export function createSessions(
     const key = sessionRefKey(s.source, s.id);
     onSelectOpen(item, { select: () => pick(key), open }, { self: true, siblings: () => [...listBox.querySelectorAll(ITEMS)] });
     pickables.set(key, () => ({
-      kind: "session", key, title: sessionName(s),
+      kind: "session", key, title: displayName(s),
       status: status.needs
         ? { word: "needs you", mark: NEEDS_MARK, needs: true }
         : status.unknown

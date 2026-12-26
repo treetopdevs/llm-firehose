@@ -1,19 +1,24 @@
-import { sessions, sessionTranscript, type SessionSummary } from "../api";
+import { sessions, sessionTranscript, type SessionSummary, type AttentionSession } from "../api";
+import type { SessionDirectory } from "../session-directory";
 import { el } from "../dom";
 import { failureMessage } from "../errors";
 import { formatClock, sessionName, sessionWhere } from "../format";
-import { sameSession, selectSession, type ScopeStore } from "../scope";
+import { sessionRefKey, sameSession, selectSession, type ScopeStore } from "../scope";
 import { messageRow, transcriptError, transcriptNotice } from "./score/transcript";
 
 const PAGE = 60;
 const date = new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric", year: "numeric" });
 const button = (label: string) => el("button", { type: "button" }, label);
 
-export function createTranscripts(store: ScopeStore, openScore: (id: string, source: string) => void) {
-  const search = el("input", { type: "search", placeholder: "Find a thread or project", "aria-label": "Find a thread or project" });
+export function createTranscripts(store: ScopeStore, openScore: (id: string, source: string) => void, names?: SessionDirectory, openSummary?: (id: string, source: string) => void, snapshot?: () => readonly AttentionSession[]) {
+  const name = names?.name ?? sessionName;
+  const search = el("input", { type: "search", placeholder: "Search sessions, agents or paths", "aria-label": "Search sessions, agents or paths" });
   const threads = el("div", { class: "thread-list", role: "group", "aria-label": "Conversation threads" });
   const refreshButton = button("Refresh");
   const title = el("strong", { class: "thread-title" });
+  const summary = button("Open summary");
+  summary.className = "thread-summary";
+  const source = el("select", { "aria-label": "Filter history by source" });
   const score = button("Open Score");
   const previous = el("button", { type: "button", "aria-label": "Previous message" }, "Previous");
   const play = button("Play");
@@ -26,16 +31,17 @@ export function createTranscripts(store: ScopeStore, openScore: (id: string, sou
   const status = el("div", { role: "status", class: "dim" });
   const list = el("ol", { class: "thread-messages" });
   const reader = el("section", { class: "score-transcript", "aria-label": "Chat transcript" },
-    el("div", { class: "thread-head" }, title, score), controls, status, list);
+    el("div", { class: "thread-head" }, title, score, summary), controls, status, list);
   const root = el("section", { class: "transcripts" },
-    el("div", { class: "thread-head" }, el("h2", { tabindex: "-1" }, "Transcripts"), refreshButton),
-    el("div", { class: "thread-layout" }, el("div", { class: "thread-picker" }, search, threads), reader));
+    el("div", { class: "thread-head" }, el("h2", { tabindex: "-1" }, "History"), refreshButton),
+    el("div", { class: "thread-layout" }, el("div", { class: "thread-picker" }, search, source, threads), reader));
 
   let directory: SessionSummary[] = [];
   let selected: SessionSummary | undefined;
   let listing: AbortController | undefined;
   let reading: AbortController | undefined;
   let timer: ReturnType<typeof setInterval> | undefined;
+  const positions = new Map<string, number>();
   let index = 0;
   let limit = PAGE;
 
@@ -50,6 +56,7 @@ export function createTranscripts(store: ScopeStore, openScore: (id: string, sou
     if (!row) return;
     list.children[index]?.removeAttribute("aria-current");
     index = i;
+    if (selected) positions.set(sessionRefKey(selected.source, selected.id), i);
     row.setAttribute("aria-current", "true");
     position.textContent = `${i + 1} / ${list.childElementCount}`;
     previous.disabled = i === 0;
@@ -74,6 +81,7 @@ export function createTranscripts(store: ScopeStore, openScore: (id: string, sou
     timer = setInterval(() => mark(index + 1), Number(pace.value) * 1000);
   };
   pace.onchange = pause;
+  summary.onclick = () => { if (selected) openSummary?.(selected.id, selected.source); };
   score.onclick = () => { if (selected) openScore(selected.id, selected.source); };
 
   function clearReader() {
@@ -84,14 +92,19 @@ export function createTranscripts(store: ScopeStore, openScore: (id: string, sou
     title.textContent = status.textContent = "";
     list.replaceChildren();
     list.scrollTop = 0;
-    controls.hidden = score.hidden = true;
+    controls.hidden = score.hidden = summary.hidden = true;
   }
 
   async function read(s: SessionSummary) {
     clearReader();
     selected = s;
-    title.textContent = sessionName(s);
+    title.textContent = name(s);
     score.hidden = false;
+    summary.hidden = !openSummary;
+    if (s.source !== "codex" && s.source !== "claude-code") {
+      status.textContent = "Chat playback is unavailable for this source. Open the session to review captured activity.";
+      return;
+    }
     status.textContent = "Loading captured messages…";
     const ctl = reading = new AbortController();
     try {
@@ -105,24 +118,31 @@ export function createTranscripts(store: ScopeStore, openScore: (id: string, sou
       list.append(rows);
       status.textContent = transcriptNotice(lines.length, s.source, lines.filter(line => line.omitted).length);
       controls.hidden = lines.length < 2;
-      mark(0);
+      mark(Math.min(lines.length - 1, positions.get(sessionRefKey(s.source, s.id)) ?? 0));
     } catch (err) {
       if (!ctl.signal.aborted) status.textContent = transcriptError(err);
     }
   }
 
-  function drawThreads() {
+  function matchesFilters(s: SessionSummary) {
     const needle = search.value.trim().toLowerCase();
-    const matches = needle ? directory.filter(s =>
-      [sessionName(s), s.source, s.cwd, s.repo, s.id].join(" ").toLowerCase().includes(needle)) : directory;
+    return (!source.value || source.value === s.source) && (!needle ||
+      [name(s), s.source, s.agent, s.cwd, s.repo, s.id, s.last_summary, s.state_reason].join(" ").toLowerCase().includes(needle));
+  }
+  function drawThreads() {
+    const matches = directory.filter(matchesFilters);
+    if (selected && !matches.includes(selected)) {
+      clearReader();
+      status.textContent = "Select a session to review it.";
+    }
     threads.replaceChildren();
-    if (!matches.length) threads.append(el("p", { class: "dim" }, directory.length ? "No matching threads." : "No Claude or Codex threads yet."));
+    if (!matches.length) threads.append(el("p", { class: "dim" }, directory.length ? "No matching sessions." : "No sessions captured yet."));
     for (const s of matches.slice(0, limit)) {
       const when = new Date(s.last_time);
       const location = [s.agent || s.source, sessionWhere(s).label].filter(Boolean).join(" · ");
       const stamp = Number.isFinite(+when) ? `${date.format(when)} · ${formatClock(s.last_time)}` : "";
       const row = el("button", { type: "button", class: "thread-row" },
-        el("strong", {}, sessionName(s)), el("span", { class: "dim" }, location), el("span", { class: "dim" }, stamp));
+        el("strong", {}, name(s)), el("span", { class: "dim" }, location), el("span", { class: "dim" }, stamp));
       if (sameSession(selected, s)) row.setAttribute("aria-current", "true");
       row.onclick = () => {
         threads.querySelector("[aria-current]")?.removeAttribute("aria-current");
@@ -133,7 +153,7 @@ export function createTranscripts(store: ScopeStore, openScore: (id: string, sou
       threads.append(row);
     }
     if (matches.length > limit) {
-      const more = button("Show more threads");
+      const more = button("Show more sessions");
       more.onclick = () => {
         const first = limit;
         limit += PAGE;
@@ -151,35 +171,61 @@ export function createTranscripts(store: ScopeStore, openScore: (id: string, sou
     threads.replaceChildren();
   }
 
-  async function refresh() {
-    const ref = store.get().session ?? selected;
+  const visit = () => ({
+    ref: selected && {id:selected.id,source:selected.source},
+    index, query:search.value, source:source.value, limit, scroll:threads.scrollTop, messageScroll:list.scrollTop,
+  });
+  async function refresh(saved?: ReturnType<typeof visit>, preferred?: import("../scope").SessionRef) {
+    const ref = saved?.ref ?? preferred ?? store.get().session ?? selected;
     deactivate();
+    if(saved){
+      search.value=saved.query;
+      limit=saved.limit;
+      if(saved.ref)positions.set(sessionRefKey(saved.ref.source,saved.ref.id),saved.index);
+    }
     const ctl = listing = new AbortController();
-    threads.textContent = "Loading threads…";
-    search.disabled = true;
+    threads.textContent = "Loading sessions…";
+    source.disabled = search.disabled = true;
     try {
       const all = await sessions(ctl.signal);
       if (ctl.signal.aborted) return;
-      directory = all.filter(s => s.source === "codex" || s.source === "claude-code");
+      names?.remember(all);
+      // /sessions can collapse equal ids from different sources. Recover those
+      // identities from the existing attention snapshot without a second scan.
+      const byKey = new Map(all.map(s => [sessionRefKey(s.source, s.id), s]));
+      for (const s of snapshot?.() ?? []) {
+        const key = sessionRefKey(s.source, s.id);
+        const known = byKey.get(key);
+        byKey.set(key, { ...s, first_time: "", last_time: s.last.time, ...known,
+          last_summary: s.last.summary || known?.last_summary, state_reason: s.pending?.summary ?? known?.state_reason });
+      }
+      directory = [...byKey.values()].sort((a,b) => Date.parse(b.last_time) - Date.parse(a.last_time));
+      const prior = saved?.source ?? source.value;
+      source.replaceChildren(el("option", {value:""}, "All sources"));
+      for (const value of [...new Set(directory.map(s => s.source))].sort()) source.append(el("option",{value},value));
+      source.value = prior;
+      if (source.selectedIndex < 0) source.selectedIndex = 0;
       const current = ref && directory.find(s => s.id === ref.id && (!ref.source || s.source === ref.source));
       if (current && directory.indexOf(current) >= PAGE) {
         directory.splice(directory.indexOf(current), 1);
         directory.unshift(current);
       }
-      search.disabled = false;
-      search.value = "";
-      limit = PAGE;
-      const target = current || directory[0];
-      if (target) void read(target);
+      source.disabled = search.disabled = false;
+      const target = current && matchesFilters(current) ? current : directory.find(matchesFilters);
+      if (target) void read(target).then(()=>{
+        if(saved && !ctl.signal.aborted && selected===current)list.scrollTop=saved.messageScroll;
+      });
       drawThreads();
-      threads.scrollTop = 0;
-      threads.querySelector("[aria-current]")?.scrollIntoView({ block: "nearest" });
+      threads.scrollTop = saved?.scroll ?? 0;
+      const row=threads.querySelector<HTMLElement>("[aria-current]");
+      if(saved)(row??search).focus({preventScroll:true});
+      else row?.scrollIntoView({ block: "nearest" });
     } catch (err) {
-      if (!ctl.signal.aborted) threads.textContent = failureMessage("load threads", err);
+      if (!ctl.signal.aborted) threads.textContent = failureMessage("load sessions", err);
     }
   }
 
-  search.oninput = () => { limit = PAGE; drawThreads(); threads.scrollTop = 0; };
+  source.onchange = search.oninput = () => { limit = PAGE; drawThreads(); threads.scrollTop = 0; };
   refreshButton.onclick = () => void refresh();
-  return { root, refresh, deactivate };
+  return { root, refresh, deactivate, position:visit };
 }

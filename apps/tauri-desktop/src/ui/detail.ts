@@ -156,7 +156,7 @@ export function renderDetail(pane: HTMLElement, ev: FirehoseEvent | null, onClos
   close.addEventListener("click", onClose);
 
   if (offerEvidence && ev.id) {
-    const offer = el("button", {}, "Use in Evidence Court");
+    const offer = el("button", {}, "Check a claim");
     offer.addEventListener("click", () => offerEvidence(ev.id));
     sections.push(offer);
   }

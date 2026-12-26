@@ -42,6 +42,24 @@ beforeEach(() => {
   ]);
   api.capturedEvent.mockResolvedValue(captured);
 });
+test("following a summary path keeps exact matches separate from similarly named files and restores the inspected row", async()=>{
+  api.fileSessions.mockResolvedValue([row,{...row,path:row.path+".bak"}]);
+  const panel=createFiles();
+  document.body.append(panel.root);
+  await panel.refresh("sessions",{query:row.path,exact:true,page:0,shared:false});
+  expect(panel.root.querySelectorAll("article")).toHaveLength(1);
+  const inspect=panel.root.querySelector<HTMLButtonElement>("article button")!;
+  inspect.focus();
+  const saved=panel.position();
+  panel.deactivate();
+  await panel.refresh("sessions",saved);
+  expect(document.activeElement).toBe(panel.root.querySelector("article button"));
+  const filter=panel.root.querySelector("input")!;
+  filter.value="src/";
+  filter.dispatchEvent(new Event("input"));
+  expect(panel.root.querySelectorAll("article")).toHaveLength(2);
+});
+
 test("scoped activity loads explicitly and shows shared recorded scopes without claiming conflicts", async () => {
   const panel = createFiles();
   document.body.append(panel.root);

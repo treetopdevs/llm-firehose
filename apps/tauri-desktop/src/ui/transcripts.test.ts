@@ -20,6 +20,64 @@ afterEach(() => {
   vi.resetAllMocks();
 });
 
+test("History includes other agents, opens their summary, and keeps conversation position and search", async()=>{
+  vi.mocked(sessions).mockResolvedValue([thread("audio"),thread("audio","opencode")]);
+  vi.mocked(sessionTranscript).mockResolvedValue([...lines]);
+  const open=vi.fn();
+  const panel=createTranscripts(createScope(),vi.fn(),undefined,open);
+  await panel.refresh();
+  expect(panel.root.querySelectorAll(".thread-row")).toHaveLength(2);
+  panel.root.querySelector<HTMLButtonElement>('[aria-label="Next message"]')!.click();
+  const search=panel.root.querySelector("input")!;
+  search.value="audio";
+  search.dispatchEvent(new Event("input"));
+  panel.deactivate();
+  await panel.refresh();
+  expect(search.value).toBe("audio");
+  expect(panel.root.querySelector("li[aria-current]")?.textContent).toContain("Good morning");
+  panel.root.querySelectorAll<HTMLButtonElement>(".thread-row")[1].click();
+  expect(sessionTranscript).toHaveBeenCalledTimes(2);
+  panel.root.querySelector<HTMLButtonElement>(".thread-summary")!.click();
+  expect(open).toHaveBeenCalledWith("audio","opencode");
+});
+
+test("History restores source-qualified records missing from sessions and clears unrelated chat on filtering",async()=>{
+  vi.mocked(sessions).mockResolvedValue([thread("shared")]);
+  vi.mocked(sessionTranscript).mockResolvedValue([...lines]);
+  const extra={id:"shared",source:"opencode",state:"working",events:1,last:{event_id:"e",kind:"activity",summary:"testing audio",time:when,source:"opencode",observed_at:when}};
+  const panel=createTranscripts(createScope(),vi.fn(),undefined,vi.fn(),()=>[extra]);
+  await panel.refresh();
+  const input=panel.root.querySelector("input")!;
+  input.value="testing audio";
+  input.dispatchEvent(new Event("input"));
+  expect(panel.root.querySelectorAll(".thread-row")).toHaveLength(1);
+  expect(panel.root.querySelector(".thread-row")?.textContent).toContain("opencode");
+  expect(panel.root.textContent).not.toContain("Good morning");
+  expect(sessionTranscript).toHaveBeenCalledTimes(1);
+});
+
+test("two visits to History keep separate session, message, search and focus",async()=>{
+  vi.mocked(sessions).mockResolvedValue([thread("audio"),thread("video")]);
+  vi.mocked(sessionTranscript).mockResolvedValue([...lines]);
+  const panel=createTranscripts(createScope(),vi.fn());
+  document.body.append(panel.root);
+  await panel.refresh();
+  const search=panel.root.querySelector("input")!;
+  search.value="audio";
+  search.dispatchEvent(new Event("input"));
+  panel.root.querySelector<HTMLButtonElement>('[aria-label="Next message"]')!.click();
+  const saved=panel.position();
+  search.value="video";
+  search.dispatchEvent(new Event("input"));
+  panel.root.querySelector<HTMLButtonElement>(".thread-row")!.click();
+  await panel.refresh(saved);
+  expect(search.value).toBe("audio");
+  expect(panel.root.querySelector("li[aria-current]")?.textContent).toContain("Good morning");
+  expect(document.activeElement).toBe(panel.root.querySelector(".thread-row"));
+  panel.deactivate();
+  panel.root.remove();
+});
+
 test("opens the scoped thread across pages and ignores a superseded response", async () => {
   const store = createScope();
   store.narrow({ session: { id: "older", source: "claude-code" } });

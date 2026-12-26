@@ -1,0 +1,154 @@
+#app:has(> dialog.room[open]) > :not(.room) {
+  visibility: hidden;
+}
+dialog.room::backdrop {
+  background: var(--bg);
+}
+dialog.room {
+  position: fixed;
+  inset: 0;
+  margin: 0;
+  border: 0;
+  padding: 0;
+  width: 100vw;
+  max-width: none;
+  height: 100dvh;
+  max-height: none;
+  background: var(--bg);
+  color: var(--text);
+  font-family: var(--font-sans);
+  font-variant-numeric: tabular-nums;
+  overflow: auto;
+  --signal: var(--ok);
+}
+.room[data-state="waiting"] {
+  --signal: var(--needs);
+}
+.room[data-state="offline"] {
+  --signal: var(--text-dim);
+}
+.room [hidden] {
+  display: none;
+}
+.room-frame {
+  box-sizing: border-box;
+  min-height: 100%;
+  padding: clamp(18px, 4vmin, 64px) 5vw;
+  display: flex;
+  flex-direction: column;
+  gap: 4vmin;
+  font-size: clamp(15px, 1.55vw, 36px);
+}
+.room header,
+.room-brand,
+.room-controls,
+.room-context,
+.room-confirm div {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.8em;
+}
+.shell[data-titlebar="overlay"] ~ .room header {
+  padding-left: 80px;
+}
+.room-brand {
+  margin-right: auto;
+  font-weight: 650;
+}
+.room-brand span,
+.room-context,
+.room-privacy {
+  color: var(--text-dim);
+  font-weight: 450;
+}
+.room-signal {
+  color: var(--signal);
+}
+.room-signal::before {
+  content: "";
+  display: inline-block;
+  width: 0.55em;
+  height: 0.55em;
+  margin-right: 0.4em;
+  background: currentColor;
+  border-radius: 50%;
+}
+.room button {
+  color: var(--text);
+  background: var(--bg-panel);
+  border: 1px solid var(--text-dim);
+  border-radius: 0.45em;
+  font: inherit;
+  padding: 0.55em 0.85em;
+  cursor: pointer;
+}
+.room button:hover,
+.room button:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 3px;
+}
+.room-main {
+  margin: auto 0;
+}
+.room h1 {
+  margin: 0;
+  color: var(--signal);
+  font-size: min(12vw, 17vh);
+  line-height: 1.08;
+  letter-spacing: -0.045em;
+  overflow-wrap: anywhere;
+}
+.room[data-state="quiet"] h1, .room[data-state="offline"] h1 {
+  font-size: min(8vw, 14vh);
+}
+.room-age {
+  font-size: clamp(24px, 4.1vw, 9vh);
+  line-height: 1.25;
+  margin-top: 0.2em;
+}
+.room-question {
+  margin-top: 0.5em;
+  font-size: clamp(24px, 3.5vw, 80px);
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+.room-controls,
+.room-confirm {
+  margin-top: 1.2em;
+}
+.room-confirm div {
+  margin-top: 0.7em;
+}
+.room-context {
+  border-bottom: 1px solid var(--text-dim);
+  padding-bottom: 0.7em;
+}
+.room-context span:empty {
+  display: none;
+}
+.room-coverage {
+  color: var(--needs);
+}
+.room-counts {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 3vw;
+  margin-top: 0.8em;
+}
+.room-counts strong {
+  display: block;
+  font-size: clamp(36px, 5.6vw, 11vh);
+  line-height: 1.1;
+}
+@media (max-width: 620px) {
+  .room-brand {
+    width: 100%;
+  }
+  .room-signal {
+    margin-right: auto;
+  }
+  .room h1 {
+    font-size: 13vw;
+  }
+}

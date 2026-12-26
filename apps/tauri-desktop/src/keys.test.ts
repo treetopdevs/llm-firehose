@@ -255,6 +255,7 @@ describe('lifecycle', () => {
 
 /** What each descriptor's displayed text names, spelled out as KeyboardEvent.key values. */
 const NAMED: Record<keyof typeof LOCAL, string[]> = {
+  roomHide: ['Escape'],
   scoreTrack: ['Enter', ' '],
   scoreStep: ['ArrowLeft', 'ArrowRight'],
   scorePlay: [' '],
@@ -393,6 +394,7 @@ describe('local key descriptors', () => {
   const SRC = join(process.cwd(), 'src');
   const LISTENERS: Record<string, { keydown: number; uses: Array<keyof typeof LOCAL> }> = {
     'dom.ts': { keydown: 1, uses: ['activate'] },
+    'ui/board/room.ts': { keydown: 1, uses: ['roomHide'] },
     'select-open.ts': { keydown: 1, uses: ['activate', 'rowSelect'] },
     'ui/more-menu.ts': { keydown: 1, uses: ['moreMenu'] },
     'ui/sessions.ts': { keydown: 1, uses: ['rowClear'] },

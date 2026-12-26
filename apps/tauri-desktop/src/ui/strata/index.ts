@@ -17,7 +17,7 @@ export function createStrata(openLoops: Navigate = () => {}, openScore: Navigate
   const signaturePager = el("div");
   const history = el("section", {"aria-label": "Matching sessions", class: "strata-history"});
   const detail = el("section", {"aria-label": "Captured event evidence", class: "strata-detail"});
-  const root = el("section", {class: "strata"}, el("h2", {}, "Session stratigraphy"),
+  const root = el("section", {class: "strata"}, el("h2", {}, "Recurring errors across sessions"),
     el("p", {class: "dim"}, "Find earlier sessions sharing an Error Signature. Matching observations do not prove retries, a shared strategy, or a fix."),
     el("div", {class: "strata-controls"}, el("label", {}, "Search ", search), el("label", {}, "Source ", source), button("Refresh signatures", () => void refresh())),
     status, signatures, signaturePager, history, detail);
@@ -99,7 +99,7 @@ export function createStrata(openLoops: Navigate = () => {}, openScore: Navigate
       list.append(el("li", {class: "strata-row"},
         el("div", {class: "strata-row-heading"}, name, el("span", {}, `${row.source} · ${row.count} matching observations`)),
         strip, el("div", {class: "strata-times"}, el("time", {datetime: row.first_time}, `First ${row.first_time}`), el("time", {datetime: row.last_time}, `Last ${row.last_time}`)),
-        el("div", {class: "strata-actions"}, button("View evidence", () => void showEvidence(row), `evidence:${row.session_id}`), button("Open Loops", () => openLoops(row.session_id, row.source), `loops:${row.session_id}`), button("Open Score", () => openScore(row.session_id, row.source), `score:${row.session_id}`))));
+        el("div", {class: "strata-actions"}, button("View evidence", () => void showEvidence(row), `evidence:${row.session_id}`), button("View session errors", () => openLoops(row.session_id, row.source), `loops:${row.session_id}`), button("Open Score", () => openScore(row.session_id, row.source), `score:${row.session_id}`))));
     }
     history.append(list); relabel();
     if (page.total > PAGE_SIZE || page.offset) pager(history, page.offset, page.total, "sessions", offset => void loadSessions(offset));
@@ -142,11 +142,25 @@ export function createStrata(openLoops: Navigate = () => {}, openScore: Navigate
   source.append(el("option", {value: ""}, "All sources"));
   // Navigation retains the historical snapshot and its selected page. Explicit
   // refresh controls intentionally discard that scope and cancel pending work.
+  let requestedKey: string | undefined;
+  let visit = 0;
+  function selectSignature(key: string) { requestedKey = key; }
   async function activate() {
     if (!unsubscribe) { unsubscribe = directory?.subscribe(relabel); relabel(); }
-    if (!initialized) await refresh();
+    const key = requestedKey;
+    const current = ++visit;
+    requestedKey = undefined;
+    const version = listVersion + 1;
+    if (!initialized || key) await refresh();
+    if (!key || !initialized || current !== visit || version !== listVersion) return;
+    clearSelection();
+    source.value = "";
+    search.value = key;
+    active = items.find(s => s.key === key && s.sessions >= 2);
+    drawSignatures();
+    if (active) await loadSessions(0);
   }
   /** Stops following the directory; the page and selection stay for the next visit. */
-  function deactivate() { unsubscribe?.(); unsubscribe = undefined; }
-  return {root, refresh, activate, deactivate};
+  function deactivate() { visit++; unsubscribe?.(); unsubscribe = undefined; }
+  return {root, refresh, activate, deactivate, selectSignature};
 }

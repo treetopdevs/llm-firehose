@@ -711,13 +711,10 @@ button.pause.paused { border-color: var(--warn); color: var(--warn); }
 .attention-filters input { flex:1; min-width:14rem; }
 .attention-filters select { max-width:18rem; }
 .attention-filters [aria-pressed="true"] { background: var(--selected); color: var(--text); border-color: var(--text-dim); }
-.attention-rows { display:flex; flex-direction:column; gap:.65rem; padding:.6rem 0; }
-.attention-row, .capture-warning { border:1px solid var(--border); border-radius: var(--radius-md); padding:.8rem 1rem; background:var(--bg-panel); overflow-wrap:anywhere; }
-.attention-row h3 { margin:0 0 .5rem; font-size: var(--fs-base); }
-.attention-row p, .capture-warning p { margin:.35rem 0; line-height:1.5; }
+.capture-warning { border:1px solid var(--border); border-radius: var(--radius-md); padding:.8rem 1rem; background:var(--bg-panel); overflow-wrap:anywhere; }
+.capture-warning p { margin:.35rem 0; line-height:1.5; }
 .capture-warning { border-left:3px solid var(--warn); }
 .attention-inbox button:focus-visible { outline:2px solid var(--focus); outline-offset:2px; }
-.attention-kind { color:var(--text-dim); font-weight:600; }
 
 /* workspace graph */
 /* Workspace ancestry and its companion captured-event timeline. Everything is scoped under .workspace-graph. */
@@ -1474,6 +1471,15 @@ span.agent-dot.big { width: 14px; height: 14px; }
 }
 
 /* Session altitude: six lenses as tabs over one session. */
+.session-pending.needs { color: var(--needs); }
+.session-pending {
+  padding: 6px 10px;
+  background: var(--bg-panel);
+  border-left: 2px solid currentColor;
+  max-height: 6rem;
+  overflow: auto;
+  overflow-wrap: anywhere;
+}
 .session-panel { display: flex; flex-direction: column; flex: 1; min-height: 0; gap: 0.4rem; }
 .session-title { margin: 0; font-size: var(--fs-base); }
 .session-tabs { display: inline-flex; align-self: flex-start; margin-left: 0; border: 1px solid var(--border); border-radius: var(--radius-md); overflow: hidden; }
@@ -1680,7 +1686,7 @@ span.agent-dot.big { width: 14px; height: 14px; }
 /* ---- Rows, not cards (MS-6, MS-10). Lists sit on hairlines; the toolbar names the place. ---- */
 /* The toolbar carries the place name, so each panel's own h2 is kept for assistive tech and as
    the focus target after a move, and is not drawn. */
-.content h2:not(.onboarding-card h2):not(.detail h2) { position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+.content h2:not(.onboarding-card h2):not(.detail h2):not(.coord aside h2) { position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 /* With something in scope the title is the thing's name: ancestors dim, the last segment strong. */
 .toolbar-title[data-named] .toolbar-place { position: absolute; width: 1px; height: 1px; margin: -1px; overflow: hidden; clip-path: inset(50%); }
 .toolbar-title[data-named] .toolbar-crumb { color: var(--text-dim); }
@@ -1733,12 +1739,25 @@ span.agent-dot.big { width: 14px; height: 14px; }
 .session-item:hover .score-open, .session-item:hover .loops-open, .session-item.picked .score-open, .session-item.picked .loops-open, .session-item .score-open:focus-visible, .session-item .loops-open:focus-visible { opacity: 1; }
 
 /* Needs you and capture warnings: rows on hairlines, no card, no side stripe. */
-.attention-inbox { max-width: none; margin: 0; }
-.attention-rows { gap: 0; padding: 0; }
-.attention-row, .capture-warning { border-width: 0 0 1px; border-color: color-mix(in srgb, var(--border) 35%, transparent); border-radius: 0; background: none; padding: 10px 12px; }
+.sessions:has(.sessions-inbox:not([hidden])) { display: flex; align-items: stretch; }
+.sessions:has(.sessions-inbox:not([hidden])) > :is(h2, .sessions-head) { display: none; }
+.sessions-inbox:not([hidden]) { display: flex; min-height: 0; }
+.attention-inbox { display: flex; flex-direction: column; gap: .5rem; min-height: 17rem; max-width: none; margin: 0; }
+.attention-inbox > h2, .attention-inbox > p { margin: 0; }
+.attention-inbox .request-settings { color: var(--text-dim); font-size: var(--fs-sm); }
+.request-settings summary { cursor: pointer; }
+.attention-inbox .coord { border-block: 1px solid var(--border); }
+.coord .split:not(:has(aside)) { grid-template-columns: minmax(0, 1fr); grid-template-rows: 1fr; }
+.files > button[aria-pressed="true"] { background: var(--selected); border-color: var(--text); }
+.thread-head { flex-wrap: wrap; }
+.thread-head .thread-title { flex: 1; min-width: 10rem; }
+@media (max-width: 720px) {
+  .thread-layout { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(10rem, 38%) minmax(0, 1fr); }
+  .thread-picker { padding-right: 0; border-right: 0; }
+}
+.capture-warning { border-width: 0 0 1px; border-color: color-mix(in srgb, var(--border) 35%, transparent); border-radius: 0; background: none; padding: 10px 12px; }
 .capture-warning { border-left: 0; }
-.attention-row h3 { margin: 0 0 2px; }
-.attention-row p, .capture-warning p { margin: 2px 0; }
+.capture-warning p { margin: 2px 0; }
 /* The sidebar and the toolbar already say where this list is; the panel does not repeat it. */
 .sessions-head .sessions-scope, .sessions-head .sessions-needs, .sessions-inbox-caption { display: none; }
 .sessions-head:not(:has(> :not(.sessions-scope):not(.sessions-needs))) { display: none; }

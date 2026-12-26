@@ -15,6 +15,19 @@ function deferred<T>() {
 const flush = async () => { for (let i = 0; i < 5; i++) await Promise.resolve(); };
 
 describe("session directory", () => {
+  test("duplicate names have stable, distinct labels even for matching ID prefixes", () => {
+    const d = createSessionDirectory();
+    const a = s(), b = s({id: A.slice(0,-1)+"4"}), c = s({source:"claude-code"});
+    d.remember([a,b,c]);
+    const labels = [a,b,c].map(row=>d.name(row));
+    expect(new Set(labels).size).toBe(3);
+    expect(labels.some(label=>label.includes(A))).toBe(false);
+    expect(labels.every(n=>n.startsWith("Fix login bug"))).toBe(true);
+    d.remember([c,b,a]);
+    expect([a,b,c].map(row=>d.name(row))).toEqual(labels);
+    d.remember([{...b,title:"Other"},{...c,title:"Third"}]);
+    expect(d.name(a)).toBe("Fix login bug");
+  });
   test("remember and lookup by source; id-only when exactly one source holds the id", () => {
     const d = createSessionDirectory();
     d.remember([s()]);

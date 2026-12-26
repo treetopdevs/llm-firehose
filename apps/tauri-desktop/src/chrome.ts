@@ -61,7 +61,7 @@ export function createSidebar(deps: SidebarDeps): Sidebar {
   const needsBtn = button("needs", "Needs you", { kind: "needs" }, needsCount);
   const fleetCount = el("span", { class: "nav-count" });
   const fleetBtn = button("fleet", "All projects", { kind: "fleet" }, fleetCount);
-  const transcriptsBtn = button("transcripts", "Transcripts", { kind: "transcripts" });
+  const transcriptsBtn = button("transcripts", "History", { kind: "transcripts" });
   const projects = el("div", { class: "nav-projects", role: "group", "aria-labelledby": "nav-projects-heading" });
   const projectsHeading = el("div", { class: "nav-heading", id: "nav-projects-heading" }, "Projects");
   const projectsEmpty = el("p", { class: "nav-empty dim" }, "No projects yet");

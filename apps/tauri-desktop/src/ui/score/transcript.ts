@@ -27,7 +27,7 @@ export function transcriptNotice(total: number, source: string, omitted: number)
 
 export function transcriptError(err: unknown): string {
   return (err as { status?: number })?.status === 400
-    ? "This engine doesn’t support transcripts. Update firehosed and reopen Transcripts."
+    ? "This engine doesn’t support transcripts. Update firehosed and reopen History."
     : failureMessage("load the transcript", err);
 }
 

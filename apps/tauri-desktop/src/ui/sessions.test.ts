@@ -868,7 +868,7 @@ test("score and loops buttons name the session by its title, not its id", async 
   const panel = createSessions(() => {}, () => [], () => {}, () => {});
   await panel.refresh();
   expect(panel.root.querySelector(".score-open")!.getAttribute("aria-label")).toBe("open score for Fix login bug");
-  expect(panel.root.querySelector(".loops-open")!.getAttribute("aria-label")).toBe("open loops for Fix login bug");
+  expect(panel.root.querySelector(".loops-open")!.getAttribute("aria-label")).toBe("open recurring errors for Fix login bug");
 });
 
 describe("session cards are keyboard operable", () => {

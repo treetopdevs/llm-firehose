@@ -14,7 +14,13 @@ export function createBreadcrumb(store: ScopeStore, opts: { directory?: SessionD
   let key = '';
 
   const directory = opts.directory;
-  const sessionLabel = (s: Scope) => (s.session ? sessionRefLabel(s.session, directory?.lookup(s.session)) : null);
+  const sessionLabel = (s: Scope) => {
+    if (!s.session) return null;
+    const known = directory?.lookup(s.session);
+    const ref = sessionRefLabel(s.session, known);
+    if (known && directory) ref.label = directory.name(known);
+    return ref;
+  };
 
   // The resolved session label is part of the key, so a late name re-renders and an unrelated notify does not.
   const keyOf = (s: Scope) =>
