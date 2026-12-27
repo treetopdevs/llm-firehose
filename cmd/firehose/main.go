@@ -26,7 +26,7 @@ import (
 )
 
 // version is overridden at release time via -ldflags "-X main.version=...".
-var version = "0.9.0"
+var version = "0.10.0"
 
 const usage = `Agent Firehose %s — a live timeline of AI coding-agent activity.
 

@@ -43,6 +43,15 @@ checksum:
 
 release:
   header: |
+    {{ if eq .Version "0.10.0" -}}
+    ## Follow assignments across agents
+
+    Board groups requests and follow-ups into assignments. Check the agent’s reply against recorded failures and retries, review linked work across sessions, and return to pending decisions from Needs you.
+
+    The CLI adds opt-in rooms for sharing work across machines. Desktop Room mode is a separate display for watching local agents.
+
+    If you use the Homebrew service, upgrade both the formula and the desktop cask. Run `brew services restart firehose` and check `firehose status` to use the updated daemon.
+    {{ end }}
     {{ if eq .Version "0.9.0" -}}
     ## Before upgrading
 
