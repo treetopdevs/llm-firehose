@@ -191,6 +191,124 @@ test("requests have stable identities and do not multiply waiting sessions", () 
   expect(root.textContent).toContain("Unrelated");
 });
 
+test("outcome keeps a conflicting reply and failure separate from another request", async () => {
+  const b = setup();
+  b.prompt("a", "Check audio");
+  b.prompt("b", "Deploy checkout", 1);
+  b.update();
+  const step = (
+    event_id: string,
+    exit_code: number,
+    previous_event_id?: string,
+  ) => ({
+    event_id,
+    category: "shell",
+    summary: "ran shell tool",
+    exit_code,
+    previous_event_id,
+    outcome: exit_code ? "failed" : "ended",
+  });
+  const turn = {
+    index: 1,
+    asked: [{ event_id: "a" }],
+    state: "ended",
+    reply: { event_id: "reply", text: "All tests passed.", status: "captured" },
+    steps: [
+      step("failed", 1),
+      step("other", 0),
+      {
+        event_id: "file",
+        category: "file",
+        summary: "Read",
+        paths: ["audio.ts"],
+        outcome: "no_result",
+      },
+    ],
+    tools: [{ failed: 1, no_result: 1 }],
+  };
+  const report = {
+    session_id: "same",
+    sources: ["codex"],
+    turns: [
+      turn,
+      {
+        index: 2,
+        asked: [{ event_id: "b" }],
+        reply: {
+          event_id: "other-reply",
+          text: "Deployed",
+          status: "captured",
+        },
+        steps: [step("later", 0, "failed")],
+      },
+    ],
+  };
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async () => Response.json(report)),
+  );
+  [...b.root.querySelectorAll<HTMLButtonElement>(".entry")]
+    .find((e) => e.textContent?.includes("Check audio"))!
+    .click();
+  b.click("Check outcome");
+  const outcome = () => b.root.querySelector(".assignment-outcome")!;
+  await vi.waitFor(() =>
+    expect(outcome()?.textContent).toContain("Compare reply with failure"),
+  );
+  expect(outcome().textContent).toContain("All tests passed.");
+  expect(outcome().textContent).not.toContain("Deployed");
+  expect(outcome().textContent).toContain("audio.ts");
+  expect(outcome().textContent).toContain("No result captured");
+  expect(outcome().querySelector('[data-event="failed"]')).toBeTruthy();
+  expect(outcome().querySelector('[data-event="reply"]')).toBeTruthy();
+  turn.steps.push(step("retry", 0, "failed"));
+  b.click("Refresh outcome");
+  await vi.waitFor(() =>
+    expect(outcome().textContent).toContain("Repeat exited 0"),
+  );
+  expect(outcome().textContent).not.toContain("Compare reply with failure");
+  expect(outcome().querySelector('[data-event="failed"]')).toBeTruthy();
+  expect(outcome().querySelector('[data-event="retry"]')).toBeTruthy();
+  expect(
+    localStorage.getItem("firehose.requests.v1.codex\u0000same"),
+  ).not.toContain("All tests passed");
+});
+
+test("outcome excludes shared turns and reports capture limits without inferring success", async () => {
+  const b = setup();
+  b.prompt("a", "Review audio");
+  b.update();
+  const report = {
+    session_id: "same",
+    sources: ["codex"],
+    turns: [
+      {
+        index: 1,
+        asked: [{ event_id: "a" }, { event_id: "unrelated" }],
+        reply: {
+          event_id: "private",
+          status: "captured",
+          text: "Unrelated answer",
+        },
+      },
+    ],
+    unknowns: [{ detail: "Coverage gap", count: 1 }],
+  };
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async () => Response.json(report)),
+  );
+  b.click("Check outcome");
+  await vi.waitFor(() =>
+    expect(b.root.textContent).toContain("Shared or unassigned"),
+  );
+  expect(b.root.textContent).not.toContain("Unrelated answer");
+  expect(b.root.textContent).toContain("Coverage gap");
+  report.sources = ["claude-code"];
+  b.click("Refresh outcome");
+  await vi.waitFor(() => expect(b.root.textContent).toContain("Retry outcome"));
+});
+
 test("loading earlier requests opens the selected turn, not the newest one", async () => {
   const { root, click, openRequest } = setup();
   const turns = ["Review audio", "Deploy audio"].map((text, i) => ({

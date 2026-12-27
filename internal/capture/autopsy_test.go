@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"agentfirehose/internal/adapters/claudeotel"
 	"agentfirehose/internal/adapters/codex"
@@ -193,6 +194,45 @@ func autopsyJSON(t *testing.T, report capture.Autopsy) string {
 		t.Fatal(err)
 	}
 	return string(raw)
+}
+
+func TestAutopsyCommandEvidence(t *testing.T) {
+	at := time.Unix(1700000000, 0)
+	run := func(id, command string, exit int) event.Event {
+		return event.Event{
+			Time: at, ID: id, SessionID: autopsyCodexSession, Source: "codex",
+			TurnID: autopsyCodexTurn, CallID: id, Category: event.CategoryShell,
+			Name: "exec_command_end", Summary: "ran shell tool", CWD: "/work",
+			Payload: map[string]any{"command": command, "exit_code": exit},
+		}
+	}
+	fail := run("fail", "go test", 1)
+	fail.Severity = event.SeverityWarn
+	other := run("other", "go test", 0)
+	other.CWD = "/elsewhere"
+	unknown := run("unknown", "go test", 0)
+	delete(unknown.Payload, "exit_code")
+	report := autopsyOf(t, privacy.ModeBalanced, autopsyCodexSession, []event.Event{fail, other, run("build", "go build", 0), run("retry", "go test", 0), unknown})
+	steps := report.Turns[0].Steps
+	if len(steps) != 5 || steps[1].PreviousEventID != "" || steps[2].PreviousEventID != "" ||
+		steps[3].PreviousEventID != steps[0].EventID || steps[3].ExitCode == nil ||
+		*steps[3].ExitCode != 0 || steps[4].ExitCode != nil {
+		t.Fatalf("command evidence = %+v", steps)
+	}
+	start := run("inflight", "go test", 0)
+	start.Name, start.Payload = "function_call:exec_command", nil
+	end := run("inflight", "go test", 0)
+	end.ID = "end"
+	overlap := autopsyBuild(t, autopsyCodexSession, start, fail, end)
+	if overlap.Turns[0].Steps[1].PreviousEventID != "" {
+		t.Fatal("overlapping calls are not retries")
+	}
+	private := autopsyOf(t, privacy.ModeMinimal, autopsyCodexSession, []event.Event{fail, run("again", "go test", 0)})
+	for _, step := range private.Turns[0].Steps {
+		if step.PreviousEventID != "" || step.ExitCode != nil {
+			t.Fatalf("inferred evidence from a digest: %+v", step)
+		}
+	}
 }
 
 func TestAutopsyGroupsClaudeByPromptID(t *testing.T) {

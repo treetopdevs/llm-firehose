@@ -72,11 +72,14 @@ type AutopsyTool struct {
 
 // AutopsyStep is one call, permission event, error or compaction.
 type AutopsyStep struct {
-	EventID  string    `json:"event_id"`
-	Time     time.Time `json:"time"`
-	Category string    `json:"category"`
-	Summary  string    `json:"summary"`
-	Outcome  string    `json:"outcome,omitempty"` // ended | failed | no_result; calls only
+	EventID         string    `json:"event_id"`
+	Time            time.Time `json:"time"`
+	Category        string    `json:"category"`
+	Summary         string    `json:"summary"`
+	Outcome         string    `json:"outcome,omitempty"` // ended | failed | no_result; calls only
+	ExitCode        *int      `json:"exit_code,omitempty"`
+	PreviousEventID string    `json:"previous_event_id,omitempty"` // previous matching command in this turn
+	Paths           []string  `json:"paths,omitempty"`
 }
 
 // AutopsyFile is one path file tools touched.
@@ -267,12 +270,14 @@ func (s *autopsySpan) add(o autopsySpan) {
 func autopsyInstant(t time.Time) autopsySpan { return autopsySpan{events: 1, first: t, last: t} }
 
 type autopsyCall struct {
-	seq      int
-	turn     *autopsyTurnState
-	name     string
-	nameRank int
-	step     AutopsyStep
-	stepRank int
+	command   [3]string
+	resultSeq int
+	seq       int
+	turn      *autopsyTurnState
+	name      string
+	nameRank  int
+	step      AutopsyStep
+	stepRank  int
 
 	file, failed, terminal bool
 	hook, rollout          bool
@@ -512,9 +517,29 @@ func (f *autopsyFold) callOf(ev event.Event, turn *autopsyTurnState) (call *auto
 	if failed {
 		rank += 3
 	}
+	var exitCode *int
+	if terminal && ev.Category == event.CategoryShell {
+		call.resultSeq = f.seq
+		// Payload numbers arrive as ints from adapters and floats from the spool.
+		switch n := ev.Payload["exit_code"].(type) {
+		case int:
+			exitCode = &n
+		case float64:
+			if code := int(n); float64(code) == n {
+				exitCode = &code
+			}
+		}
+		command, _ := ev.Payload["command"].(string)
+		if ev.CWD != "" && command != "" && !strings.HasSuffix(command, "…") {
+			call.command = [3]string{ev.Name, ev.CWD, command}
+		}
+		if exitCode != nil {
+			rank++
+		}
+	}
 	if rank > call.stepRank {
 		call.stepRank = rank
-		call.step = AutopsyStep{EventID: ev.ID, Time: ev.Time, Category: string(ev.Category), Summary: ev.Summary}
+		call.step = AutopsyStep{EventID: ev.ID, Time: ev.Time, Category: string(ev.Category), Summary: ev.Summary, ExitCode: exitCode}
 	}
 	f.addPaths(call, ev)
 	return call, isNew
@@ -846,6 +871,8 @@ func (f *autopsyFold) report() (Autopsy, error) {
 		if len(paths) == 0 && call.digestedPath {
 			digestedPaths++
 		}
+		slices.Sort(paths)
+		call.step.Paths = paths
 		for _, path := range paths {
 			file := files[path]
 			if file == nil {
@@ -1002,6 +1029,7 @@ func (t *autopsyTurnState) finish(calls []*autopsyCall) AutopsyTurn {
 	out.Tools = []AutopsyTool{}
 	byName := map[string]int{}
 	steps := slices.Clone(t.steps)
+	previous := map[[3]string]*autopsyCall{}
 	for _, call := range calls {
 		i, ok := byName[call.name]
 		if !ok {
@@ -1010,6 +1038,17 @@ func (t *autopsyTurnState) finish(calls []*autopsyCall) AutopsyTurn {
 			out.Tools = append(out.Tools, AutopsyTool{Name: call.name})
 		}
 		tool, step := &out.Tools[i], call.step
+		if t.Index > 0 && call.command[2] != "" {
+			// Calls are ordered by their first observation. Parallel runs
+			// cannot establish recovery, even when their command text matches.
+			prior := previous[call.command]
+			if prior != nil && prior.resultSeq < call.seq && !step.Time.Before(prior.step.Time) {
+				step.PreviousEventID = prior.step.EventID
+			}
+			if prior == nil || prior.resultSeq < call.resultSeq {
+				previous[call.command] = call
+			}
+		}
 		tool.Calls++
 		switch {
 		case call.failed:

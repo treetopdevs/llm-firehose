@@ -14,6 +14,7 @@ import type { ActionsUi } from "../actions";
 import { changes, fromLocal, groups, type Row, type Grouping } from "./model";
 import { createCatchup } from "./catchup";
 import { createAssignments } from "./assignments";
+import { createOutcomes, outcomeView } from "./outcome";
 import { READ_DEADLINE_MS } from "../../deadlines";
 import { sessionRefKey, type SessionRef } from "../../scope";
 import "./style.css";
@@ -90,6 +91,7 @@ export function createBoard(
   const journal = createCatchup();
   const assignments = createAssignments();
   let scan: AbortController | undefined;
+  const outcomes = createOutcomes();
   let dirty = false;
   let paint: ReturnType<typeof setTimeout> | undefined;
   let missing = "";
@@ -173,6 +175,7 @@ export function createBoard(
       "span",
       { class: "line" },
       r.request ||
+        outcomes.read(r)?.headline ||
         (r.observedState === "done" && story?.reply) ||
         story?.progress ||
         r.last,
@@ -254,33 +257,46 @@ export function createBoard(
           );
         side.querySelector("input")?.focus();
       });
-      const load = button("Find requests", async () => {
-        scan?.abort();
-        const controller = (scan = new AbortController());
-        load.disabled = true;
-        load.textContent = "Reading session…";
-        const deadline = setTimeout(() => controller.abort(), READ_DEADLINE_MS);
-        try {
-          const report = await sessionAutopsy(
-            s.id,
-            s.source,
-            controller.signal,
+      const outcome = outcomes.read(r);
+      const scanButton = (label: string, discover: boolean) => {
+        const load = button(label, async () => {
+          scan?.abort();
+          const controller = (scan = new AbortController());
+          load.disabled = true;
+          load.textContent = "Reading session…";
+          const deadline = setTimeout(
+            () => controller.abort(),
+            READ_DEADLINE_MS,
           );
-          if (controller.signal.aborted) return;
-          const found = assignments.importReport(r, report);
-          if (!found) {
-            load.textContent = "No readable turn requests";
-            return;
+          try {
+            const report = await sessionAutopsy(
+              s.id,
+              s.source,
+              controller.signal,
+            );
+            if (controller.signal.aborted || !split.contains(side)) return;
+            outcomes.remember(r, report);
+            if (discover && !assignments.importReport(r, report)) {
+              load.textContent = "No readable turn requests";
+              return;
+            }
+            side.removeAttribute("data-identity");
+            render(true);
+          } catch {
+            load.textContent = discover
+              ? "Retry finding requests"
+              : "Retry outcome";
+          } finally {
+            clearTimeout(deadline);
+            load.disabled = false;
+            if (load.textContent === "Reading session…")
+              load.textContent = label;
+            if (scan === controller) scan = undefined;
           }
-          side.removeAttribute("data-identity");
-          render(true);
-        } catch {
-          load.textContent = "Retry finding requests";
-        } finally {
-          clearTimeout(deadline);
-          load.disabled = false;
-        }
-      });
+        });
+        return load;
+      };
+      const load = scanButton("Find requests", true);
       load.title = "Read this session’s latest 100 identifiable requests";
       side.append(edit, load, el("h3", {}, "Objective"), muted(a.objective));
       if (a.prompt)
@@ -306,6 +322,11 @@ export function createBoard(
             "Using session identity until a request is captured.",
           ),
         );
+      if (a.prompt) {
+        side.append(scanButton(outcome ? "Refresh outcome" : "Check outcome", false));
+        if (outcome)
+          side.append(outcomeView(outcome, (id, label) => receipt(id, label, s)));
+      }
       side.append(
         assignments.controls(
           r,
@@ -331,7 +352,7 @@ export function createBoard(
       );
       if (a.earlier) {
         side.append(
-          muted("Earlier request · outcome unknown"),
+          muted(outcome ? "Earlier request" : "Earlier request · outcome unknown"),
           receipt(a.prompt!.id, "Prompt evidence", s),
         );
         return side;
@@ -785,7 +806,10 @@ export function createBoard(
           report.sources.length === 1 &&
           r.session.source === report.sources[0],
       );
-      if (row && assignments.importReport(row, report)) dirty = true;
+      if (!row) return;
+      if (assignments.importReport(row, report)) dirty = true;
+      outcomes.remember(row, report);
+      split.querySelector("aside")?.removeAttribute("data-identity");
     },
     // Room mode always reflects all projects, independent of Board filters.
     roomStatus(now: number) {

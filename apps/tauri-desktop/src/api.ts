@@ -217,7 +217,10 @@ export interface AutopsyTurn {
   asked: AutopsyText[];
   reply?: AutopsyText;
   tools: { name: string; calls: number; failed: number; no_result: number }[];
-  steps: { event_id: string; time: string; category: string; summary: string; outcome?: string }[];
+  steps: {
+    event_id: string; time: string; category: string; summary: string; outcome?: string;
+    exit_code?: number; previous_event_id?: string; paths?: string[];
+  }[];
   omitted_steps?: number;
 }
 export interface SessionAutopsy {
