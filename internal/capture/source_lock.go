@@ -7,6 +7,8 @@ import (
 	"path/filepath"
 	"sync"
 	"time"
+
+	"agentfirehose/internal/filelock"
 )
 
 const sourceOwnershipPollInterval = 100 * time.Millisecond
@@ -54,7 +56,7 @@ func (l *sourceLease) tryClaim() (bool, error) {
 	if err != nil {
 		return false, fmt.Errorf("capture: open Source ownership lock: %w", err)
 	}
-	owned, err := tryLockSourceFile(file)
+	owned, err := filelock.TryLock(file)
 	if err != nil {
 		_ = file.Close()
 		return false, fmt.Errorf("capture: lock Sources: %w", err)
@@ -78,7 +80,7 @@ func (l *sourceLease) release() {
 	if l.refs != 0 {
 		return
 	}
-	_ = unlockSourceFile(l.file)
+	_ = filelock.Unlock(l.file)
 	_ = l.file.Close()
 	l.file = nil
 }

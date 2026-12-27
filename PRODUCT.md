@@ -10,7 +10,7 @@ One developer running several AI coding agents (Claude Code, Codex, OpenCode, An
 
 ## Product Purpose
 
-Agent Firehose is a local-first timeline of agent activity: an on-device capture engine plus a Bubble Tea TUI and a Tauri desktop shell. Nothing leaves the machine. Success is the user trusting the board enough to run more agents in parallel than they could track by hand, and being able to land on any session, worktree or commit from any other screen without reading a hash.
+Agent Firehose is a local-first timeline of agent activity: an on-device capture engine plus a Bubble Tea TUI and a Tauri desktop shell. Nothing leaves the machine unless the user joins a room, which shares changed file names and never their contents, prompts or replies. Success is the user trusting the board enough to run more agents in parallel than they could track by hand, and being able to land on any session, worktree or commit from any other screen without reading a hash.
 
 ## Brand Personality
 

@@ -84,11 +84,15 @@ type statusError struct {
 func (e *statusError) Error() string { return e.msg }
 
 func (c *Client) getJSON(ctx context.Context, path string, v any) error {
+	return c.getJSONWith(ctx, c.http, path, v)
+}
+
+func (c *Client) getJSONWith(ctx context.Context, hc *http.Client, path string, v any) error {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.BaseURL+path, nil)
 	if err != nil {
 		return err
 	}
-	resp, err := c.http.Do(req)
+	resp, err := hc.Do(req)
 	if err != nil {
 		return err
 	}
