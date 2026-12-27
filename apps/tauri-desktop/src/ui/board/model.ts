@@ -7,6 +7,7 @@ import { stateFresh } from "../../spark";
 export type Grouping =
   "Urgency" | "Objectives" | "Agents" | "Worktrees" | "Catch up";
 export type Row = {
+  review?: import("./review").Review;
   assignment?: import("./assignments").Assignment;
   key: string;
   agent: string;
@@ -112,11 +113,11 @@ export function groups(
           : view === "Urgency"
             ? r.needs
               ? "Needs you"
-              : r.state === "working"
+              : r.review ?? (r.state === "working"
                 ? "Working"
                 : r.assignment?.earlier
                   ? "Earlier requests"
-                  : "Other assignments"
+                  : "Other assignments")
             : view === "Worktrees"
               ? r.place
               : delta.has(r.key)
@@ -133,9 +134,13 @@ export function groups(
   }
   const order = [
     "Needs you",
+    "Reopened",
+    "Ready to review",
     "Working",
     "Other assignments",
     "Earlier requests",
+    "Reviewed",
+    "Archived",
     "New or changed",
     "No captured change",
   ];

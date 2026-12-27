@@ -1,4 +1,5 @@
 mod actions;
+mod thread;
 
 use std::net::SocketAddr;
 use std::time::Duration;
@@ -23,7 +24,10 @@ pub fn run() {
         .plugin(tauri_plugin_shell::init())
         .plugin(tauri_plugin_notification::init())
         .manage(actions::PruneTokens::default())
+        .manage(thread::Destination::default())
         .invoke_handler(tauri::generate_handler![
+            thread::find_agent_thread,
+            thread::open_agent_thread,
             actions::open_path,
             actions::prune_preview,
             actions::prune_apply

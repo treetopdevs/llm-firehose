@@ -66,7 +66,7 @@ export function createOutcomes() {
       turns: Map<string, AutopsyTurn>;
     }
   >();
-  function remember(row: Row, report: SessionAutopsy) {
+  function remember(row: Row, report: SessionAutopsy, capacity = 6) {
     if (
       report.sources.length !== 1 ||
       report.sources[0] !== row.session.source ||
@@ -78,7 +78,8 @@ export function createOutcomes() {
     for (const turn of report.turns)
       for (const p of turn.asked) turns.set(p.event_id, turn);
     cache.delete(key);
-    if (cache.size >= 6) cache.delete(cache.keys().next().value!);
+    while (cache.size >= Math.max(6, capacity))
+      cache.delete(cache.keys().next().value!);
     cache.set(key, { revision: row.revision, report, turns });
   }
   function read(row: Row) {
@@ -105,7 +106,7 @@ export function createOutcomes() {
         : "No attributable turn",
     };
   }
-  return { remember, read };
+  return { remember, read, forget: (key: string) => cache.delete(key) };
 }
 
 type Outcome = NonNullable<

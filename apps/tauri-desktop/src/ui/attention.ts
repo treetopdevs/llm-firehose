@@ -20,6 +20,7 @@ import type { NotificationDelivery } from "../notifications";
 import { sessionRefKey } from "../scope";
 
 export type AttentionOptions = {
+  assignments?: ReturnType<typeof import("./board/assignments").createAssignments>;
   navigate?: () => void;
   run?: ActionsUi["run"];
   onHistory?(): void;
@@ -226,6 +227,7 @@ export function createAttention(options: AttentionOptions) {
     render();
   }
   const queue = createBoard(options.onOpenSession, {
+    assignments: options.assignments,
     navigate: options.navigate,
     name: nameOf, toggleSnooze, run: options.run,
     snoozed: s => prefs.snoozed(episodeKey(s)),
@@ -464,6 +466,10 @@ export function createAttention(options: AttentionOptions) {
     }, ACTIVITY_DEBOUNCE_MS);
   }
   schedulePoll(DEFAULT_POLL_MS);
+  function onFocus() {
+    if (root.isConnected && !root.closest("[inert]")) void refresh();
+  }
+  window.addEventListener("focus", onFocus);
   const position = () => ({ mode, query: search.value, source: source.value, workspace: workspace.value, board: queue.position() });
   return {
     position,
@@ -549,6 +555,7 @@ export function createAttention(options: AttentionOptions) {
     /** Redraws from the last snapshot (names changed; nothing is refetched). */
     redraw() { if (!disposed) render(); },
     dispose() {
+      window.removeEventListener("focus", onFocus);
       disposed = true;
       epoch++;
       timerGen++;

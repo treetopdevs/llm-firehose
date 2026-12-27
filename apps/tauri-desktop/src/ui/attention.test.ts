@@ -82,6 +82,21 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
+test("returning to the queue refreshes requests and keeps the selected episode until it clears",async()=>{
+  snapshot.sessions.push(session("r2"));
+  const p=mount();
+  await p.refresh();
+  button(p.root,"Next request").click();
+  expect(p.selectedRef()?.id).toBe("r2");
+  window.dispatchEvent(new Event("focus"));
+  await vi.waitFor(()=>expect(fetcher).toHaveBeenCalledTimes(2));
+  await p.refresh(); // Join the in-flight focus refresh before the next return.
+  expect(p.selectedRef()?.id).toBe("r2");
+  snapshot.sessions.pop();
+  window.dispatchEvent(new Event("focus"));
+  await vi.waitFor(()=>expect(p.selectedRef()?.id).toBe("r1"));
+});
+
 test("Needs you uses Board with only current requests by default and a separate snoozed filter",async()=>{
   const p=mount();
   await p.refresh();

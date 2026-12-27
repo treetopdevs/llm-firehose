@@ -7,6 +7,7 @@ import { sessionRefKey } from "../../scope";
 import { el } from "../../dom";
 import { stripControl } from "../score/model";
 import { fromLocal, type Row } from "./model";
+import { reviewedThrough } from "./review-history";
 
 type Request = {
   id: string;
@@ -60,6 +61,7 @@ function groupRequests(items: Request[]) {
   return groups;
 }
 export type Assignment = {
+  sessionReview?: boolean;
   sessionKey: string;
   original: string;
   objective: string;
@@ -71,7 +73,7 @@ export type Assignment = {
   links: string[];
 };
 type Edit = { title: string; objective: string };
-function belongsTo(
+export function belongsTo(
   key: string,
   rowKey: string,
   a: Pick<Assignment, "earlier" | "sessionKey" | "followups">,
@@ -226,24 +228,55 @@ export function createAssignments() {
     if (items.length) save(key, items);
     return items.filter((p) => p.text).length;
   }
+  function label(
+    session: string,
+    fallback: string,
+    prompt: Request | undefined,
+    index: number,
+  ) {
+    const key = prompt ? requestKey(session, prompt.id) : session;
+    const original = prompt?.text
+      ? titleOf(prompt.text)
+      : prompt
+        ? fallback +
+          " · " +
+          (prompt.turn ? "Turn " + prompt.turn : "Request " + (index + 1))
+        : fallback;
+    const edit = read(key);
+    return { key, original, edit, title: edit?.title || original };
+  }
+  // A continuation can resume an older group. Only the group containing
+  // the newest request owns the session's current status.
+  function currentTitle(s: AttentionSession, fallback: string) {
+    const session = sessionRefKey(s.source, s.id);
+    const list = requestsFor(session);
+    const groups = groupRequests(list);
+    const index = groups.findIndex((group) =>
+      group.includes(list[list.length - 1]),
+    );
+    return label(session, fallback, groups[index]?.[0], index).title;
+  }
   function project(rows: Row[]): Row[] {
     return rows.flatMap((row) => {
       const list = requestsFor(row.key);
       const groups = groupRequests(list);
       const sessionEdit = read(row.key);
+      const through = list.length ? reviewedThrough(row.key) : undefined;
+      const anchor =
+        through === undefined
+          ? undefined
+          : [...list].reverse().find((p) => p.at <= through);
       return (groups.length ? groups : [[]]).map((group, i) => {
         const [prompt, ...followups] = group;
         const earlier = !!prompt && !group.includes(list[list.length - 1]);
-        const key = prompt ? requestKey(row.key, prompt.id) : row.key;
-        const edit = read(key);
-        const original = prompt?.text
-          ? titleOf(prompt.text)
-          : prompt
-            ? row.title +
-              " · " +
-              (prompt.turn ? "Turn " + prompt.turn : "Request " + (i + 1))
-            : row.title;
+        const { key, edit, original, title } = label(
+          row.key,
+          row.title,
+          prompt,
+          i,
+        );
         const assignment: Assignment = {
+          sessionReview: anchor && group.includes(anchor),
           sessionKey: row.key,
           original,
           objective:
@@ -268,7 +301,7 @@ export function createAssignments() {
           ...row,
           key,
           assignment,
-          title: edit?.title || original,
+          title,
           ...(earlier
             ? {
                 state: "Earlier request",
@@ -519,6 +552,7 @@ export function createAssignments() {
   }
   return {
     observe,
+    currentTitle,
     project,
     editor,
     importReport,

@@ -341,6 +341,83 @@ test("loading earlier requests opens the selected turn, not the newest one", asy
   expect(openRequest).toHaveBeenCalledWith("same", "codex", "0");
 });
 
+test("Catch up counts sessions once and restores the earlier assignment after new work arrives", () => {
+  const { root, board, prompt, click, update } = setup();
+  prompt("a", "Review audio");
+  prompt("b", "Deploy audio", 1);
+  update();
+  const earlier = [...root.querySelectorAll<HTMLButtonElement>(".entry")].find(
+    (e) => e.textContent?.includes("Review audio"),
+  )!;
+  earlier.click();
+  const key = board.position().key;
+  click("Catch up");
+  expect(root.querySelectorAll(".entry")).toHaveLength(2);
+  expect(root.querySelector("aside h2")?.textContent).toBe("Deploy audio");
+  const saved = board.position();
+  prompt("c", "Check playback", 2);
+  update();
+  expect(root.querySelector("aside h2")?.textContent).toBe("Check playback");
+  expect(board.roomStatus(NOW).waiting).toBe(1);
+  click("Urgency");
+  expect(board.position().key).toBe(key);
+  board.restorePosition(saved);
+  click("Agents");
+  expect(board.position().key).toBe(key);
+  board.deactivate();
+});
+
+test("Summary can still name a linked assignment after its session leaves Board", () => {
+  const { board, prompt, update, click, root } = setup();
+  prompt("a", "Review the audio");
+  update();
+  click("Edit assignment");
+  root.querySelector<HTMLInputElement>("aside input")!.value = "Mixer work";
+  click("Save");
+  board.update(
+    {
+      sessions: [att({ source: "codex", id: "same", lastAgoMs: 90000000 })],
+      warnings: [],
+    },
+    NOW,
+    true,
+  );
+  const time = new Date(NOW - 90000000).toISOString();
+  const report = {
+    session_id: "same",
+    sources: ["codex"],
+    last_time: time,
+    events: 1,
+    files: [],
+    errors: [],
+    unknowns: [],
+    end: { state: "ended", open_calls: 0 },
+    turns: [
+      {
+        index: 1,
+        state: "ended" as const,
+        first_time: time,
+        last_time: time,
+        events: 1,
+        tools: [],
+        steps: [],
+        asked: [
+          {
+            event_id: "a",
+            status: "captured" as const,
+            text: "Review the audio",
+          },
+        ],
+      },
+    ],
+  };
+  expect(board.rememberRequests(report)?.get("a")).toBe("Mixer work");
+  expect(
+    board.rememberRequests({ ...report, sources: ["claude-code"] })?.get("a"),
+  ).not.toBe("Mixer work");
+  expect(root.querySelectorAll(".entry")).toHaveLength(0);
+});
+
 test("local assignment edits survive reload and are scoped to the original request", () => {
   const { root, prompt, click, update } = setup();
   prompt("a", "Review the next backlog slice");

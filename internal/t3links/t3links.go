@@ -88,6 +88,20 @@ func family(name string) string {
 // had to skip. Only newline-terminated lines are read: a partial last line
 // belongs to a writer that is still writing.
 func readFile(path, key string, latest map[pair]Link) (skipped int) {
+	return scanFile(path, nil, func(line []byte) bool {
+		l, ok := parseLine(line, key)
+		if !ok || l.ThreadID == "" {
+			return ok
+		}
+		k := pair{l.ThreadID, l.SessionID}
+		if old, seen := latest[k]; !seen || l.ObservedAt.After(old.ObservedAt) {
+			latest[k] = l
+		}
+		return true
+	})
+}
+
+func scanFile(path string, needle []byte, visit func([]byte) bool) (skipped int) {
 	f, err := openRegular(path)
 	if err != nil {
 		return 0 // rotated away, or not ours to read
@@ -108,17 +122,8 @@ func readFile(path, key string, latest map[pair]Link) (skipped int) {
 			tooLong = false // the tail of the discarded line
 			continue
 		}
-		l, ok := parseLine(line, key)
-		if !ok {
+		if bytes.Contains(line, needle) && !visit(line) {
 			skipped++
-			continue
-		}
-		if l.ThreadID == "" {
-			continue
-		}
-		k := pair{l.ThreadID, l.SessionID}
-		if old, seen := latest[k]; !seen || l.ObservedAt.After(old.ObservedAt) {
-			latest[k] = l
 		}
 	}
 }

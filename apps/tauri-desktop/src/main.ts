@@ -14,6 +14,7 @@ import { inspectorShowing, renderInspector } from "./ui/inspector";
 import type { Inspected } from "./ui/inspector";
 import { createAttention } from "./ui/attention";
 import { createBoard } from "./ui/board";
+import { createAssignments } from "./ui/board/assignments";
 import { createRoomMode } from "./ui/board/room";
 import { createSummary } from "./ui/session/summary";
 import { pendingNow, needsLabel } from "./needs";
@@ -144,7 +145,10 @@ let inspectClickGeneration = navGeneration;
 const showInspected = (ev: FirehoseEvent): void => {
   if (inspectClickGeneration === navGeneration) showDetail(ev);
 };
-const attentionPanel=createAttention({navigate:pushSelection,run:(...args)=>actions.run(...args),onHistory:()=>show("transcripts"),name:sessionDirectory.name,onSelect:showInspected,onOpenSession:openSessionAltitude,onDoctor:()=>show("doctor"),onOpenInbox:()=>go("attention"),onSessions:(l)=>sessionDirectory.remember(l),labels:{worktree:(id,repoId)=>id?scope.resolver()?.labels({...scope.get(),project:repoId,worktree:id}).worktree:undefined,project:(id)=>id?scope.resolver()?.labels({...scope.get(),project:id,worktree:undefined}).project:undefined}});
+const assignments = createAssignments();
+const attentionPanel=createAttention({navigate:pushSelection,run:(...args)=>actions.run(...args),onHistory:()=>show("transcripts"),
+  assignments, name: s => assignments.currentTitle(s, sessionDirectory.name(s)),
+  onSelect:showInspected,onOpenSession:openSessionAltitude,onDoctor:()=>show("doctor"),onOpenInbox:()=>go("attention"),onSessions:(l)=>sessionDirectory.remember(l),labels:{worktree:(id,repoId)=>id?scope.resolver()?.labels({...scope.get(),project:repoId,worktree:id}).worktree:undefined,project:(id)=>id?scope.resolver()?.labels({...scope.get(),project:id,worktree:undefined}).project:undefined}});
 attentionPanel.setConnected(false);
 attentionPanel.root.addEventListener("click", (e) => {
   // Only an Inspect click starts an inspection; Working, Snooze and the rest must not revalidate a stale one.
@@ -242,6 +246,7 @@ const feedPanel = createEventList(liveSource(feedState, { renderLimit: 1000 }), 
   resetWindow: () => scope.narrow({ window: "live" }),
 });
 const boardPanel = createBoard(openSessionAltitude, {
+  assignments,
   openRequest: (id,source,eventId) => {
     summaryPanel.focusRequest({id,source},eventId);
     openSessionAltitude(id,source);
@@ -510,6 +515,8 @@ export function go(name: GoName, rawPatch?: ScopePatch & { encoding?: ProjectEnc
 
 function show(name: PanelName, opts?: { tab?: SessionTab; encoding?: ProjectEncoding; needsOnly?: boolean; fileMode?: FileMode; filePosition?: Visit["files"]; historyPosition?: Visit["history"] }) {
   if (!travelling) savePosition();
+  const reading = !travelling && active === "session" && sessionPanel.tab() === "summary"
+    ? summaryPanel.reading() : undefined;
   // Reading a row in another view should not narrow the project or change its window.
   const follow = travelling ? undefined :
     active === "fleet" && fleetPanel.encoding === "board" ? boardPanel.selectedRef() :
@@ -546,8 +553,14 @@ function show(name: PanelName, opts?: { tab?: SessionTab; encoding?: ProjectEnco
   else if (name === "files") activation = panels.files.refresh(opts?.fileMode, opts?.filePosition);
   else if (name === "transcripts") activation = panels.transcripts.refresh(opts?.historyPosition, follow);
   else panels[name].refresh();
-  if (follow && name === "fleet" && fleetPanel.encoding === "board") boardPanel.follow(follow);
-  if (follow && needsView()) attentionPanel.follow(follow);
+  if (name === "fleet" && fleetPanel.encoding === "board") {
+    if (reading) boardPanel.follow(reading.ref, reading.event);
+    else if (follow) boardPanel.follow(follow);
+  }
+  if (needsView()) {
+    attentionPanel.redraw();
+    if (follow) attentionPanel.follow(follow);
+  }
   activation.catch(() => {});
   // After the panel has taken its mode (Needs you is the Worktree panel's own state).
   syncChrome();

@@ -1101,6 +1101,63 @@ test("two Back steps from a file restore the earlier turn and then the searched 
   expect(query()).toBe("src/mixer.ts");
 });
 
+test("returning from Summary to Board follows the turn being read, including a follow-up", async () => {
+  const turns=["Review audio","Try again","Deploy audio"].map((text,i)=>({
+    index:i+1,events:2,state:"ended",first_time:iso(NOW-5000+i),tools:[],steps:[],
+    asked:[{event_id:"ask"+i,text,status:"captured"}],
+  }));
+  const b=await boot({attentionSessions:[needy("audio",undefined,{title:"Music"})],report:{
+    session_id:"audio",sources:["codex"],last_time:iso(NOW),events:6,turns,
+    files:[],errors:[],unknowns:[],end:{state:"ended",open_calls:0}
+  }});
+  await vi.waitFor(()=>expect(document.querySelector(".coord .entry")).not.toBeNull());
+  document.querySelector<HTMLButtonElement>('.coord [data-key="Open session"]')!.click();
+  await settle();
+  document.querySelector<HTMLButtonElement>('[aria-label="Previous turn"]')!.click();
+  expect(document.querySelector(".summary-turn")?.textContent).toContain("Try again");
+  b.nav("fleet").click();
+  await settle();
+  expect(document.querySelector(".coord aside h2")?.textContent).toBe("Review audio");
+  expect(document.querySelector(".coord aside")?.textContent).not.toContain("Snooze");
+});
+
+test("assignment names follow requests through Summary, Catch up and Needs you without entering Room mode", async () => {
+  const turn = {index:1, events:2, state:"ended", first_time:iso(NOW-5000), tools:[], steps:[],
+    asked:[{event_id:"anchor",text:"Review mixer settings",status:"captured"}]};
+  const b = await boot({attentionSessions:[needy("audio",undefined,{title:"Music"})],report:{
+    session_id:"audio",sources:["codex"],last_time:iso(NOW),events:4,
+    turns:[turn,{...turn,index:2,first_time:iso(NOW),asked:[{event_id:"follow",text:"Try again",status:"captured"}]}],
+    files:[],errors:[],unknowns:[],end:{state:"ended",open_calls:0}
+  }});
+  const click=(selector:string)=>document.querySelector<HTMLButtonElement>(selector)!.click();
+  const action=(label:string)=>click('.coord [data-key="'+label+'"]');
+  const title=()=>document.querySelector(".coord aside h2")?.textContent;
+  await vi.waitFor(()=>expect(title()).toBe("Music"));
+  action("Find requests");
+  await vi.waitFor(()=>expect(title()).toBe("Review mixer settings"));
+  action("Edit assignment");
+  document.querySelector<HTMLInputElement>('.assignment-edit input')!.value="Private mix";
+  click('.assignment-edit [type="submit"]');
+  action("Room mode");
+  expect(document.querySelector("dialog.room")!.innerHTML).not.toContain("Private mix");
+  click("dialog.room header button");
+  click(".room-confirm button:last-child");
+  action("Catch up");
+  expect(title()).toBe("Private mix");
+  b.go("attention");
+  await settle();
+  expect(title()).toBe("Private mix");
+  expect(document.querySelectorAll(".coord .entry")).toHaveLength(1);
+  click('.coord aside [data-key^="history:"]');
+  await settle();
+  const body=()=>document.querySelector(".summary-turn")?.textContent;
+  expect(body()).toContain("Private mix");
+  expect(body()).toContain("Try again");
+  click('[aria-label="Previous turn"]');
+  expect(body()).toContain("Private mix");
+  expect(body()).toContain("Review mixer settings");
+});
+
 test("Board, Needs you and History follow the same source-qualified selection without changing project scope",async()=>{
   const a=needy("same",undefined,{source:"claude-code",title:"Video"});
   const b=await boot({attentionSessions:[a,needy("same",undefined,{title:"Audio"})]});

@@ -62,8 +62,10 @@ function reportView(
   report: SessionAutopsy,
   refresh: () => void,
   signal: AbortSignal,
+  onTurn: (turn: AutopsyTurn) => void,
   openFile?: (path: string) => void,
   saved?: SummaryPosition,
+  assignmentTitles?: ReadonlyMap<string,string>,
 ) {
   const { end, files, errors, unknowns } = report;
   const turns = [...report.turns];
@@ -159,6 +161,7 @@ function reportView(
       );
       return;
     }
+    onTurn(t);
     selector.selectedIndex = i;
     prev.disabled = i === 0;
     next.disabled = i === turns.length - 1;
@@ -174,7 +177,13 @@ function reportView(
     );
     if (!t.asked.length) turnBody.append(message(undefined, "Request"));
     if (t.asked.length)
-      turnBody.append(list(t.asked, (text) => message(text, "Request")));
+      turnBody.append(list(t.asked, (text) => {
+        const title = assignmentTitles?.get(text.event_id);
+        const body = message(text, "Request");
+        if (!title || title === text.text || !text.text ||
+            !["captured","truncated"].includes(text.status)) return body;
+        return el("div", {}, el("strong", {class:"summary-assignment"},title), body);
+      }));
     turnBody.append(heading("Last captured reply"), message(t.reply, "Reply"));
     turnBody.append(heading("What happened"));
     if (t.tools.length)
@@ -319,13 +328,14 @@ interface SummaryPosition {
   scroll: number;
   pages: number;
 }
-export function createSummary(openFile?: (path: string) => void, rememberRequests?: (report:SessionAutopsy)=>void) {
+export function createSummary(openFile?: (path: string) => void, rememberRequests?: (report:SessionAutopsy)=>ReadonlyMap<string,string> | undefined) {
   const root = el("section", {
     class: "session-summary",
     "aria-label": "Session summary",
   });
   let controller: AbortController | undefined;
   let selected: SessionRef | null = null;
+  let reading: {ref: SessionRef; event: string} | undefined;
   let saved: SummaryPosition | undefined;
   let targetRequest: {ref:SessionRef; id:string}|undefined;
   function position(): SummaryPosition | undefined {
@@ -350,6 +360,7 @@ export function createSummary(openFile?: (path: string) => void, rememberRequest
     controller?.abort();
     controller = undefined;
     selected = null;
+    reading = undefined;
     root.replaceChildren();
   }
   async function open(ref: SessionRef | null) {
@@ -379,12 +390,16 @@ export function createSummary(openFile?: (path: string) => void, rememberRequest
         (ref.source && report.sources[0] !== ref.source)
       )
         throw Error();
-      rememberRequests?.(report);
+      const titles = rememberRequests?.(report);
       const id = target && target.ref.id===ref.id && target.ref.source===ref.source ? target.id : undefined;
       const match = id && [...report.turns,report.unassigned].find(t=>t?.asked.some(p=>p.event_id===id));
       if(match) prior={turn:match.index,expanded:[],pages:0,scroll:0};
       root.replaceChildren(
-        reportView(report, refresh, signal, openFile, prior),
+        reportView(report, refresh, signal, (turn) => {
+          const request = turn.asked.find(p=>p.event_id===id) ??
+            turn.asked.find(p=>titles?.has(p.event_id));
+          reading = request ? {ref:{id:report.session_id,source:report.sources[0]}, event:request.event_id} : undefined;
+        }, openFile, prior, titles),
       );
       if(id&&!match) root.prepend(el("p",{role:"status"},"This request could not be located. Showing the latest available turn."));
       if (prior) {
@@ -430,6 +445,7 @@ export function createSummary(openFile?: (path: string) => void, rememberRequest
     refresh,
     deactivate,
     position,
+    reading: () => reading,
     focusRequest(ref: SessionRef,id:string) {targetRequest={ref,id};},
     restore(p?: SummaryPosition) {
       saved = p;

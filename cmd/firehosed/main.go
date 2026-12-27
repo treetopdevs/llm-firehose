@@ -14,6 +14,7 @@ import (
 	"net/http/pprof"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"runtime/debug"
 	"strings"
 	"syscall"
@@ -22,6 +23,7 @@ import (
 	"agentfirehose/internal/cli"
 	"agentfirehose/internal/config"
 	"agentfirehose/internal/host"
+	"agentfirehose/internal/t3links"
 )
 
 const (
@@ -131,6 +133,21 @@ func startPprofServer(ctx context.Context, addr string) (string, error) {
 }
 
 func main() {
+	if len(os.Args) > 1 && os.Args[1] == "t3-thread" {
+		if len(os.Args) != 4 {
+			os.Exit(2)
+		}
+		base := os.Getenv("T3CODE_HOME")
+		if base == "" {
+			home, err := os.UserHomeDir()
+			if err != nil {
+				os.Exit(1)
+			}
+			base = filepath.Join(home, ".t3")
+		}
+		fmt.Println(t3links.Lookup(base, os.Args[2], os.Args[3]))
+		return
+	}
 	if len(os.Args) > 1 && os.Args[1] == "hook-forward" {
 		home, _ := os.UserHomeDir()
 		cli.RunHookForwardCommand(home, os.Args[2:], os.Stdin, os.Stdout)

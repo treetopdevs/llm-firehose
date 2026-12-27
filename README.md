@@ -131,6 +131,39 @@ Names, links and corrections are local to this app profile. Group by
 original text and link to the corresponding turn when available. Current
 session status and pending actions appear only on the latest row.
 
+**Check outcome** compares a request’s last captured reply with its recorded
+turns, tool results and file activity. Expand an observation to see its event.
+**Check linked outcomes** follows assignment links, reads each contributing
+session once and keeps replies and failures under their own agents. Counts
+can overlap. An assignment can have both a reply and a pending question.
+An exit code of zero on a repeated command only describes that command.
+Neither a file path nor a turn ending proves that the requested change worked.
+
+In **Urgency**, **Ready to review** highlights returned work. **Mark reviewed**,
+**Archive**, and **Reopen** record personal decisions locally. Use **Show
+archived** to find hidden work on Board. These decisions leave captured history
+intact and never resolve a pending request.
+
+Use **To review** for new or changed work you haven’t set aside. Selecting
+a row leaves it unread. **Mark reviewed** saves a checkpoint for that
+assignment. **Updated** shows activity since that checkpoint, including
+changed follow-ups, new requests, state changes and event counts. **Mark
+now** in Catch up sets a separate baseline for the whole window.
+
+**Watch** keeps an assignment in **Watching** even after review. **Save for
+later** sets work aside until you review it or remove it from **Later**.
+Neither action snoozes an agent. Both lists can include older assignments
+while their session and request references remain available. Catch up and
+Needs you use the current assignment in each session. Review records stay
+in this app profile and contain no prompt bodies, paths or titles.
+
+**Needs you** and **Catch up** show the current assignment name once per
+session. Leaving Catch up returns you to the assignment you were reading
+if you stayed on the same session. In **Summary**, renamed assignments and
+follow-ups show the assignment name alongside the captured request. Returning
+to Board from a turn selects its assignment when visible. **Room mode** keeps
+assignment names hidden.
+
 Board covers the last 24 hours and current requests. **Urgency** and **Next
 request** put the longest wait first, even when another session has newer
 activity. Snooze a request for 15 minutes across Board, Needs you and List.
@@ -150,10 +183,24 @@ showing the full app. Reloading the same tab restores the mask when session
 storage is available. This affects only the Firehose display. Capture settings
 stay unchanged and Firehose desktop notifications keep their generic wording.
 
-**Needs you** uses Board’s list and inspector for current requests and failures.
+**Needs you** lists permission requests and failures by longest wait. Select
+**Review context** to read up to three captured activities preceding the
+interruption in that session. **Next request** moves through the filtered queue.
+Returning to the window refreshes the queue and keeps your selection while
+it is still present. Opening another app leaves the request pending.
 Switch to **Snoozed** or **Older** to review requests outside the current count.
 Search or narrow by source and worktree. **All history** includes quiet and
 finished sessions too.
+
+**Go to agent** looks for an exact Claude Code or Codex session in local T3
+provider logs on click. A single matching thread opens through the installed
+T3 Code URL handler. Codex lookup requires a UUID-named thread log. If logs
+rotated away or the match is ambiguous, use **Copy resume command** from the
+project folder. Firehose never runs that command, approves a request or sends
+a reply. The macOS desktop app can also open the captured folder in Terminal
+or VS Code. Those shortcuts open the folder without targeting a particular tab.
+The browser dev server uses the same bundled lookup helper, built with
+`scripts/build-sidecar.sh`.
 
 **Summary.** Choose **Open session** from Board or Needs you
 to see the latest turn’s request, reply and steps. Choose an earlier turn or

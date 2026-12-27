@@ -62,6 +62,14 @@ afterEach(() => {
   document.body.replaceChildren();
 });
 
+test("a saved assignment name never substitutes for unavailable request text", async () => {
+  vi.stubGlobal("fetch",vi.fn(async()=>Response.json(report)));
+  const panel=createSummary(undefined,()=>new Map([["p2","Private local name"]]));
+  await panel.open(ref);
+  expect(panel.root.textContent).toContain("stored as a digest");
+  expect(panel.root.textContent).not.toContain("Private local name");
+});
+
 test("assignment links match by prompt event id",async()=>{
   vi.stubGlobal("fetch",vi.fn(async()=>Response.json(report)));
   const panel=createSummary();
