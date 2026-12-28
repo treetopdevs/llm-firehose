@@ -1,16 +1,14 @@
 // Fleet encodings: pure renderers over already-derived data. They draw only;
-// derivation stays in ui/lanes/model and ui/airspace/model.
+// derivation stays in ui/lanes/model.
 
 import type { FirehoseEvent } from "../../api";
-import { clear, el, onActivate } from "../../dom";
+import { onActivate } from "../../dom";
 import { FORK_GLYPH } from "../../glyphs";
 import { sessionRefKey } from "../../scope";
 import { stateWord } from "../../needs";
 import { isTransition, sessionHue } from "../../spark";
 import { axisTicks } from "../lanes/model";
 import type { Lane } from "../lanes/model";
-import { BANDS } from "../airspace/model";
-import type { deriveAirspace } from "../airspace/model";
 
 const SEP = "\u0000";
 const SVG_NS = "http://www.w3.org/2000/svg";
@@ -118,17 +116,4 @@ export function lanesStrip(
     canvas.append(g);
   });
   return canvas;
-}
-
-/** One chip per attention band, in band order. Wording is about captured observations only. */
-export function airspaceBands(d: ReturnType<typeof deriveAirspace>): HTMLElement {
-  const root = el("div", { class: "fleet-bands", role: "group", "aria-label": "Needs-you bands" });
-  clear(root);
-  for (const band of BANDS) {
-    const n = d.counts[band.id];
-    root.append(
-      el("span", { class: `fleet-band band-${band.id}${n === 0 ? " zero" : ""}` }, el("span", { class: "fleet-band-n" }, String(n)), ` ${band.label}`),
-    );
-  }
-  return root;
 }

@@ -2,7 +2,6 @@ import { describe, expect, test } from "vitest";
 import type { AttentionEvidence, AttentionSession } from "./api";
 import { needYouCount, needsLabel, stateWord } from "./needs";
 import { sessionStateWord } from "./ui/graph/names";
-import { buildDwell } from "./ui/dwell/model";
 
 const now = Date.parse("2026-10-02T12:00:00Z");
 const ago = (ms: number) => new Date(now - ms).toISOString();
@@ -59,12 +58,10 @@ describe("cross-surface agreement", () => {
     ["fresh failure", session({ id: "b", state: "failed", pending: ev(60_000, "failure") })],
     ["stale pending", session({ id: "c", state: "needs_input", last: ev(3 * DAY), pending: ev(3 * DAY, "request") })],
   ];
-  test.each(cases)("%s: graph word, label and dwell status agree", (_n, s) => {
+  test.each(cases)("%s: graph word and label agree", (_n, s) => {
     const word = needsLabel(s, now);
     expect(sessionStateWord(s, now).toLowerCase()).toBe(word);
     expect(sessionStateWord(s, now)).not.toMatch(/_|input/i);
-    const row = buildDwell([s], now).rows.find((r) => r.id === s.id);
-    if (row) expect(row.status).toBe(word);
   });
   test("sessionStateWord never renders 'Needs input'", () => {
     const s = session({ id: "c", state: "needs_input", last: ev(3 * DAY) });

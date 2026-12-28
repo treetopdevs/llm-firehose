@@ -67,7 +67,7 @@ const showEverything = (panel: FleetPanel): void => {
   for (const d of panel.root.querySelectorAll<HTMLButtonElement>(".fleet-disclose")) if (!d.hidden && d.getAttribute("aria-expanded") === "false") d.click();
   for (const b of panel.root.querySelectorAll<HTMLButtonElement>(".fleet-showall")) if (b.getAttribute("aria-expanded") === "false") b.click();
 };
-/** Picks a view as a user would: a tab, an item of the More menu, else (a retired view) by name. */
+/** Picks a view as a user would: a tab, an item of the More menu, else by name. */
 const chooseEnc = (panel: FleetPanel, q: (s: string) => HTMLElement[], enc: string): void => {
   const b = q(`.fleet-enc[data-enc='${enc}'], .more-item[data-enc='${enc}']`)[0];
   if (b) b.click();
@@ -476,19 +476,16 @@ describe("keys", () => {
     await panel.activate();
     press("1");
     expect(q(".selected")).toHaveLength(1);
-    panel.encoding = "matrix";
+    panel.encoding = "lanes";
     expect(isEscapeClaimed(press("Escape"))).toBe(false);
     panel.encoding = "map";
     expect(q(".selected")).toHaveLength(0);
     // n/N and Enter only act where the selection is visible.
-    panel.encoding = "airspace";
+    panel.encoding = "lanes";
     expect(press("n").defaultPrevented).toBe(false);
     expect(press("Enter").defaultPrevented).toBe(false);
-    panel.encoding = "matrix";
-    expect(press("n").defaultPrevented).toBe(false);
-    press("Enter");
     expect(go).not.toHaveBeenCalled();
-    panel.encoding = "dwell";
+    panel.encoding = "map";
     expect(press("n").defaultPrevented).toBe(true);
     expect(isEscapeClaimed(press("Escape"))).toBe(true);
   });
@@ -553,26 +550,18 @@ describe("keys", () => {
     document.body.append(panel.root);
     const shown = () => listKeys().filter((r) => r.scope === "fleet").map((r) => r.display);
     expect(shown()).toEqual(["Enter", "1–9", "n / N", "Space"]);
-    chooseEnc(panel, q, "dwell");
-    expect(shown()).toEqual(["Enter", "n / N", "Space"]);
-    for (const enc of ["lanes", "matrix", "airspace"]) {
-      panel.encoding = enc as never;
-      expect(shown(), enc).toEqual(["Space"]);
-    }
+    chooseEnc(panel, q, "lanes");
+    expect(shown()).toEqual(["Space"]);
   });
 });
 
 describe("Fleet encoding buttons", () => {
-  test("the switcher is List and Lanes; Waiting, Table and By state are retired from it but still resolve by name (MS-9)", async () => {
+  test("the switcher is List and Lanes (MS-9)", async () => {
     const { panel, q } = setup();
     await panel.activate();
     const btns = q(".fleet-enc");
     expect(btns.map((b) => b.textContent)).toEqual(["List", "Lanes"]);
     expect(btns.map((b) => b.getAttribute("data-enc"))).toEqual(["map", "lanes"]);
-    for (const enc of ["dwell", "matrix", "airspace"] as const) {
-      panel.encoding = enc;
-      expect(panel.encoding).toBe(enc);
-    }
   });
 });
 
@@ -880,24 +869,6 @@ describe("expandable project rows (MS-10)", () => {
   });
 });
 
-// MS-9: nothing is deleted. Dwell, Matrix and Airspace left the switcher and the Fleet code still serves them by name,
-// so each gets one test that reaches it by name and sees it render (the existing detail tests sit beside their features).
-describe("retired Fleet views stay reachable by name and render", () => {
-  test.each([
-    ["dwell", ".fleet-dwell-list .fleet-dwell-row"],
-    ["matrix", "table.fleet-matrix tbody tr"],
-    ["airspace", ".fleet-band"],
-  ] as const)("%s", async (enc, selector) => {
-    const { panel, q } = setup();
-    panel.encoding = enc;
-    await panel.activate();
-    expect(panel.encoding).toBe(enc);
-    expect(q(".fleet-enc[aria-selected='true']")).toHaveLength(0); // no tab claims it
-    expect(q(selector).length).toBeGreaterThan(0);
-    expect(q(".fleet-map")).toHaveLength(0);
-  });
-});
-
 const fakeHost = (name: string) => {
   const root = document.createElement("section");
   root.className = `fake-host-${name}`;
@@ -909,7 +880,7 @@ const hostRig = () => {
   const events = fakeHost("events");
   return { strata, ecosystem, events, ...setup({ hosts: { strata, ecosystem, events } }) };
 };
-const NON_HOST = ["map", "dwell", "matrix", "lanes", "airspace"] as const;
+const NON_HOST = ["map", "lanes"] as const;
 
 describe("Fleet host encodings", () => {
   test("Events is a tab; Strata and Patches sit behind More; without hosts there is no More", async () => {
@@ -1041,10 +1012,10 @@ describe("encodings", () => {
     expect(panel.encoding).toBe("map");
     await panel.activate();
     expect(q(".fleet-enc[aria-selected='true']").map((b) => b.getAttribute("data-enc"))).toEqual(["map"]);
-    chooseEnc(panel, q, "dwell");
-    expect(panel.encoding).toBe("dwell");
+    q(".fleet-enc[data-enc='lanes']")[0]!.click();
+    expect(panel.encoding).toBe("lanes");
     expect(q(".fleet-row")).toHaveLength(0);
-    expect(q(".fleet-dwell-row").length).toBeGreaterThan(0);
+    expect(q(".fleet-lanes")).toHaveLength(1);
   });
 
   test("an encoding change notifies the shell after effectiveLiveSpan has moved", async () => {
@@ -1060,105 +1031,11 @@ describe("encodings", () => {
     expect(seen[0]).not.toBe(before);
   });
 
-  test("dwell shows a bar per live session and opens its score", async () => {
-    const { panel, go, q } = setup();
-    panel.encoding = "dwell";
-    await panel.activate();
-    expect(q(".fleet-dwell-row")).toHaveLength(5);
-    q(".fleet-dwell-row")[0]!.click();
-    expect(go.mock.calls[0]![0]).toBe("score");
-    expect((go.mock.calls[0]![1] as ScopePatch).session).toEqual({ id: "sa", source: "claude-code" });
-  });
-
-  test("dwell values update in place as time passes", async () => {
-    const { panel, q } = setup();
-    panel.encoding = "dwell";
-    await panel.activate();
-    const first = q(".fleet-dwell-row")[0]!;
-    const before = first.textContent;
-    nowMs += 3 * MIN;
-    await panel.refresh();
-    expect(q(".fleet-dwell-row")[0]).toBe(first);
-    expect(first.textContent).not.toBe(before);
-  });
-
-  // Replaced (fleet-altitude item 4): Matrix was a repository x agent grid with only a "repository" header
-  // on real data. It is now the state matrix the plan names: open / idle / needs-you / gone (7d) / last activity.
-  test("matrix is a real matrix: project, open, idle, needs-you, gone (7d), last activity", async () => {
-    const { panel, q } = setup();
-    panel.encoding = "matrix";
-    await panel.activate();
-    expect(q("table.fleet-matrix")).toHaveLength(1);
-    expect(q(".fleet-matrix thead th").map((t) => t.textContent)).toEqual(["project", "open", "idle", "needs you", "gone (7d)", "last activity"]);
-    expect(q(".fleet-matrix tbody tr")).toHaveLength(4);
-  });
-
-  test("matrix cells carry counts per repository", async () => {
-    const { panel, q } = setup();
-    panel.encoding = "matrix";
-    await panel.activate();
-    const cells = (id: string) => [...panel.root.querySelectorAll<HTMLElement>(`tr[data-key="matrix:${id}"] td`)].map((c) => c.textContent);
-    // repoA: wt-open + wt-idle open (wt-idle idle), 1 need, wt-gone gone 2 days ago.
-    expect(cells("repoA").slice(0, 4)).toEqual(["2", "1", "1", "1"]);
-    expect(cells("repoB").slice(0, 4)).toEqual(["1", "0", "0", "0"]);
-    // Changed (review round 2): fog and no-repo rows have no /worktrees data, so fork counts are unknown ("–"),
-    // not zero; the observed needs count stays.
-    expect(cells("repoZ").slice(0, 4)).toEqual(["–", "–", "0", "–"]);
-    expect(cells("__no_repo__").slice(0, 4)).toEqual(["–", "–", "1", "–"]);
-  });
-
-  test("matrix needs cells open Score for the longest-waiting need; other cells are inert", async () => {
-    const { panel, q, data, go } = setup();
-    data.sessions = [
-      att({ id: "short", repo_id: "repoA", worktree_id: "wt-open", waitMs: 2 * MIN }),
-      att({ id: "long", repo_id: "repoA", worktree_id: "wt-open", waitMs: 9 * MIN }),
-    ];
-    panel.encoding = "matrix";
-    await panel.activate();
-    const need = panel.root.querySelector<HTMLElement>('td[data-key="matrix:repoA|needs"]')!;
-    expect(need.getAttribute("role")).toBe("button");
-    expect(need.textContent).toBe("2");
-    expect(need.classList.contains("needs")).toBe(true);
-    need.dispatchEvent(new MouseEvent("click", { bubbles: true }));
-    expect(go).toHaveBeenCalledTimes(1);
-    expect(go.mock.calls[0]![0]).toBe("score");
-    expect(go.mock.calls[0]![1]).toMatchObject({ project: "repoA", worktree: "wt-open", session: { id: "long", source: "claude-code" }, window: "live" });
-    // A zero needs cell and a count cell are not buttons.
-    expect(panel.root.querySelector('td[data-key="matrix:repoB|needs"]')).toBeNull();
-    expect(q('tr[data-key="matrix:repoB"] td[role="button"]')).toHaveLength(0);
-    press("Enter", {}, need);
-    expect(go).toHaveBeenCalledTimes(2);
-  });
-
-  test("matrix row label opens the project; fog and no-repo labels do not", async () => {
-    const { panel, go } = setup();
-    panel.encoding = "matrix";
-    await panel.activate();
-    const th = (id: string) => panel.root.querySelector<HTMLElement>(`tr[data-key="matrix:${id}"] th`)!;
-    th("repoA").dispatchEvent(new MouseEvent("click", { bubbles: true }));
-    expect(go).toHaveBeenCalledTimes(1);
-    expect(go.mock.calls[0]![0]).toBe("project");
-    expect(go.mock.calls[0]![1]).toMatchObject({ project: "repoA", worktree: undefined, session: undefined, cell: undefined, window: "live" });
-    th("repoZ").dispatchEvent(new MouseEvent("click", { bubbles: true }));
-    th("__no_repo__").dispatchEvent(new MouseEvent("click", { bubbles: true }));
-    expect(go).toHaveBeenCalledTimes(1);
-  });
-
-  test("matrix last activity reads as an age", async () => {
-    const { panel, data } = setup();
+  test("a project row reads its last activity as an age", async () => {
+    const { panel, data, byKey } = setup();
     data.sessions = [];
-    panel.encoding = "matrix";
     await panel.activate();
-    const last = (id: string) => panel.root.querySelector<HTMLElement>(`tr[data-key="matrix:${id}"] td:last-child`)!.textContent;
-    expect(last("repoB")).toBe("10m");
-  });
-
-  test("airspace draws band chips without claiming running or idle", async () => {
-    const { panel, q } = setup();
-    panel.encoding = "airspace";
-    await panel.activate();
-    expect(q(".fleet-band")).toHaveLength(5);
-    expect(panel.root.textContent!.toLowerCase()).not.toMatch(/running|idle/);
+    expect(byKey(key("row", "repoB")).querySelector(".fleet-last")!.textContent).toBe("10m");
   });
 
   test("the sessions request exists only while lanes is active, with its own controller", async () => {
@@ -1369,19 +1246,18 @@ describe("review regressions", () => {
     expect(byKey(key("fork", "repoA", "wt-open")).getAttribute("title")).toContain("ahead 5");
   });
 
-  test("Dwell n then Enter focuses the selected row and opens that session", async () => {
+  test("n then Enter focuses the selected need and opens that session", async () => {
     const { panel, go, q } = setup();
-    panel.encoding = "dwell";
     await panel.activate();
-    const rows = q(".fleet-dwell-row");
-    rows[0]!.focus();
-    press("n", {}, rows[0]!);
-    const sel = q(".fleet-dwell-row.selected");
+    const needs = q(".fleet-need");
+    needs[0]!.focus();
+    press("n", {}, needs[0]!);
+    const sel = q(".fleet-need.selected");
     expect(sel).toHaveLength(1);
     expect(document.activeElement).toBe(sel[0]);
     const id = sel[0]!.getAttribute("data-key")!;
     press("Enter", {}, document.body);
-    expect(JSON.stringify((go.mock.calls.at(-1)![1] as ScopePatch).session)).toContain(JSON.parse(id.slice("dwell:".length))[1]);
+    expect(JSON.stringify((go.mock.calls.at(-1)![1] as ScopePatch).session)).toContain(JSON.parse(id.slice("need:".length))[1]);
   });
 
   test("a historical window redraws Lanes against its bounds", async () => {
@@ -1396,16 +1272,21 @@ describe("review regressions", () => {
     expect(q("rect.lane-tick")).toHaveLength(0);
   });
 
-  test("Matrix keeps keyboard focus on its cell across a refresh", async () => {
+  test("Lanes keeps keyboard focus on its lane across a refresh", async () => {
     const { panel, data, q } = setup();
-    panel.encoding = "matrix";
+    data.events = [ev({ id: "1", session_id: "sa", time: iso(NOW - 10_000) })];
+    panel.encoding = "lanes";
     await panel.activate();
-    const cell = q("td[data-key]")[0]!;
-    cell.focus();
-    const k = cell.getAttribute("data-key");
-    data.sessions = [...baseSessions(), att({ id: "extra", repo_id: "repoQ", repo: "q" })];
+    await flush();
+    const lane = q(".fleet-lane-row")[0]!;
+    lane.focus();
+    const k = lane.getAttribute("data-key");
+    expect(k).toBeTruthy();
+    data.events = [...data.events, ev({ id: "2", session_id: "extra", time: iso(NOW - 5_000) })];
     await panel.refresh();
-    expect((document.activeElement as HTMLElement | null)?.getAttribute("data-key")).toBe(k);
+    expect(q(".fleet-lane-row")).toHaveLength(2);
+    expect(lane.isConnected).toBe(false); // the lanes were redrawn, so focus had to be restored
+    expect(document.activeElement?.getAttribute("data-key")).toBe(k);
   });
 
   test("a lone meta event creates no lane", async () => {
@@ -1613,76 +1494,24 @@ describe("empty needs queue feedback (item 7)", () => {
 describe("adversarial review round 2", () => {
   const D = 24 * 60 * MIN;
 
-  test("Dwell leaves a days-old request to the Needs you queue, and n agrees", async () => {
+  test("a days-old request leaves the needs you queue, and n agrees", async () => {
     const { panel, data, q } = setup();
     data.sessions = [att({ id: "old", repo_id: "repoA", waitMs: 3 * D, lastAgoMs: 3 * D })];
-    panel.encoding = "dwell";
     await panel.activate();
-    expect(q(".fleet-dwell-row")).toHaveLength(0);
+    expect(q(".fleet-need")).toHaveLength(0);
     press("n");
     expect(panel.root.querySelector(".fleet-toast")!.textContent).toBe("no sessions need you");
   });
 
-  test("Dwell keeps its display cap", async () => {
-    const { panel, data, q } = setup();
-    data.sessions = Array.from({ length: 30 }, (_, i) => att({ id: `o${String(i).padStart(2, "0")}`, repo_id: "repoA", waitMs: (3 + i) * MIN, lastAgoMs: (3 + i) * MIN }));
-    panel.encoding = "dwell";
-    await panel.activate();
-    expect(q(".fleet-dwell-row")).toHaveLength(24);
-    expect(panel.root.querySelector(".fleet-dwell-more")!.textContent).toBe("+6 more");
-  });
-
-  test("a Matrix repository header keeps keyboard focus across a refresh", async () => {
-    const { panel, data, q } = setup();
-    panel.encoding = "matrix";
-    await panel.activate();
-    const head = q("th[role=button]")[0]!;
-    head.focus();
-    const k = head.getAttribute("data-key");
-    expect(k).toBeTruthy();
-    data.sessions = [...baseSessions(), att({ id: "extra", repo_id: "repoQ", repo: "q" })];
-    await panel.refresh();
-    expect((document.activeElement as HTMLElement | null)?.getAttribute("data-key")).toBe(k);
-  });
-
-  test("Matrix shows unknown fork counts as a dash with a title, keeping the observed needs count", async () => {
-    const { panel, q } = setup();
-    panel.encoding = "matrix";
-    await panel.activate();
-    const cells = (id: string) => [...panel.root.querySelectorAll<HTMLElement>(`tr[data-key="matrix:${id}"] td`)];
-    for (const id of ["repoZ", "__no_repo__"]) {
-      const c = cells(id);
-      for (const i of [0, 1, 3]) {
-        expect(c[i]!.textContent).toBe("–");
-        expect(c[i]!.getAttribute("title")).toBe("no worktree data");
-      }
-    }
-    expect(cells("__no_repo__")[2]!.textContent).toBe("1");
-    expect(cells("repoA")[0]!.textContent).toBe("2");
-    expect(q('tr[data-key="matrix:repoZ"] td[title="no worktree data"]')).toHaveLength(3);
-  });
-
-  test("with /worktrees unsupported every Matrix fork count is a dash", async () => {
-    const { panel, api } = setup();
-    api.worktrees.mockRejectedValue(new ApiError("/worktrees", 404, "", "GET"));
-    panel.encoding = "matrix";
-    await panel.activate();
-    const first = panel.root.querySelectorAll<HTMLElement>("tbody tr")[0]!.querySelectorAll("td");
-    expect([first[0]!.textContent, first[1]!.textContent, first[3]!.textContent]).toEqual(["–", "–", "–"]);
-  });
-
-  test("Matrix gone cell tooltip tallies gone forks of unknown age separately", async () => {
-    const { panel, data } = setup();
+  test("the row counts tooltip tallies gone worktrees of unknown age", async () => {
+    const { panel, data, byKey } = setup();
     data.wt = [
       row({ repo_id: "g", worktree_id: "g1", state: "gone", last_observed: iso(NOW - D) }),
       row({ repo_id: "g", worktree_id: "g2", state: "gone" }),
     ];
     data.sessions = [];
-    panel.encoding = "matrix";
     await panel.activate();
-    const gone = panel.root.querySelectorAll<HTMLElement>('tr[data-key="matrix:g"] td')[3]!;
-    expect(gone.textContent).toBe("1");
-    expect(gone.getAttribute("title")).toContain("1 gone (age unknown)");
+    expect(byKey(key("row", "g")).querySelector(".fleet-counts")!.getAttribute("title")).toContain("1 gone (age unknown)");
   });
 
   test("opening a row and showing all adds no transition class, and repeating it repeats nothing", async () => {
@@ -1827,7 +1656,7 @@ describe("fork aria labels", () => {
 describe("Fleet Events host", () => {
   test("ENCODINGS lists the host encodings last", async () => {
     const { ENCODINGS } = await import("./model");
-    expect([...ENCODINGS]).toEqual(["map", "dwell", "matrix", "lanes", "airspace", "strata", "ecosystem", "events", "board"]);
+    expect([...ENCODINGS]).toEqual(["map", "lanes", "strata", "ecosystem", "events", "board"]);
   });
 
   test("clicking Events mounts the host, activates once and presses the button; leaving detaches and deactivates", async () => {
@@ -1955,14 +1784,12 @@ describe("actions", () => {
   });
 
   test("selection fallback does not apply when a different non-unit row has focus", async () => {
-    const { q, panel, openMenu } = await rig([openRow()], { sessions: [att({ id: "sa", repo_id: "/r/alpha/.git", waitMs: 5 * MIN }), att({ id: "sb", repo_id: "/r/alpha/.git", waitMs: 4 * MIN })] });
-    panel.encoding = "dwell";
-    await flush();
+    // The no-project row is focusable but offers no actions, so it is not an action unit.
+    const { q, openMenu } = await rig([openRow()], { sessions: [att({ id: "sa", repo_id: "/r/alpha/.git", waitMs: 5 * MIN }), att({ id: "sb", waitMs: 4 * MIN })] });
     press("n");
-    const rows = q(".fleet-dwell-row");
-    expect(rows.length).toBeGreaterThan(1);
-    const other = rows[rows.length - 1]!;
-    other.setAttribute("tabindex", "0");
+    expect(q(".fleet-need.selected")).toHaveLength(1);
+    const other = q(".fleet-row.norepo .fleet-row-head")[0]!;
+    expect(other.hasAttribute("data-unit")).toBe(false);
     other.focus();
     for (const [k, init] of [[".", {}], ["ContextMenu", {}], ["F10", { shiftKey: true }]] as const) press(k, init, other);
     expect(openMenu).not.toHaveBeenCalled();
@@ -2036,15 +1863,12 @@ describe("actions", () => {
     expect(ids(a.openMenu.mock.calls[1]![0])).toEqual(["copy-resume"]);
   });
 
-  test("dwell rows, matrix cells and lanes carry no data-unit and keep the native menu", async () => {
+  test("lanes carry no data-unit and keep the native menu", async () => {
     const { panel, q, openMenu } = await rig([openRow()], { sessions: [att({ id: "d1", repo_id: "/r/alpha/.git", waitMs: 3 * MIN })] });
-    for (const enc of ["dwell", "matrix", "lanes"] as const) {
-      panel.encoding = enc;
-      await flush();
-      expect(q("[data-unit]")).toHaveLength(0);
-      const target = q(".fleet-dwell-row, .fleet-matrix td, .fleet-matrix th, .fleet-body > *")[0]!;
-      expect(ctx(target).defaultPrevented).toBe(false);
-    }
+    panel.encoding = "lanes";
+    await flush();
+    expect(q("[data-unit]")).toHaveLength(0);
+    expect(ctx(q(".fleet-body > *")[0]!).defaultPrevented).toBe(false);
     expect(openMenu).not.toHaveBeenCalled();
   });
 

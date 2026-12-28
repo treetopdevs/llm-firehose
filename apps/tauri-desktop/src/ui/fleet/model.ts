@@ -10,8 +10,8 @@ import { isFailure, needYouCount, waitOrder } from "../../needs";
 import { liveSessions, sessionKey } from "../dwell/model";
 import { IDLE_AFTER_MS, isIdleWorker, orderLanes } from "../project/model";
 
-export type Encoding = "map" | "dwell" | "matrix" | "lanes" | "airspace" | "strata" | "ecosystem" | "events" | "board";
-export const ENCODINGS: readonly Encoding[] = ["map", "dwell", "matrix", "lanes", "airspace", "strata", "ecosystem", "events", "board"];
+export type Encoding = "map" | "lanes" | "strata" | "ecosystem" | "events" | "board";
+export const ENCODINGS: readonly Encoding[] = ["map", "lanes", "strata", "ecosystem", "events", "board"];
 /** Encodings whose body is a hosted lens panel rather than a Fleet drawing. */
 export type HostEncoding = "strata" | "ecosystem" | "events" | "board";
 export const isHostEncoding = (e: Encoding): e is HostEncoding => e === "strata" || e === "ecosystem" || e === "events" || e === "board";
