@@ -375,6 +375,23 @@ describe("session lens head names", () => {
     expect(name.getAttribute("title")).toBe(ID);
   });
 
+  test("the head leads with the request Board shows for the session and keeps the session name beside it", () => {
+    let title = "Ship the mixer";
+    const named = createSession({ store, lenses: factories, onTabShown, directory, title: (_ref, name) => title || name });
+    document.body.append(named.root);
+    store.narrow({ session: { id: ID, source: "codex" } });
+    directory.remember([{ id: ID, source: "codex", title: "Fix login bug" }]);
+    named.activate();
+    const h = () => [...named.root.querySelectorAll<HTMLElement>(".session-lens-head")].find((x) => !x.closest("[hidden]"))!;
+    expect(h().querySelector(".session-lens-name")?.textContent).toBe("Ship the mixer");
+    expect(h().querySelector(".session-lens-session")?.textContent).toContain("Fix login bug");
+    title = "";
+    named.refreshHead();
+    expect(h().querySelector(".session-lens-name")?.textContent).toBe("Fix login bug");
+    expect(h().querySelector(".session-lens-session")).toBeNull();
+    named.deactivate();
+  });
+
   test("deactivate unsubscribes from the directory", () => {
     store.narrow({ session: { id: ID, source: "codex" } });
     panel.activate();

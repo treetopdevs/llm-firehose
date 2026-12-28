@@ -1,8 +1,8 @@
 import { capturedEvent, errorSignatures, errorSignatureSessions } from "../../api";
 import type { ErrorSignature, ErrorSignatureSession, ErrorSignatureSessions } from "../../api";
 import { clear, el, keepFocus } from "../../dom";
-import { disambiguateSessionLabel, sessionRefLabel } from "../../format";
-import type { SessionDirectory } from "../../session-directory";
+import { disambiguateSessionLabel } from "../../format";
+import { sessionRefName, type SessionDirectory } from "../../session-directory";
 import { sessionRefKey } from "../../scope";
 
 const PAGE_SIZE = 50;
@@ -70,9 +70,10 @@ export function createStrata(openLoops: Navigate = () => {}, openScore: Navigate
   }
   /** Names the rows on screen in place; the page, selection and scroll are untouched. */
   function relabel() {
-    const names = shown.map(({row}) => [sessionRefKey(row.source, row.session_id), sessionRefLabel({id: row.session_id, source: row.source}, directory?.lookup({id: row.session_id, source: row.source})).label] as const);
+    const names = shown.map(({row}) => [sessionRefKey(row.source, row.session_id), sessionRefName(directory, {id: row.session_id, source: row.source}).label] as const);
     shown.forEach(({name}, i) => {
-      const label = disambiguateSessionLabel(names[i]![0], names[i]![1], names);
+      // The directory already tells sessions sharing a title apart; a second pass would suffix a session listed twice.
+      const label = directory ? names[i]![1] : disambiguateSessionLabel(names[i]![0], names[i]![1], names);
       if (name.textContent !== label) name.textContent = label;
     });
   }

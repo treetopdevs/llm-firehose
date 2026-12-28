@@ -1,7 +1,7 @@
 import type { ErrorSignature, FirehoseEvent } from "../api";
 import { clear, el } from "../dom";
-import { formatClockMs, formatDuration, formatValue, latencyLabel, sessionRefLabel, workspaceLabel } from "../format";
-import type { SessionDirectory } from "../session-directory";
+import { formatClockMs, formatDuration, formatValue, latencyLabel, workspaceLabel } from "../format";
+import { sessionRefName, type SessionDirectory } from "../session-directory";
 import { coalesce } from "../state";
 
 /** Finds the other observations of an event's tool call (same session and call id). */
@@ -66,7 +66,7 @@ export function renderDetail(pane: HTMLElement, ev: FirehoseEvent | null, onClos
 
   const toolName = typeof ev.payload?.tool_name === "string" ? ev.payload.tool_name : "";
   // The session is named when the directory knows it; the full id stays in the ids row's tooltip.
-  const sessionName = () => (ev.session_id ? sessionRefLabel({ id: ev.session_id, source: ev.source }, directory?.lookup({ id: ev.session_id, source: ev.source })) : { label: "", resolved: false });
+  const sessionName = () => (ev.session_id ? sessionRefName(directory, { id: ev.session_id, source: ev.source }) : { label: "", resolved: false });
   const crumbText = () => [
     workspaceLabel(ev.repo, ev.cwd),
     ev.agent || ev.source,

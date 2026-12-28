@@ -247,7 +247,7 @@ export function createAssignments() {
   }
   // A continuation can resume an older group. Only the group containing
   // the newest request owns the session's current status.
-  function currentTitle(s: AttentionSession, fallback: string) {
+  function currentTitle(s: { source: string; id: string }, fallback: string) {
     const session = sessionRefKey(s.source, s.id);
     const list = requestsFor(session);
     const groups = groupRequests(list);
@@ -255,6 +255,13 @@ export function createAssignments() {
       group.includes(list[list.length - 1]),
     );
     return label(session, fallback, groups[index]?.[0], index).title;
+  }
+  /** The title of the assignment that holds one request; the current one when the request is unknown or not given. */
+  function titleFor(s: { source: string; id: string }, eventId: string | undefined, fallback: string) {
+    const session = sessionRefKey(s.source, s.id);
+    const groups = groupRequests(requestsFor(session));
+    const index = eventId ? groups.findIndex((group) => group.some((p) => p.id === eventId)) : -1;
+    return index < 0 ? currentTitle(s, fallback) : label(session, fallback, groups[index][0], index).title;
   }
   function project(rows: Row[]): Row[] {
     return rows.flatMap((row) => {
@@ -553,6 +560,7 @@ export function createAssignments() {
   return {
     observe,
     currentTitle,
+    titleFor,
     project,
     editor,
     importReport,

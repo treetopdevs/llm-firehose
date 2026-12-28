@@ -1,8 +1,7 @@
 import { files, fileSessions, capturedEvent } from "../api";
 import type { FileArtifact, FileSession, FirehoseEvent } from "../api";
 import { clear, el, keepControlFocus } from "../dom";
-import { sessionRefLabel } from "../format";
-import type { SessionDirectory } from "../session-directory";
+import { sessionRefName, type SessionDirectory } from "../session-directory";
 import { stripControl } from "./score/model";
 
 export function recordedFilePaths(event: FirehoseEvent): string[] {
@@ -232,7 +231,7 @@ export function createFiles(directory?: SessionDirectory, map?: { root: HTMLElem
           el(
             "p",
             row.session_id ? { title: `session id ${stripControl(row.session_id)}` } : {},
-            `${label(row.source)} · ${row.session_id ? label(sessionRefLabel({ id: row.session_id, source: row.source }, directory?.lookup({ id: row.session_id, source: row.source })).label) : "Unknown session"} · ${row.events} events · ${row.first_time} → ${row.last_time}`,
+            `${label(row.source)} · ${row.session_id ? label(sessionRefName(directory, { id: row.session_id, source: row.source }).label) : "Unknown session"} · ${row.events} events · ${row.first_time} → ${row.last_time}`,
           ),
           el(
             "p",

@@ -5,14 +5,13 @@ import { buildReplayRoute, replayTimeLabel } from "./model";
 import { readReplayBook, saveReplayBook } from "./notebook";
 import type { ReplayBook, ReplayBranch } from "./notebook";
 import { renderReplayMap } from "./map";
-import { sessionRefLabel } from "../../format";
-import type { SessionDirectory } from "../../session-directory";
+import { sessionRefName, type SessionDirectory } from "../../session-directory";
 import { activeRange, inWindow, sessionKey } from "../session/context";
 import type { Range, SessionTabContext } from "../session/context";
 export function createReplay(openScore: (id: string, source: string) => void = () => { }, directory?: SessionDirectory, deps: { readAttention?: (signal?: AbortSignal) => Promise<AttentionSnapshot> } = {}) {
     let unsubscribe: (() => void) | undefined;
     // The loaded route is one session; its name replaces the id in labels, and event ids stay event ids.
-    const routeName = () => { const ref = { id: loadedSession, source: loadedSource }; return sessionRefLabel(ref, directory?.lookup(ref)).label; };
+    const routeName = () => { const ref = { id: loadedSession, source: loadedSource }; return sessionRefName(directory, ref).label; };
     let selectionLine: HTMLElement | undefined;
     const storage = { getItem: (key: string) => localStorage.getItem(key), setItem: (key: string, value: string) => localStorage.setItem(key, value) };
     const source = el("input", { "aria-label": "Source" }), session = el("input", { "aria-label": "Session ID" }), choices = el("select", { "aria-label": "Known session" }), search = el("input", { type: "search", "aria-label": "Search captured route" }), title = el("input", { "aria-label": "Branch title", maxlength: "120" }), steps = el("textarea", { "aria-label": "Hypothetical steps", rows: "5" });

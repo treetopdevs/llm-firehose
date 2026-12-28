@@ -1,5 +1,5 @@
 import { describe, expect, test, vi } from "vitest";
-import { createSessionDirectory } from "./session-directory";
+import { createSessionDirectory, sessionRefName } from "./session-directory";
 import { sessionRefLabel } from "./format";
 import type { SessionLike } from "./format";
 
@@ -168,4 +168,15 @@ describe("session directory", () => {
     await flush();
     expect(d.lookup({ id: A, source: "codex" })?.title).toBe("Fix login bug");
   });
+});
+
+test("a bare reference is named the way lists name it: shared titles carry source and id, unknown ones stay unresolved", () => {
+  const d = createSessionDirectory();
+  const a = s(), c = s({ source: "claude-code" });
+  d.remember([a, c]);
+  const named = sessionRefName(d, { id: a.id, source: a.source });
+  expect(named).toEqual({ label: d.name(a), resolved: true });
+  expect(named.label).toContain(" · " + a.source + " ");
+  expect(sessionRefName(d, { id: "0000aaaa-unknown", source: "codex" }).resolved).toBe(false);
+  expect(sessionRefName(undefined, { id: a.id, source: a.source }).resolved).toBe(false);
 });

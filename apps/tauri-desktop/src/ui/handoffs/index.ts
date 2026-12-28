@@ -5,8 +5,8 @@ import { isTransition } from "../../spark";
 import { createHandoffBook, STORAGE_KEY } from "./model";
 import type { Endpoint, Handoff, HandoffBook } from "./model";
 import { renderHandoffMap } from "./map";
-import { disambiguateSessionLabel, sessionRefLabel } from "../../format";
-import type { SessionDirectory } from "../../session-directory";
+import { disambiguateSessionLabel } from "../../format";
+import { sessionRefName, type SessionDirectory } from "../../session-directory";
 import { sessionRefKey } from "../../scope";
 type StorageAccess = Pick<Storage, "getItem" | "setItem">;
 export function createHandoffs(openScore: (session: string, source: string) => void = () => { }, getRecent: () => readonly FirehoseEvent[] = () => [], storage?: StorageAccess, directory?: SessionDirectory) {
@@ -14,7 +14,7 @@ export function createHandoffs(openScore: (session: string, source: string) => v
     // Sessions are named; event ids stay event ids. Two sessions sharing a name carry source and short id.
     const known = (ref: { id: string; source: string }) => {
         directory?.ensure(ref);
-        return sessionRefLabel(ref, directory?.lookup(ref)).label;
+        return sessionRefName(directory, ref).label;
     };
     const peers = (): (readonly [string, string])[] => {
         const seen = new Map<string, readonly [string, string]>();

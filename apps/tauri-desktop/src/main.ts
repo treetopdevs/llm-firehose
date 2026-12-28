@@ -312,7 +312,11 @@ const makeScore = () => createScore((ev, sessionSiblings, signature, dismiss) =>
 const adapt = (p: { root: HTMLElement; refresh(): unknown; deactivate?(): unknown }) => ({ root: p.root, refresh: p.refresh, deactivate: p.deactivate ?? p.refresh });
 const summaryPanel = createSummary(path => {
   show("files", {fileMode:"sessions", filePosition:{query:path,shared:false,page:0,exact:true}});
-}, report => boardPanel.rememberRequests(report));
+}, report => boardPanel.rememberRequests(report),
+  // The turn being read decides which request titles the head; the report may also have just taught Board its requests.
+  () => queueMicrotask(() => sessionPanel.refreshHead()));
+// The request last read in Summary keeps titling its session on the other tabs.
+let titledBy: { id: string; source: string; event: string } | undefined;
 const sessionPanel = createSession({
   pendingStatus: (ref) => {
     const { snapshot, fresh } = attentionPanel.currentSnapshot();
@@ -327,6 +331,14 @@ const sessionPanel = createSession({
   },
   store: scope,
   directory: sessionDirectory,
+  title: (ref, name) => {
+    const source = ref.source ?? sessionDirectory.lookup(ref)?.source;
+    if (!source) return undefined;
+    const read = summaryPanel.reading();
+    if (read && read.ref.id === ref.id && read.ref.source === source) titledBy = { id: ref.id, source, event: read.event };
+    else if (titledBy && (titledBy.id !== ref.id || titledBy.source !== source)) titledBy = undefined;
+    return assignments.titleFor({ id: ref.id, source }, titledBy?.event, name);
+  },
   lenses: {
     // Factories: each lens is built on first entry (or via sessionPanel.lens), not at boot.
     summary: () => summaryPanel,
@@ -1041,6 +1053,8 @@ let renderQueued = false;
 
 function onEvent(ev: FirehoseEvent) {
   boardPanel.observe(ev);
+  // A new prompt in the session on screen can change the title Board gives it.
+  if (ev.category === "prompt" && active === "session" && ev.session_id === scope.get().session?.id) sessionPanel.refreshHead();
   feedState.push(ev);
   received++;
   sidebar.setEventCount(`${received.toLocaleString()} events`);

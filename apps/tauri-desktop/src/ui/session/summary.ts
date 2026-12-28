@@ -347,7 +347,7 @@ interface SummaryPosition {
   /** The request or failure this visit arrived on: Back, Forward and Refresh keep it with its turn. */
   opened?: AttentionEvidence;
 }
-export function createSummary(openFile?: (path: string) => void, rememberRequests?: (report:SessionAutopsy)=>ReadonlyMap<string,string> | undefined) {
+export function createSummary(openFile?: (path: string) => void, rememberRequests?: (report:SessionAutopsy)=>ReadonlyMap<string,string> | undefined, onReading?: () => void) {
   const root = el("section", {
     class: "session-summary",
     "aria-label": "Session summary",
@@ -434,6 +434,7 @@ export function createSummary(openFile?: (path: string) => void, rememberRequest
           const request = turn.asked.find(p=>p.event_id===id) ??
             turn.asked.find(p=>titles?.has(p.event_id));
           reading = request ? {ref:{id:report.session_id,source:report.sources[0]}, event:request.event_id} : undefined;
+          onReading?.();
         }, openFile, prior, titles, opened),
       );
       if(pending&&!holds) root.prepend(el("p",{role:"status"},
