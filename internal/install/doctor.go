@@ -1,6 +1,7 @@
 package install
 
 import (
+	"context"
 	"fmt"
 	"net"
 	"net/url"
@@ -13,6 +14,7 @@ import (
 	"agentfirehose/internal/adapters/claudeotel"
 	"agentfirehose/internal/adapters/codex"
 	"agentfirehose/internal/adapters/opencode"
+	"agentfirehose/internal/capture"
 	"agentfirehose/internal/capturemeta"
 	"agentfirehose/internal/config"
 )
@@ -77,15 +79,7 @@ func Doctor(cfg config.Config, home string) []Check {
 		FilteredEvents:  len(claudeotel.Manifest.Filtered),
 	})
 
-	codexHookOK := CodexHooksConfigured(home)
-	checks = append(checks, Check{
-		Name:            "codex hooks",
-		OK:              codexHookOK,
-		Detail:          pick(codexHookOK, "configured in ~/.codex/hooks.json; review trust in Codex /hooks", "run: firehose install codex"),
-		Transport:       "hook",
-		Fidelity:        string(capturemeta.SupportedInBandHook),
-		SupportedEvents: len(CodexHookEvents),
-	})
+	checks = append(checks, codexHooksCheck(cfg, home, time.Now()))
 
 	// antigravity hooks present (the three installed post-only events of the
 	// five mapped families; pre-events stay uninstalled by design)
@@ -126,6 +120,51 @@ func Doctor(cfg config.Config, home string) []Check {
 	})
 
 	return checks
+}
+
+// codexHookWindow is how long Codex may run without a hook event before doctor
+// says so. codexHookSettle leaves a session that just began time to send one.
+const (
+	codexHookWindow = 24 * time.Hour
+	codexHookSettle = time.Minute
+	codexHookScan   = 5 * time.Second
+)
+
+// codexHooksCheck reports whether Codex hooks are configured and, when Codex
+// has been used since, whether they run. Session files keep arriving when hooks
+// stop, so nothing else shows the loss.
+func codexHooksCheck(cfg config.Config, home string, now time.Time) Check {
+	c := Check{
+		Name:            "codex hooks",
+		OK:              CodexHooksConfigured(home),
+		Transport:       "hook",
+		Fidelity:        string(capturemeta.SupportedInBandHook),
+		SupportedEvents: len(CodexHookEvents),
+	}
+	if !c.OK {
+		c.Detail = "run: firehose install codex"
+		return c
+	}
+	c.Detail = "configured in ~/.codex/hooks.json; review trust in Codex /hooks"
+
+	// A session that began before the hooks were installed never had them.
+	since := now.Add(-codexHookWindow)
+	after := since
+	if info, err := os.Stat(filepath.Join(home, ".codex", "hooks.json")); err == nil && info.ModTime().After(after) {
+		after = info.ModTime()
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), codexHookScan)
+	defer cancel()
+	seen, err := capture.CodexHooksOnce(ctx, cfg.SpoolDir, CodexHookEvents, since, after, now, codexHookSettle)
+	switch {
+	case err != nil:
+		c.Detail += "; could not check whether they run"
+	case !seen.HookSeen && seen.SessionsStarted > 0:
+		c.OK = false
+		c.Detail = fmt.Sprintf("configured, but no hook event in the last 24 h while %d Codex %s started; open /hooks in Codex and check that the Firehose hooks are trusted",
+			seen.SessionsStarted, pick(seen.SessionsStarted == 1, "session", "sessions"))
+	}
+	return c
 }
 
 func parseMode(s string) (string, error) {
