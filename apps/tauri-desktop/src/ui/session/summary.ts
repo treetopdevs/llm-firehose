@@ -2,6 +2,7 @@ import {
   ApiError,
   capturedEvent,
   sessionAutopsy,
+  type AttentionEvidence,
   type AutopsyText,
   type AutopsyTurn,
   type SessionAutopsy,
@@ -66,6 +67,7 @@ function reportView(
   openFile?: (path: string) => void,
   saved?: SummaryPosition,
   assignmentTitles?: ReadonlyMap<string,string>,
+  opened?: { turn: number; request: AttentionEvidence },
 ) {
   const { end, files, errors, unknowns } = report;
   const turns = [...report.turns];
@@ -173,8 +175,23 @@ function reportView(
     }[t.state];
     turnBody.replaceChildren(
       dim(count(t.events, "event") + " · " + state),
-      heading(t.index ? "What you asked" : "Requests outside turns"),
     );
+    // The report keeps at most 40 steps a turn and no questions: the request that brought the reader here stays reachable.
+    const failure = opened?.request.kind === "failure";
+    if (opened?.turn === t.index && !t.steps.some((s) => s.event_id === opened.request.event_id))
+      // Not a heading: the first heading of a turn marks what was asked.
+      turnBody.append(
+        el(
+          "div",
+          { class: "summary-item" },
+          el("strong", {}, failure ? "Failure you opened" : "Request you opened"),
+          receipt(
+            opened.request.event_id,
+            [failure ? "Failure" : "Request", stripControl(opened.request.summary)].filter(Boolean).join(" · "),
+          ),
+        ),
+      );
+    turnBody.append(heading(t.index ? "What you asked" : "Requests outside turns"));
     if (!t.asked.length) turnBody.append(message(undefined, "Request"));
     if (t.asked.length)
       turnBody.append(list(t.asked, (text) => {
@@ -327,6 +344,8 @@ interface SummaryPosition {
   path?: string;
   scroll: number;
   pages: number;
+  /** The request or failure this visit arrived on: Back, Forward and Refresh keep it with its turn. */
+  opened?: AttentionEvidence;
 }
 export function createSummary(openFile?: (path: string) => void, rememberRequests?: (report:SessionAutopsy)=>ReadonlyMap<string,string> | undefined) {
   const root = el("section", {
@@ -337,7 +356,8 @@ export function createSummary(openFile?: (path: string) => void, rememberRequest
   let selected: SessionRef | null = null;
   let reading: {ref: SessionRef; event: string} | undefined;
   let saved: SummaryPosition | undefined;
-  let targetRequest: {ref:SessionRef; id:string}|undefined;
+  let targetRequest: {ref:SessionRef; id?:string; pending?:AttentionEvidence}|undefined;
+  let arrivedOn: AttentionEvidence | undefined;
   function position(): SummaryPosition | undefined {
     const select = root.querySelector("select");
     if (!select) return saved;
@@ -353,6 +373,7 @@ export function createSummary(openFile?: (path: string) => void, rememberRequest
         : undefined,
       scroll: root.parentElement?.scrollTop ?? 0,
       pages: root.querySelectorAll(".summary-file").length,
+      opened: arrivedOn,
     };
   }
   const refresh = () => open(selected);
@@ -361,10 +382,13 @@ export function createSummary(openFile?: (path: string) => void, rememberRequest
     controller = undefined;
     selected = null;
     reading = undefined;
+    arrivedOn = undefined;
     root.replaceChildren();
   }
   async function open(ref: SessionRef | null) {
     let prior = saved;
+    // A refresh of the same session keeps the request it arrived on; a restored visit brings its own.
+    const carried = saved?.opened ?? (ref && selected?.id === ref.id && selected.source === ref.source ? arrivedOn : undefined);
     const target=targetRequest;
     targetRequest=undefined;
     saved = undefined;
@@ -391,17 +415,30 @@ export function createSummary(openFile?: (path: string) => void, rememberRequest
       )
         throw Error();
       const titles = rememberRequests?.(report);
-      const id = target && target.ref.id===ref.id && target.ref.source===ref.source ? target.id : undefined;
-      const match = id && [...report.turns,report.unassigned].find(t=>t?.asked.some(p=>p.event_id===id));
-      if(match) prior={turn:match.index,expanded:[],pages:0,scroll:0};
+      const mine = target && target.ref.id===ref.id && target.ref.source===ref.source ? target : undefined;
+      const id = mine?.id, pending = mine?.pending;
+      const groups = [...report.turns,report.unassigned].filter(t=>!!t);
+      const match = id && groups.find(t=>t.asked.some(p=>p.event_id===id));
+      // A pending request leads: its own step first, else the turn whose captured span holds its time.
+      const request = pending ?? carried;
+      const at = request ? Date.parse(request.time) : NaN;
+      const holds = request && (groups.find(t=>t.steps.some(s=>s.event_id===request.event_id)) ??
+        [...report.turns].reverse().find(t=>Date.parse(t.first_time)<=at && at<=Date.parse(t.last_time)));
+      const opened = request && {request, turn:(holds ?? report.turns.at(-1) ?? report.unassigned)?.index ?? 0};
+      arrivedOn = request;
+      // Only a fresh arrival moves the reader; a refresh or a return keeps the place they had.
+      if(opened && pending) prior={turn:opened.turn,expanded:[opened.request.event_id],pages:0,scroll:0};
+      else if(match) prior={turn:match.index,expanded:[],pages:0,scroll:0};
       root.replaceChildren(
         reportView(report, refresh, signal, (turn) => {
           const request = turn.asked.find(p=>p.event_id===id) ??
             turn.asked.find(p=>titles?.has(p.event_id));
           reading = request ? {ref:{id:report.session_id,source:report.sources[0]}, event:request.event_id} : undefined;
-        }, openFile, prior, titles),
+        }, openFile, prior, titles, opened),
       );
-      if(id&&!match) root.prepend(el("p",{role:"status"},"This request could not be located. Showing the latest available turn."));
+      if(pending&&!holds) root.prepend(el("p",{role:"status"},
+        "This " + (pending.kind === "failure" ? "failure" : "request") + " falls outside the captured turns. Showing the latest turn."));
+      else if(!pending&&id&&!match) root.prepend(el("p",{role:"status"},"This request could not be located. Showing the latest available turn."));
       if (prior) {
         const files =
           root.querySelector(".summary-file")?.parentElement?.parentElement;
@@ -419,6 +456,12 @@ export function createSummary(openFile?: (path: string) => void, rememberRequest
           preventScroll: true,
         });
         if (root.parentElement) root.parentElement.scrollTop = prior.scroll;
+        const step = opened && pending && [...root.querySelectorAll<HTMLDetailsElement>(".summary-turn details[data-event]")]
+          .find((d) => d.dataset.event === opened.request.event_id);
+        if (step) {
+          step.querySelector("summary")?.focus({ preventScroll: true });
+          step.scrollIntoView?.({ block: "center" });
+        }
       }
     } catch (err) {
       if (controller?.signal !== signal) return;
@@ -446,7 +489,8 @@ export function createSummary(openFile?: (path: string) => void, rememberRequest
     deactivate,
     position,
     reading: () => reading,
-    focusRequest(ref: SessionRef,id:string) {targetRequest={ref,id};},
+    /** The next open of this session lands on a prompt's turn, or on a request still waiting when the reader left. */
+    focusRequest(ref: SessionRef,id?:string,pending?:AttentionEvidence) {targetRequest={ref,id,pending};},
     restore(p?: SummaryPosition) {
       saved = p;
     },

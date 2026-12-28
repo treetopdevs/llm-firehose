@@ -22,6 +22,8 @@ import { sessionRefKey } from "../scope";
 export type AttentionOptions = {
   assignments?: ReturnType<typeof import("./board/assignments").createAssignments>;
   navigate?: () => void;
+  /** Same as Board: open a session at its prompt and its waiting request. */
+  openRequest?: (id: string, source: string, eventId: string | undefined, pending?: import("../api").AttentionEvidence) => void;
   run?: ActionsUi["run"];
   onHistory?(): void;
   name?: (s: AttentionSession) => string;
@@ -229,6 +231,7 @@ export function createAttention(options: AttentionOptions) {
   const queue = createBoard(options.onOpenSession, {
     assignments: options.assignments,
     navigate: options.navigate,
+    openRequest: options.openRequest,
     name: nameOf, toggleSnooze, run: options.run,
     snoozed: s => prefs.snoozed(episodeKey(s)),
     requests: {

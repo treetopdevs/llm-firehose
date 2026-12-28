@@ -1224,6 +1224,39 @@ test("Board opens the selected source-qualified session from the shared snapshot
   expect(document.querySelector(".session-pending")?.textContent).not.toContain("may I run this?");
 });
 
+test("a waiting session opens at its request from Board and Needs you, and Back and Forward keep it", async () => {
+  const group = (index: number, from: number, to: number) => ({
+    index, state: "ended", first_time: iso(NOW - from), last_time: iso(NOW - to), events: 2,
+    asked: [{ event_id: "p" + index, status: "captured", text: "Ask " + index }], steps: [], tools: [],
+  });
+  const report = {
+    session_id: "audio", sources: ["codex"], first_time: iso(NOW - 120_000), last_time: iso(NOW - 30_000), events: 4, grouping: "turns",
+    turns: [group(1, 120_000, 50_000), group(2, 40_000, 30_000)], files: [], errors: [], unknowns: [],
+    end: { state: "no_end_captured", open_calls: 0 },
+  };
+  const b = await boot({ attentionSessions: [needy("audio", undefined, { title: "Fix echo" })], report });
+  const opened = () => document.querySelector<HTMLDetailsElement>(".summary-turn details[data-event=e-audio-request]");
+  const turn = () => document.querySelector<HTMLSelectElement>(".session-summary select")?.value;
+  await vi.waitFor(() => expect(document.querySelector(".coord aside h2")?.textContent).toBe("Fix echo"));
+  document.querySelector<HTMLButtonElement>(".coord [data-key=\"Open session\"]")!.click();
+  await vi.waitFor(() => expect(opened()?.open).toBe(true));
+  expect(turn()).toBe("1");
+  expect(opened()!.textContent).toContain("may I run this?");
+  document.querySelector<HTMLButtonElement>(".toolbar-back")!.click();
+  await settle();
+  expect(b.active()).toBe("fleet");
+  document.querySelector<HTMLButtonElement>(".toolbar-forward")!.click();
+  await vi.waitFor(() => expect(opened()?.open).toBe(true));
+  expect(turn()).toBe("1");
+  document.querySelector<HTMLButtonElement>(".nav-btn[data-panel=needs]")!.click();
+  const openIn = () => [...document.querySelectorAll<HTMLButtonElement>(".coord aside button")].find((x) => x.textContent === "Open session");
+  await vi.waitFor(() => expect(openIn()).toBeTruthy());
+  expect(opened()).toBeNull();
+  openIn()!.click();
+  await vi.waitFor(() => expect(opened()?.open).toBe(true));
+  expect(turn()).toBe("1");
+});
+
 test("Fleet descents carry the window; row, fork and need open project, sessions (project+worktree) and score", async () => {
   const win = { from: NOW - 86_400_000, to: NOW - 3_600_000 };
   const b = await boot({ worktrees: twoRepos(), sessions: [sessionRow("s-n1")], attentionSessions: [needy("s-n1", "repoA", { worktree_id: "wt-open" })] });

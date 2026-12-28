@@ -870,3 +870,11 @@ test("notifyActivity queues a follow-up refresh when a previous refresh is in fl
 
   vi.useRealTimers();
 });
+
+test("Needs you opens a session at its pending request", async () => {
+  const openRequest = vi.fn();
+  const p = mount({ openRequest });
+  await p.refresh();
+  button(p.root, "Open session").click();
+  expect(openRequest).toHaveBeenCalledWith("r1", "codex", undefined, expect.objectContaining({ event_id: "r1" }));
+});

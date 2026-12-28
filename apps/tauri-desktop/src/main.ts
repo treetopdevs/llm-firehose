@@ -4,7 +4,7 @@
 // source — this UI never touches spool files.
 
 import { CLIENT_SCHEMA_VERSION, clearResponseCache, getConfig, health, recent, sessions, stream } from "./api";
-import type { FirehoseEvent } from "./api";
+import type { AttentionEvidence, FirehoseEvent } from "./api";
 import { checkCompat } from "./compat";
 import { createConnector } from "./connect";
 import { clear, el } from "./dom";
@@ -146,7 +146,12 @@ const showInspected = (ev: FirehoseEvent): void => {
   if (inspectClickGeneration === navGeneration) showDetail(ev);
 };
 const assignments = createAssignments();
-const attentionPanel=createAttention({navigate:pushSelection,run:(...args)=>actions.run(...args),onHistory:()=>show("transcripts"),
+// A row opened from Board or Needs you lands on its prompt and on the request still waiting there.
+const openRequest = (id: string, source: string, eventId: string | undefined, pending?: AttentionEvidence): void => {
+  summaryPanel.focusRequest({ id, source }, eventId, pending);
+  openSessionAltitude(id, source);
+};
+const attentionPanel=createAttention({navigate:pushSelection,openRequest,run:(...args)=>actions.run(...args),onHistory:()=>show("transcripts"),
   assignments, name: s => assignments.currentTitle(s, sessionDirectory.name(s)),
   onSelect:showInspected,onOpenSession:openSessionAltitude,onDoctor:()=>show("doctor"),onOpenInbox:()=>go("attention"),onSessions:(l)=>sessionDirectory.remember(l),labels:{worktree:(id,repoId)=>id?scope.resolver()?.labels({...scope.get(),project:repoId,worktree:id}).worktree:undefined,project:(id)=>id?scope.resolver()?.labels({...scope.get(),project:id,worktree:undefined}).project:undefined}});
 attentionPanel.setConnected(false);
@@ -247,10 +252,7 @@ const feedPanel = createEventList(liveSource(feedState, { renderLimit: 1000 }), 
 });
 const boardPanel = createBoard(openSessionAltitude, {
   assignments,
-  openRequest: (id,source,eventId) => {
-    summaryPanel.focusRequest({id,source},eventId);
-    openSessionAltitude(id,source);
-  },
+  openRequest,
   openRoom: () => roomMode.open(),
   navigate: pushSelection,
   snoozed: attentionPanel.snoozed,

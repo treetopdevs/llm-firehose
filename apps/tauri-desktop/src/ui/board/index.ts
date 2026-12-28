@@ -1,6 +1,7 @@
 import {
   capturedEvent,
   sessionAutopsy,
+  type AttentionEvidence,
   type AttentionSession,
   type AttentionSnapshot,
   type FirehoseEvent,
@@ -67,7 +68,8 @@ function button(label: string, action: () => void, key = label) {
 interface BoardOptions {
   returnToAgent?: AgentReturn;
   assignments?: ReturnType<typeof createAssignments>;
-  openRequest?: (id: string, source: string, eventId: string) => void;
+  /** Opens a session at an assignment's prompt and, when the row shows a request still waiting, at that request. */
+  openRequest?: (id: string, source: string, eventId: string | undefined, pending?: AttentionEvidence) => void;
   openRoom?: () => void;
   navigate?: () => void;
   requests?: {
@@ -315,6 +317,11 @@ export function createBoard(
     linked?: ReturnType<typeof linkedGroup>,
   ) {
     const s = r.session;
+    // The request this row shows as still waiting: the decision it draws and where Open session lands.
+    const asking =
+      !r.assignment?.earlier && (requests || r.needs || r.state === "snoozed")
+        ? s.pending
+        : undefined;
     const side = el(
       "aside",
       {},
@@ -326,17 +333,18 @@ export function createBoard(
       ),
       el("h2", {}, r.title),
       el("code", {}, s.cwd || r.place),
-      s.pending &&
-        !r.assignment?.earlier &&
-        (requests || r.needs || r.state === "snoozed")
+      asking
         ? decision(s)
         : el("p", {}, r.request || r.last),
       button(
         "Open session",
-        () =>
-          r.assignment?.prompt && openRequest
-            ? openRequest(s.id, s.source, r.assignment.prompt.id)
-            : open(s.id, s.source),
+        () => {
+          const prompt = r.assignment?.prompt?.id;
+          if (!openRequest || !(prompt || asking)) return open(s.id, s.source);
+          return asking
+            ? openRequest(s.id, s.source, prompt, asking)
+            : openRequest(s.id, s.source, prompt);
+        },
         requests ? "history:" + r.key : "Open session",
       ),
     );
