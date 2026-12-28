@@ -824,14 +824,34 @@ export function createBoard(
           mark,
         ),
       );
+    // Sessions in the mark that are no longer in the window. Named, never
+    // counted as finished: only a recorded end says how they turned out.
+    const present = new Set(rows.map((r) => r.key));
+    const lost =
+      view === "Catch up" && baseline
+        ? baseline.rows
+            .filter((r) => !present.has(r.key))
+            .map((r) => ({
+              ...r,
+              title: assignments.currentTitle(r.session, r.title),
+            }))
+            .filter(
+              (r) =>
+                !term ||
+                [r.title, r.agent, r.place, r.session.id]
+                  .join(" ")
+                  .toLocaleLowerCase()
+                  .includes(term),
+            )
+            .sort((a, b) => b.at - a.at)
+        : [];
     if (view === "Catch up" && baseline) {
-      const present = new Set(rows.map((r) => r.key));
-      const lost = baseline.rows.filter((r) => !present.has(r.key)).length;
       const stats = el("div", {
         class: "catchup-stats",
         "aria-label": "Changes since mark",
       });
       for (const [number, label] of [
+        [report.asked, "newly waiting on you"],
         [report.finished, "finished"],
         [report.errors, "with errors"],
         [report.working, "working"],
@@ -841,8 +861,6 @@ export function createBoard(
           el("span", {}, el("strong", {}, String(number)), " " + label),
         );
       board.append(stats);
-      if (lost && !term)
-        board.append(muted(lost + " no longer visible · outcome unknown"));
       if (journal.incomplete)
         board.append(
           el(
@@ -872,6 +890,45 @@ export function createBoard(
           requests
             ? null
             : el("h3", {}, group.label + " · " + group.rows.length),
+          entries,
+        ),
+      );
+    }
+    if (lost.length) {
+      const entries = el("div", { class: "entries" });
+      for (const r of lost.slice(0, 20)) {
+        const trail = journal.get(r.key)?.states ?? [r.observedState];
+        entries.append(
+          el(
+            "div",
+            { class: "lost" },
+            el(
+              "div",
+              {},
+              el("strong", {}, r.title),
+              muted(r.agent + "  ·  " + r.place),
+              el(
+                "span",
+                { class: "line" },
+                trail.join(" → ") +
+                  (trail.at(-1) === "done" ? "" : " · outcome unknown"),
+              ),
+            ),
+            button(
+              "Open session",
+              () => open(r.session.id, r.session.source),
+              "lost-" + r.key,
+            ),
+          ),
+        );
+      }
+      if (lost.length > 20)
+        entries.append(muted("and " + (lost.length - 20) + " more"));
+      board.append(
+        el(
+          "section",
+          {},
+          el("h3", {}, "No longer visible · " + lost.length),
           entries,
         ),
       );

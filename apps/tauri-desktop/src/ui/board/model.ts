@@ -85,7 +85,10 @@ export function changes(before: Row[], after: Row[]) {
   for (const row of after) {
     const prev = previous.get(row.key);
     if (!prev) delta.set(row.key, "New session");
-    else if (prev.revision !== row.revision) {
+    else if (
+      prev.revision !== row.revision ||
+      prev.observedState !== row.observedState
+    ) {
       const prior = prev.observedState;
       const state = row.observedState;
       delta.set(row.key, prior === state ? "Updated" : prior + " → " + state);

@@ -154,6 +154,15 @@
   padding: .6rem .8rem;
   background: var(--bg-hover);
 }
+.coord .lost {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+  padding: .5rem 0;
+  border-bottom: 1px solid var(--rule);
+}
+.coord .lost .line { display: block; color: var(--text-dim); }
 .coord .catchup-event { border-bottom: 1px solid var(--rule); }
 .coord .catchup-event summary { font-size: var(--fs-sm); }
 .coord button {
