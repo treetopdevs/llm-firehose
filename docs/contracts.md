@@ -228,7 +228,7 @@ The daemon (`firehose daemon`) serves a localhost-only HTTP API, default
 | `GET /artifacts/file-sessions` | exact recorded workspace/path/source/session summaries; see [GET /artifacts/file-sessions (additive)](#get-artifactsfile-sessions-additive) below |
 | `GET /worktrees` | derived worktree lifetimes joined with the last reconcile-loop observation; see [GET /worktrees (additive)](#get-worktrees-additive) below |
 | `GET /worktrees/{id}` | one worktree (URL-escaped id, any alias) with a `commits` array; unknown id → 404 `worktree not found`; see [GET /worktrees (additive)](#get-worktrees-additive) |
-| `GET /doctor` | adapter wiring checks `[{name, ok, detail}]`; adapter entries add `transport`, `fidelity`, `supported_events`, and `filtered_events` |
+| `GET /doctor` | adapter wiring checks `[{name, ok, detail}]`; adapter entries add `transport`, `fidelity`, `supported_events`, and `filtered_events`. `codex hooks` is also not `ok` when the hooks are configured but Codex sessions started in the last 24 hours and no hook event arrived; `detail` says so |
 | `POST /install/{adapter}` | wire an adapter (claude-code \| claude-otel \| codex \| opencode \| antigravity); `{ok, detail}`; `claude-otel` also accepts an optional `{"replace": true}` or `{"forward": true}` body (mutually exclusive; 409 names the conflicting endpoints) |
 | `POST /export` | NDJSON export stream; `X-Firehose-Export-Version` header |
 

@@ -149,7 +149,9 @@ Codex has two complementary observational transports:
   compaction, subagent, and tool hooks into user-wide `~/.codex/hooks.json`.
   It preserves existing hooks, writes `hooks.json.bak`, and is idempotent;
   Firehose hooks from a previous install path are replaced, not duplicated.
-  Codex requires a separate trust review in `/hooks`. Both `firehose` and
+  Codex requires a separate trust review in `/hooks`. `firehose doctor` fails
+  this check when Codex sessions started in the last 24 hours but no hook event
+  arrived. Both `firehose` and
   bundled `firehosed` expose a fail-silent `hook-forward` command that always
   returns `{}` and falls back to One-shot Admission if the daemon is down.
 
