@@ -1,6 +1,6 @@
 import type { AttentionSession, FirehoseEvent, SessionSummary, WorktreeSessionRef } from "../../api";
 import { workspaceKey } from "../../format";
-import { evidenceTime, needsLabel, pendingNow, stateWord } from "../../needs";
+import { evidenceTime, needsLabel, pendingNow, stateWord, waitOrder } from "../../needs";
 import { scopeRange, sessionRefKey, touchesRange, type Scope, type SessionRef } from "../../scope";
 import { bucketCountsByKey } from "../../spark";
 import type { CellScope } from "../workspace/model";
@@ -10,6 +10,8 @@ export type Status = {
   /** No evidence of its state was captured: drawn as unknown, with a reason (MS-10). */
   unknown?: boolean;
   needs: boolean;
+  /** A live pending episode, snoozed or not: it keeps the row in view. */
+  pending?: boolean;
   /** When the oldest live pending episode was captured. */
   since: number;
   text?: string;
@@ -22,9 +24,11 @@ export type Status = {
  * you inbox only, never on this row. An entry /attention does not know (legacy history,
  * or /attention down) is "unknown", never "needs you".
  */
-function statusOf(entry: AttentionSession | undefined, nowMs: number): Status {
+function statusOf(entry: AttentionSession | undefined, nowMs: number, snoozed?: (a: AttentionSession) => boolean): Status {
   if (!entry) return { label: "unknown", unknown: true, needs: false, since: NaN };
-  if (pendingNow(entry, nowMs)) return { label: needsLabel(entry, nowMs), needs: true, since: evidenceTime(entry.pending), text: entry.pending?.summary };
+  // A snoozed request is still pending, but it does not lead or count, as on Board.
+  if (pendingNow(entry, nowMs) && snoozed?.(entry)) return { label: "snoozed", needs: false, pending: true, since: NaN, text: entry.pending?.summary };
+  if (pendingNow(entry, nowMs)) return { label: needsLabel(entry, nowMs), needs: true, pending: true, since: evidenceTime(entry.pending), text: entry.pending?.summary };
   return { label: stateWord(entry.state), needs: false, since: NaN };
 }
 
@@ -75,20 +79,22 @@ export function deriveSessions(
   attended: ReadonlyMap<string, AttentionSession>,
   members: ((ref: SessionRef) => boolean) | undefined,
   now: number,
+  snoozed?: (a: AttentionSession) => boolean,
 ) {
   const scopedAll = scopedRows
     .filter((s) => inCell(s, sc.cell) && (!members || members({ id: s.id, source: s.source })))
-    .map((s) => ({ s, status: statusOf(attended.get(sessionRefKey(s.source, s.id)), now) }));
+    .map((s) => ({ s, status: statusOf(attended.get(sessionRefKey(s.source, s.id)), now, snoozed) }));
   // A session waiting on you is never hidden by the range.
   // Outside a worktree a row stands for every source of its native id, so any of them waiting keeps it.
-  const waitingIds = new Set(sc.worktree ? [] : [...attended.values()].filter((a) => statusOf(a, now).needs).map((a) => a.id));
+  const waitingIds = new Set(sc.worktree ? [] : [...attended.values()].filter((a) => statusOf(a, now, snoozed).pending).map((a) => a.id));
   const range = scopeRange(sc, now, { defaultSpan: false });
   const all = scopedAll
-    .filter(({ s, status }) => status.needs || waitingIds.has(s.id) || touchesRange(Date.parse(s.first_time), Date.parse(s.last_time), range))
+    .filter(({ s, status }) => status.pending || waitingIds.has(s.id) || touchesRange(Date.parse(s.first_time), Date.parse(s.last_time), range))
     .sort((a, b) => {
       if (a.status.needs !== b.status.needs) return a.status.needs ? -1 : 1;
-      // Longest wait first, then most recent activity, then id.
-      const d = a.status.needs ? a.status.since - b.status.since : Date.parse(b.s.last_time) - Date.parse(a.s.last_time);
+      // Waiting rows in the one queue order; the rest by most recent activity, then id.
+      if (a.status.needs) return waitOrder({ since: a.status.since, source: a.s.source, id: a.s.id }, { since: b.status.since, source: b.s.source, id: b.s.id });
+      const d = Date.parse(b.s.last_time) - Date.parse(a.s.last_time);
       if (Number.isFinite(d) && d !== 0) return d;
       return a.s.id < b.s.id ? -1 : a.s.id > b.s.id ? 1 : 0;
     });

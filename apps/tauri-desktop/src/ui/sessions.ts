@@ -52,7 +52,7 @@ export const SESSION_PAGE = 200;
 
 export interface WorktreeOptions {
   /** The Needs you inbox (the strip's source), shown in place of the list while the toggle is on. */
-  inbox?: { root: HTMLElement; refresh(): unknown; count?(): number; onCount?(fn: () => void): void; /** The one shared /attention snapshot; absent, the API is asked directly. */ read?(signal?: AbortSignal): Promise<AttentionSnapshot> };
+  inbox?: { root: HTMLElement; refresh(): unknown; count?(): number; onCount?(fn: () => void): void; snoozed?(s: AttentionSession): boolean; /** The one shared /attention snapshot; absent, the API is asked directly. */ read?(signal?: AbortSignal): Promise<AttentionSnapshot> };
   /** A selection fills the inspector (null clears it). Selecting never navigates. */
   inspect?: (s: Inspected | null) => void;
 }
@@ -163,6 +163,8 @@ export function createSessions(
     const changed = on !== needs;
     applyNeeds(on);
     if (changed && on) void refreshInbox();
+    // A request snoozed or answered in the inbox must not still lead the list.
+    if (changed && !on) void refresh();
   }
   needsBtn.addEventListener("click", () => setNeedsOnly(!needs));
   opts.inbox?.onCount?.(drawNeedsCount);
@@ -637,7 +639,7 @@ export function createSessions(
       if (list.status === "rejected") throw list.reason;
       const scope = sc.cell ?? null;
       const members = sc.worktree || sc.project ? membership(store, sc) : undefined;
-      const { scopedAll, all } = deriveSessions(sc, scopedRows, attended, members, now);
+      const { scopedAll, all } = deriveSessions(sc, scopedRows, attended, members, now, opts.inbox?.snoozed);
       willClear(captureFocus());
       clear(listBox);
       pickables = new Map();

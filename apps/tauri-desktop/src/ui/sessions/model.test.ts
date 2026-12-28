@@ -31,3 +31,19 @@ test("activity merges native ids only outside worktrees", () => {
   expect(separate.scale).toBe(1);
   expect(separate.buckets(listed).at(-1)).toBe(1);
 });
+
+test("waiting rows queue as Board does and a snoozed request stops leading", () => {
+  const row = (source: string, id: string) => ({ source, id, first_time: time, last_time: time, events: 1 });
+  const asks = (source: string, id: string) => ({ ...waiting, source, id });
+  const rows = [row("codex", "a"), row("claude-code", "b"), row("codex", "c")];
+  const inbox = new Map(rows.map((r) => [r.source + "\u0000" + r.id, asks(r.source, r.id)]));
+  const order = (snoozed?: (a: { id: string }) => boolean) =>
+    deriveSessions({ window, worktree: "w" }, rows, inbox, undefined, now, snoozed).all.map(({ s, status }) => [s.id, status.label, status.needs]);
+  expect(order()).toEqual([["b", "needs you", true], ["a", "needs you", true], ["c", "needs you", true]]);
+  expect(order((a) => a.id === "b")).toEqual([["a", "needs you", true], ["c", "needs you", true], ["b", "snoozed", false]]);
+  // A snoozed request is still pending: the range does not hide its session.
+  const stale = { ...row("codex", "a"), first_time: old, last_time: old };
+  const kept = deriveSessions({ window, worktree: "w" }, [stale], inbox, undefined, now, () => true).all;
+  expect(kept.map(({ s, status }) => [s.id, status.label])).toEqual([["a", "snoozed"]]);
+  expect(deriveSessions({ window }, [stale], inbox, undefined, now, () => true).all).toHaveLength(1);
+});

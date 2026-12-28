@@ -17,11 +17,21 @@ export function pendingNow(s: AttentionSession, nowMs: number): boolean {
   return stateFresh("needs_input", Number.isFinite(last) ? Math.max(since, last) : since, nowMs);
 }
 
-/** New activity on another turn cannot move a waiting episode ahead in line. */
-export function oldestPending(a: AttentionSession, b: AttentionSession): number {
-  return evidenceTime(a.pending) - evidenceTime(b.pending) ||
+export type Waiting = { since: number; source: string; id: string };
+
+/** The one queue order for who needs you: oldest request first, ties by source then id. */
+export function waitOrder(a: Waiting, b: Waiting): number {
+  return a.since - b.since ||
     (a.source < b.source ? -1 : a.source > b.source ? 1 :
       a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
+}
+
+/** New activity on another turn cannot move a waiting episode ahead in line. */
+export function oldestPending(a: AttentionSession, b: AttentionSession): number {
+  return waitOrder(
+    { since: evidenceTime(a.pending), source: a.source, id: a.id },
+    { since: evidenceTime(b.pending), source: b.source, id: b.id },
+  );
 }
 
 export function isFailure(s: AttentionSession): boolean {

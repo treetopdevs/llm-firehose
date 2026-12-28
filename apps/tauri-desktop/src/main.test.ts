@@ -1019,7 +1019,7 @@ test("Escape: Project ascends to Fleet when there is more than one repository; F
 
 test("Board and Needs you share snoozes and keep duplicate titles distinct", async () => {
   const sessions = [needy("one","repoA",{title:"Audio"}),needy("two","repoA",{title:"Audio"})];
-  const b=await boot({attentionSessions:sessions});
+  const b=await boot({attentionSessions:sessions,sessions:[sessionRow("one",{source:"codex"}),sessionRow("two",{source:"codex"})]});
   await vi.waitFor(()=>expect(document.querySelectorAll(".coord .entry")).toHaveLength(2));
   const titles=[...document.querySelectorAll(".coord .entry strong")].map(n=>n.textContent);
   expect(new Set(titles).size).toBe(2);
@@ -1032,6 +1032,11 @@ test("Board and Needs you share snoozes and keep duplicate titles distinct", asy
   b.nav("fleet").click();
   fleetEnc("map").click();
   await vi.waitFor(()=>expect(document.querySelectorAll(".fleet-need")).toHaveLength(1));
+  b.go("sessions");
+  const states=()=>[...document.querySelectorAll(".session-item .state")].map(n=>n.textContent);
+  await vi.waitFor(()=>expect(states()).toContain("snoozed"));
+  expect(states()[0]).toBe("needs you");
+  expect(states().filter(s=>s==="needs you")).toHaveLength(1);
 });
 
 test("Back and Forward restore individual Board selections, filters and focus through Summary",async()=>{

@@ -249,8 +249,16 @@ describe("repoBuckets", () => {
   });
 });
 
+test("needs queue in the order Board uses: by request time, even when clocks put two requests ahead of now", () => {
+  const r = buildFleet(input({ sessions: [
+    att({ id: "a-later", repo_id: "repoA", waitMs: -2000, lastAgoMs: 0 }),
+    att({ id: "z-earlier", repo_id: "repoA", waitMs: -1000, lastAgoMs: 0 }),
+  ] }));
+  expect(r.needs.map((n) => n.id)).toEqual(["z-earlier", "a-later"]);
+});
+
 describe("needs navigation", () => {
-  const n = (id: string, dwellMs: number): FleetNeed => ({ key: key("claude-code", id), id, source: "claude-code", repoId: "r", label: id, dwellMs, failed: false, summary: "" });
+  const n = (id: string, dwellMs: number): FleetNeed => ({ key: key("claude-code", id), id, source: "claude-code", repoId: "r", label: id, since: -dwellMs, dwellMs, failed: false, summary: "" });
   const needs = [n("a", 5), n("b", 3), n("c", 1)];
   test("cycles forward with wrap and reverse", () => {
     expect(nextNeed(needs, undefined)?.id).toBe("a");
