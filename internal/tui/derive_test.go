@@ -406,3 +406,38 @@ func TestPairCallCoalescesDualObservationsInAnyOrder(t *testing.T) {
 		t.Errorf("end should be the coalesced observation the feed row shows: %v, want %v", e.Time, rollout.Time)
 	}
 }
+
+// Two requests captured at the same instant queue by source then id, as the
+// desktop Board does, not by which session was active last.
+func TestLiveSessionsBreaksWaitingTiesBySourceThenID(t *testing.T) {
+	now := t0.Add(time.Hour)
+	m := newTestModel()
+	m.now = func() time.Time { return now }
+	asked := now.Add(-2 * time.Minute)
+	m = m.PreloadSessions([]SessionAttention{
+		{ID: "a", Source: "codex", State: stateNeedsInput, Since: asked, Last: now.Add(-time.Second)},
+		{ID: "b", Source: "claude-code", State: stateNeedsInput, Since: asked, Last: asked},
+	})
+	got := m.liveSessions(now)
+	if len(got) != 2 || got[0].ID != "b" || got[1].ID != "a" {
+		t.Fatalf("order = %+v, want b (claude-code) then a (codex)", got)
+	}
+}
+
+// The header names the request that n jumps to first, also on a tie.
+func TestOldestNeedsYouReasonBreaksTiesBySourceThenID(t *testing.T) {
+	now := t0.Add(time.Hour)
+	asked := now.Add(-2 * time.Minute)
+	for i := 0; i < 20; i++ {
+		m := newTestModel()
+		m.now = func() time.Time { return now }
+		m = m.PreloadSessions([]SessionAttention{
+			{ID: "a", Source: "codex", State: stateNeedsInput, Since: asked, Last: asked, Reason: "codex asks"},
+			{ID: "b", Source: "claude-code", State: stateNeedsInput, Since: asked, Last: asked, Reason: "claude asks"},
+			{ID: "c", Source: "claude-code", State: stateNeedsInput, Since: asked, Last: asked, Reason: "later id"},
+		})
+		if got := m.oldestNeedsYouReason(); got != "claude asks" {
+			t.Fatalf("reason = %q, want the first in queue order", got)
+		}
+	}
+}

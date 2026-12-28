@@ -737,13 +737,19 @@ func (m Model) needsYouCount() int {
 func (m Model) oldestNeedsYouReason() string {
 	now := m.now()
 	var best attention
+	var bestID string
 	found := false
-	for _, a := range m.attention {
+	for id, a := range m.attention {
 		if a.State != stateNeedsInput || !attentionFresh(a.State, a.Last, a.Since, now) {
 			continue
 		}
-		if !found || a.Since.Before(best.Since) {
-			best = a
+		// The queue order liveSessions uses: oldest request, then source, then id.
+		first := a.Since.Before(best.Since)
+		if a.Since.Equal(best.Since) {
+			first = a.Source < best.Source || (a.Source == best.Source && id < bestID)
+		}
+		if !found || first {
+			best, bestID = a, id
 			found = true
 		}
 	}

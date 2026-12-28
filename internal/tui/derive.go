@@ -163,11 +163,17 @@ func (m Model) liveSessions(now time.Time) []sessionInfo {
 		if (a.State == stateNeedsInput) != (b.State == stateNeedsInput) {
 			return a.State == stateNeedsInput
 		}
-		if a.State == stateNeedsInput && !a.Since.Equal(b.Since) {
-			return a.Since.Before(b.Since)
-		}
-		if !a.Last.Equal(b.Last) {
+		// Waiting sessions queue as the desktop Board does: oldest request
+		// first, ties by source then id. Later activity never reorders them.
+		if a.State == stateNeedsInput {
+			if !a.Since.Equal(b.Since) {
+				return a.Since.Before(b.Since)
+			}
+		} else if !a.Last.Equal(b.Last) {
 			return a.Last.After(b.Last)
+		}
+		if a.Source != b.Source {
+			return a.Source < b.Source
 		}
 		return a.ID < b.ID
 	})
