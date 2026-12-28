@@ -260,7 +260,6 @@ describe("no stray vocabulary literals", () => {
     "ui/sessions.ts:×": "close button label for the scope chip: a control, not a worktree-state mark",
     "ui/project/model.ts:?": "axis tick placeholder for a non-finite time",
     "keys.ts:?": "the key that opens the legend: a key name, not a glyph",
-    "ui/airspace/map.ts:…": "text truncation ellipsis, not the idle mark",
     "ui/files.ts:…": "tests whether a stored path was truncated with an ellipsis",
     "ui/fleet/encodings.ts:…": "label truncation ellipsis, not the idle mark",
     "ui/graph/names.ts:…": "name truncation ellipsis, not the idle mark",

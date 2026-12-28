@@ -69,7 +69,7 @@ describe("control states", () => {
     }
   });
 
-  test.each([".feed-row.selected:hover", ".feed-row.selected:focus-visible", ".fleet-fork.selected:hover", ".fleet-need.selected:hover", ".fleet-dwell-row.selected:hover"])(
+  test.each([".feed-row.selected:hover", ".feed-row.selected:focus-visible", ".fleet-fork.selected:hover", ".fleet-need.selected:hover"])(
     "%s keeps the selected fill",
     (sel) => expect(body(top, sel)).toMatch(/background:\s*var\(--selected\)/),
   );

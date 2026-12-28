@@ -127,3 +127,14 @@ export function createSessionDirectory(
     },
   };
 }
+
+/**
+ * The name for a bare reference, as every list shows it: the directory\u0027s name (which tells sessions sharing a
+ * title apart) when it knows the session, else the short id flagged unresolved. No view should name a session any other way.
+ */
+export function sessionRefName(directory: SessionDirectory | undefined, ref: SessionRefLike): { label: string; resolved: boolean } {
+  const known = directory?.lookup(ref);
+  const named = sessionRefLabel(ref, known);
+  if (known && directory) named.label = directory.name(known);
+  return named;
+}

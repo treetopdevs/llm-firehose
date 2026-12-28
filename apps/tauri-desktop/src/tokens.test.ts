@@ -472,7 +472,7 @@ describe("accent policy", () => {
 });
 
 describe("text is dimmed by token, not by opacity", () => {
-  const TEXT_SELECTORS = [".nav-heading", ".scope-crumb .unresolved", ".fleet-need.stale", ".fleet-band.zero"];
+  const TEXT_SELECTORS = [".nav-heading", ".scope-crumb .unresolved", ".fleet-need.stale"];
   test.each(TEXT_SELECTORS)("%s sets no opacity", (sel) => {
     const hit = rules.filter((r) => r.selector.split(",").map((x) => x.trim()).includes(sel) && /(^|[;\s])opacity\s*:/.test(r.body));
     expect(hit.map((r) => r.selector)).toEqual([]);

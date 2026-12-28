@@ -3,8 +3,7 @@
 // panel only writes the store through the "whole session" reset chip.
 
 import { el } from "../../dom";
-import { sessionRefLabel } from "../../format";
-import type { SessionDirectory } from "../../session-directory";
+import { sessionRefName, type SessionDirectory } from "../../session-directory";
 import type { ScopeStore, ScopeWindow, SessionRef } from "../../scope";
 import { stripControl } from "../score/model";
 import {
@@ -41,10 +40,14 @@ export interface SessionDeps {
   onTabShown?(tab: SessionTab): void;
   /** Names the session in each lens head; optional so a bare panel still renders its short id. */
   directory?: SessionDirectory;
+  /** The title Board gives the session (its current request), given the session name; absent or empty keeps the name. */
+  title?: (ref: SessionRef, name: string) => string | undefined;
 }
 
 export interface SessionPanel {
   refreshPending(): void;
+  /** Redraws every lens head: the session\u0027s title or pending state changed. */
+  refreshHead(): void;
   root: HTMLElement;
   tab(): SessionTab;
   tabFor(ref: SessionRef): SessionTab;
@@ -184,15 +187,16 @@ export function createSession(deps: SessionDeps): SessionPanel {
         h.append(el("span", { class: "session-lens-title" }, "no session in scope"));
         continue;
       }
-      const known = deps.directory?.lookup(session);
-      const ref = sessionRefLabel(session, known);
-      if (known && deps.directory) ref.label = deps.directory.name(known);
+      const ref = sessionRefName(deps.directory, session);
+      // Board and Needs you title a session by its current request: lead with that, and keep the session name beside it.
+      const title = (ref.resolved && deps.title?.(session, ref.label)) || ref.label;
       h.append(
         el(
           "span",
           { class: "session-lens-title" },
           `${TITLES[t]} · `,
-          el("span", { class: ref.resolved ? "session-lens-name" : "session-lens-name unresolved", title: stripControl(session.id) }, stripControl(ref.label)),
+          el("span", { class: ref.resolved ? "session-lens-name" : "session-lens-name unresolved", title: stripControl(session.id) }, stripControl(title)),
+          title === ref.label ? null : el("span", { class: "session-lens-session" }, " · session ", stripControl(ref.label)),
         ),
       );
       if (WINDOW_MODE[t] === "whole") {
@@ -314,6 +318,7 @@ export function createSession(deps: SessionDeps): SessionPanel {
   return {
     root,
     refreshPending,
+    refreshHead: renderHead,
     tab: () => current,
     tabFor: (ref) => memory.get(sessionKey(ref)) ?? "score",
     select,

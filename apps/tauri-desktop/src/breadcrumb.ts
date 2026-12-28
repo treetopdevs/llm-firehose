@@ -2,8 +2,8 @@
 // Labels come from the scope resolver (graph-space); unresolved segments fall
 // back to a short id. No network: event-space ids cannot be joined honestly to
 // graph ids, so this module never fetches.
-import { idLabel, projectName, sessionRefLabel, worktreeName } from './format';
-import type { SessionDirectory } from './session-directory';
+import { idLabel, projectName, worktreeName } from './format';
+import { sessionRefName, type SessionDirectory } from './session-directory';
 import type { Scope, ScopeStore } from './scope';
 
 const SEP = ' › ';
@@ -16,10 +16,7 @@ export function createBreadcrumb(store: ScopeStore, opts: { directory?: SessionD
   const directory = opts.directory;
   const sessionLabel = (s: Scope) => {
     if (!s.session) return null;
-    const known = directory?.lookup(s.session);
-    const ref = sessionRefLabel(s.session, known);
-    if (known && directory) ref.label = directory.name(known);
-    return ref;
+    return sessionRefName(directory, s.session);
   };
 
   // The resolved session label is part of the key, so a late name re-renders and an unrelated notify does not.

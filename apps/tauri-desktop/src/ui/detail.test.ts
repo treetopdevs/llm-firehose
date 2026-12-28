@@ -198,3 +198,12 @@ describe("renderDetail names", () => {
     expect(pane.textContent).toBe("");
   });
 });
+
+test("event detail names a session the way lists do when two sessions share a title", () => {
+  const dir = createSessionDirectory(); const pane = document.createElement("aside"); const e = ev({ id: "x2" });
+  const mine = { id: e.session_id!, source: e.source, title: "Fix login bug" };
+  dir.remember([mine, { ...mine, source: "other-agent" }]);
+  renderDetail(pane, e, () => {}, () => [], undefined, undefined, dir);
+  expect(dir.name(mine)).toContain("Fix login bug · ");
+  expect(pane.querySelector(".detail-crumb")?.textContent).toContain("session " + dir.name(mine));
+});

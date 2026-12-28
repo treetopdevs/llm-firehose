@@ -78,7 +78,7 @@ test("a reported finish shows the captured reply, a missing session is never cou
   board.root.querySelector<HTMLButtonElement>('[data-key="Catch up"]')!.click();
   expect(board.root.textContent).toContain("1 finished");
   expect(board.root.textContent).toContain("Mixer updated");
-  expect(board.root.textContent).toContain("1 no longer visible");
+  expect(board.root.textContent).toContain("No longer visible · 1");
 });
 
 test("quiet periods, lost coverage and duplicate event IDs across sources do not manufacture a recovery", () => {
@@ -354,4 +354,157 @@ test("snoozed requests stay out of the count and offline data is labeled", () =>
   expect(board.root.textContent).toContain("Offline");
   expect(board.root.textContent).toContain("0 pending");
   expect(board.root.textContent).toContain("snoozed");
+});
+
+const catchUp = (board: ReturnType<typeof createBoard>) => {
+  board.root.querySelector<HTMLButtonElement>('[data-key="Catch up"]')!.click();
+  return () =>
+    [...board.root.querySelectorAll("section h3")].map((h) => h.textContent);
+};
+
+test("Catch up separates requests raised since the mark from requests that were already waiting", () => {
+  const board = createBoard(vi.fn());
+  const old = att({ id: "old", title: "Old ask", waitMs: 5000 });
+  const again = att({ id: "again", title: "Asked again", waitMs: 4000 });
+  again.pending = { ...again.pending!, event_id: "p1", episode_id: "ep" };
+  const repeat = (event_id: string, episode_id: string) => ({
+    ...again,
+    events: 4,
+    pending: { ...again.pending!, event_id, episode_id },
+  });
+  board.activate();
+  board.update(
+    { sessions: [old, again, att({ id: "busy", title: "Busy" })], warnings: [] },
+    NOW,
+    true,
+  );
+  const heads = catchUp(board);
+  expect(heads()).not.toContain("Newly waiting on you · 1");
+  board.update(
+    {
+      sessions: [
+        old,
+        repeat("p2", "ep"),
+        att({ id: "busy", title: "Busy", waitMs: 1000 }),
+      ],
+      warnings: [],
+    },
+    NOW + 1,
+    true,
+  );
+  expect(heads().slice(0, 2)).toEqual([
+    "Newly waiting on you · 1",
+    "Still waiting on you · 2",
+  ]);
+  expect(board.root.textContent).toContain("1 newly waiting on you");
+  board.update(
+    {
+      sessions: [
+        old,
+        repeat("p3", "ep2"),
+        att({ id: "busy", title: "Busy", waitMs: 1000 }),
+      ],
+      warnings: [],
+    },
+    NOW + 2,
+    true,
+  );
+  expect(heads().slice(0, 2)).toEqual([
+    "Newly waiting on you · 2",
+    "Still waiting on you · 1",
+  ]);
+  board.root.querySelector<HTMLButtonElement>('[data-key="Mark now"]')!.click();
+  expect(heads()[0]).toBe("Still waiting on you · 3");
+});
+
+test("Catch up names the sessions that left the window and what was last recorded for them", () => {
+  const open = vi.fn();
+  const board = createBoard(open);
+  const keep = att({ id: "keep", title: "Keeper" });
+  board.activate();
+  board.update(
+    {
+      sessions: [
+        keep,
+        att({ id: "gone", source: "codex", title: "Lost mixer" }),
+        att({ id: "ended", title: "Ended run" }),
+      ],
+      warnings: [],
+    },
+    NOW,
+    true,
+  );
+  board.observe(
+    ev({
+      id: "end",
+      session_id: "ended",
+      category: "session",
+      name: "SessionEnd",
+      time: iso(NOW + 1),
+    }),
+  );
+  board.update({ sessions: [keep], warnings: [] }, NOW + 2, true);
+  const heads = catchUp(board);
+  const lost = () =>
+    [...board.root.querySelectorAll<HTMLElement>(".lost")].map(
+      (x) => x.textContent!,
+    );
+  expect(heads()).toContain("No longer visible · 2");
+  expect(lost().find((t) => t.includes("Lost mixer"))).toContain(
+    "working · outcome unknown",
+  );
+  const ended = lost().find((t) => t.includes("Ended run"))!;
+  expect(ended).toContain("working → done");
+  expect(ended).not.toContain("outcome unknown");
+  expect(board.root.textContent).toContain("0 finished");
+  [...board.root.querySelectorAll<HTMLElement>(".lost")]
+    .find((x) => x.textContent!.includes("Lost mixer"))!
+    .querySelector("button")!
+    .click();
+  expect(open).toHaveBeenCalledWith("gone", "codex");
+  const search =
+    board.root.querySelector<HTMLInputElement>("input[type=search]")!;
+  search.value = "mixer";
+  search.dispatchEvent(new Event("input"));
+  expect(lost()).toHaveLength(1);
+  expect(heads()).toContain("No longer visible · 1");
+});
+
+test("Catch up reports a session that went quiet with no new event instead of calling it unchanged", () => {
+  const board = createBoard(vi.fn());
+  const sessions = [att({ id: "stuck", title: "Stuck tool" })];
+  board.activate();
+  board.update({ sessions, warnings: [] }, NOW, true);
+  const heads = catchUp(board);
+  expect(heads()).toEqual(["Unchanged · 1"]);
+  board.update({ sessions, warnings: [] }, NOW + 31 * 60_000, true);
+  expect(heads()).toEqual(["Went quiet · 1"]);
+  expect(board.root.textContent).toContain("working → unknown");
+  expect(board.root.textContent).toContain("0 unchanged");
+  expect(board.root.querySelectorAll(".catchup-event")).toHaveLength(0);
+  board.root.querySelector<HTMLButtonElement>('[data-key="Urgency"]')!.click();
+  expect(board.root.textContent).toContain("working → unknown");
+});
+
+test("Went quiet follows the stall itself, not the state at the mark or an unknown state that arrived with an event", () => {
+  const board = createBoard(vi.fn());
+  const stale = att({ id: "again", title: "Stalls twice", lastAgoMs: 40 * 60_000 });
+  const moved = { ...att({ id: "again", title: "Stalls twice", lastAgoMs: 0 }), events: 9 };
+  const odd = att({ id: "odd", title: "Odd state" });
+  board.activate();
+  board.update({ sessions: [stale, odd], warnings: [] }, NOW, true);
+  const heads = catchUp(board);
+  board.update(
+    { sessions: [moved, { ...odd, events: 4, state: "needs_input" }], warnings: [] },
+    NOW + 1,
+    true,
+  );
+  expect(heads()).not.toContain("Went quiet · 1");
+  board.update(
+    { sessions: [moved, { ...odd, events: 4, state: "needs_input" }], warnings: [] },
+    NOW + 31 * 60_000,
+    true,
+  );
+  expect(heads()).toContain("Went quiet · 1");
+  expect(board.root.textContent).toContain("unknown → working → unknown");
 });

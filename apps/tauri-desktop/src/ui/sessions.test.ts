@@ -97,6 +97,29 @@ describe("sessions band", () => {
     expect(panel.root.querySelector(".badge")).toBeNull();
   });
 
+  test("a snoozed request does not lead the list, and leaving the inbox picks up a snooze made there", async () => {
+    sessions.mockResolvedValue([
+      summary({ id: "s1" }),
+      summary({ id: "s2", source: "codex", agent: "codex", last_time: new Date(now - 60_000).toISOString() }),
+    ]);
+    attentionSays([
+      inbox({ id: "s1" }),
+      inbox({ id: "s2", source: "codex", state: "needs_input", last: evidence(60_000), pending: evidence(60_000, { kind: "request", summary: "approve Bash" }) }),
+    ]);
+    let snoozed = false;
+    const panel = createSessions(() => {}, () => [], undefined, undefined, undefined, undefined, undefined, {
+      inbox: { root: document.createElement("div"), refresh: () => {}, snoozed: (s) => snoozed && s.id === "s2" },
+    });
+    await panel.refresh();
+    const states = () => [...panel.root.querySelectorAll(".band-row .state")].map((x) => x.textContent);
+    expect(states()).toEqual(["needs you", "working"]);
+    panel.setNeedsOnly(true);
+    snoozed = true;
+    panel.setNeedsOnly(false);
+    await vi.waitFor(() => expect(states()).toEqual(["working", "snoozed"]));
+    expect(panel.root.querySelector(".state.needs")).toBeNull();
+  });
+
   test("a needs-you state from days ago neither leads nor lights up", async () => {
     sessions.mockResolvedValue([
       summary({ id: "ghost", source: "codex", agent: "codex", state: "needs_input", last_time: new Date(now - 48 * 3_600_000).toISOString() }),

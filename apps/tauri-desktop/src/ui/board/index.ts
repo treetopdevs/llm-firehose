@@ -1,6 +1,7 @@
 import {
   capturedEvent,
   sessionAutopsy,
+  type AttentionEvidence,
   type AttentionSession,
   type AttentionSnapshot,
   type FirehoseEvent,
@@ -67,7 +68,8 @@ function button(label: string, action: () => void, key = label) {
 interface BoardOptions {
   returnToAgent?: AgentReturn;
   assignments?: ReturnType<typeof createAssignments>;
-  openRequest?: (id: string, source: string, eventId: string) => void;
+  /** Opens a session at an assignment's prompt and, when the row shows a request still waiting, at that request. */
+  openRequest?: (id: string, source: string, eventId: string | undefined, pending?: AttentionEvidence) => void;
   openRoom?: () => void;
   navigate?: () => void;
   requests?: {
@@ -315,6 +317,11 @@ export function createBoard(
     linked?: ReturnType<typeof linkedGroup>,
   ) {
     const s = r.session;
+    // The request this row shows as still waiting: the decision it draws and where Open session lands.
+    const asking =
+      !r.assignment?.earlier && (requests || r.needs || r.state === "snoozed")
+        ? s.pending
+        : undefined;
     const side = el(
       "aside",
       {},
@@ -326,17 +333,18 @@ export function createBoard(
       ),
       el("h2", {}, r.title),
       el("code", {}, s.cwd || r.place),
-      s.pending &&
-        !r.assignment?.earlier &&
-        (requests || r.needs || r.state === "snoozed")
+      asking
         ? decision(s)
         : el("p", {}, r.request || r.last),
       button(
         "Open session",
-        () =>
-          r.assignment?.prompt && openRequest
-            ? openRequest(s.id, s.source, r.assignment.prompt.id)
-            : open(s.id, s.source),
+        () => {
+          const prompt = r.assignment?.prompt?.id;
+          if (!openRequest || !(prompt || asking)) return open(s.id, s.source);
+          return asking
+            ? openRequest(s.id, s.source, prompt, asking)
+            : openRequest(s.id, s.source, prompt);
+        },
         requests ? "history:" + r.key : "Open session",
       ),
     );
@@ -816,14 +824,34 @@ export function createBoard(
           mark,
         ),
       );
+    // Sessions in the mark that are no longer in the window. Named, never
+    // counted as finished: only a recorded end says how they turned out.
+    const present = new Set(rows.map((r) => r.key));
+    const lost =
+      view === "Catch up" && baseline
+        ? baseline.rows
+            .filter((r) => !present.has(r.key))
+            .map((r) => ({
+              ...r,
+              title: assignments.currentTitle(r.session, r.title),
+            }))
+            .filter(
+              (r) =>
+                !term ||
+                [r.title, r.agent, r.place, r.session.id]
+                  .join(" ")
+                  .toLocaleLowerCase()
+                  .includes(term),
+            )
+            .sort((a, b) => b.at - a.at)
+        : [];
     if (view === "Catch up" && baseline) {
-      const present = new Set(rows.map((r) => r.key));
-      const lost = baseline.rows.filter((r) => !present.has(r.key)).length;
       const stats = el("div", {
         class: "catchup-stats",
         "aria-label": "Changes since mark",
       });
       for (const [number, label] of [
+        [report.asked, "newly waiting on you"],
         [report.finished, "finished"],
         [report.errors, "with errors"],
         [report.working, "working"],
@@ -833,8 +861,6 @@ export function createBoard(
           el("span", {}, el("strong", {}, String(number)), " " + label),
         );
       board.append(stats);
-      if (lost && !term)
-        board.append(muted(lost + " no longer visible · outcome unknown"));
       if (journal.incomplete)
         board.append(
           el(
@@ -864,6 +890,45 @@ export function createBoard(
           requests
             ? null
             : el("h3", {}, group.label + " · " + group.rows.length),
+          entries,
+        ),
+      );
+    }
+    if (lost.length) {
+      const entries = el("div", { class: "entries" });
+      for (const r of lost.slice(0, 20)) {
+        const trail = journal.get(r.key)?.states ?? [r.observedState];
+        entries.append(
+          el(
+            "div",
+            { class: "lost" },
+            el(
+              "div",
+              {},
+              el("strong", {}, r.title),
+              muted(r.agent + "  ·  " + r.place),
+              el(
+                "span",
+                { class: "line" },
+                trail.join(" → ") +
+                  (trail.at(-1) === "done" ? "" : " · outcome unknown"),
+              ),
+            ),
+            button(
+              "Open session",
+              () => open(r.session.id, r.session.source),
+              "lost-" + r.key,
+            ),
+          ),
+        );
+      }
+      if (lost.length > 20)
+        entries.append(muted("and " + (lost.length - 20) + " more"));
+      board.append(
+        el(
+          "section",
+          {},
+          el("h3", {}, "No longer visible · " + lost.length),
           entries,
         ),
       );

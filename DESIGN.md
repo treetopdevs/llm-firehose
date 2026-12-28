@@ -243,7 +243,7 @@ Notes:
 - `--border` is 3:1 or better against both panel backgrounds (non-text UI contrast), so borders read brighter than a typical dark theme. Soft dividers (feed rows, lane baselines, the graph frame) use `color-mix()` of `--border`; selection is the `--selected` token used whole, never mixed. The frontmatter's `selected-wash` repeats it for the linter.
 - `--bg-*` neutrals are surfaces, not text. `--fog` is a stroke colour (graph ground), not text.
 - `--replay-alt` / `--replay-alt-bg` mark the hypothetical lane and fork anchor in Replay. Hex only.
-- Some tokens are consumed only from TypeScript and have no rule in `styles.css`: `--fog`, `--replay-alt`, `--replay-alt-bg`, `--series-3`, `--series-4`, `--series-5`, `--observed` (Replay captured) and `--stale` (Ecosystem unknown, plus the quiet airspace band). Do not delete them as unused.
+- Some tokens are consumed only from TypeScript and have no rule in `styles.css`: `--fog`, `--replay-alt`, `--replay-alt-bg`, `--series-3`, `--series-4`, `--series-5`, `--observed` (Replay captured) and `--stale` (Ecosystem unknown). Do not delete them as unused.
 
 ### Light appearance
 
@@ -277,7 +277,7 @@ The per-session identity hue is data (`--hue`, set per row). Its saturation and 
 
 ### Roles
 - **Accent** (`--accent`): pressed toggles (lanes, score, attention filters), the primary button's border and text (the inspector's Open), the current checkout's border on fleet rows and forks, the current tick on the score. A selected row and the selected view segment are neutral fills, not accent. It means "you are here", "this is on" or "this is the action". It is no longer on the brand word or the onboarding heading, and no button is filled with it.
-- **Needs** (`--needs`): the "needs you" badge (`--bg` text on `--needs`), bold state words and lane labels for sessions waiting on the operator, needs ticks on lanes and the score, the dwell bar of a needing row.
+- **Needs** (`--needs`): the "needs you" badge (`--bg` text on `--needs`), bold state words and lane labels for sessions waiting on the operator, needs ticks on lanes and the score.
 - **Selected** (`--selected`): a neutral fill, one step past `--bg-hover`, behind the selected row, the current sidebar item, the selected segment and pressed toggles. It is only ever a `background` or SVG `fill`; `--text`, `--text-dim`, `--needs`, `--err` and `--ok` all read on it at 4.5:1 in both appearances. Selected marks that cannot take a fill (graph edges, node and chip strokes) use `--text`.
 - **Focus** (`--focus`): the 2px keyboard ring everywhere in the shell outside the graph.
 - **Ok / Warn / Err** (`--ok`, `--warn`, `--err`): landed, copied and healthy; caution, paused and storm outlines; faults, failed worktrees, error ticks and error badges.
@@ -411,7 +411,7 @@ One row per project, newest activity first within a stable order. A project row 
 - **Rest line:** one line under the children counts the remainder by status: "79 more worktrees: 20 idle · 59 unknown (no recent evidence)", with a **Show all** button (`aria-expanded`, 24px) that lists the rest as rows and then reads "Show fewer". "(no recent evidence)" is said only when every unknown one is an open worktree with no activity in 7 days; a state the daemon could not determine says just "unknown". With nothing left over there is no line.
 - **Status of a worktree:** needs you, working, idle, unknown, landed, never diverged, gone, claimed in that order. Needs you and working come from the attention poll by `worktree_id`. Idle needs positive evidence: an open worktree whose own last activity is within 7 days, or one a live session reports idle. **Unknown stays unknown:** an open worktree with no readable activity time or none in the last 7 days, and a worktree whose state the daemon could not determine, are unknown with the `◌` mark, in italic `--text-dim`, with a reason, never idle. A project seen only by the needs-you snapshot says "no worktree data", not 0.
 - **Steadiness:** a press holds the drawn rows still for 600 ms against data changes, so the second click of a double click lands on what the first did. A selection or a toggle is drawn at once.
-- **Switcher:** List and Lanes are tabs, Events too when its host is mounted. Strata and Patches sit behind **More views**. Waiting, Table and By state are retired from the switcher (MS-9); the List carries what they showed. Dwell, Matrix and Airspace are not in the UI either; all of these still resolve by name (`panel.encoding = "dwell"`) and each has a test that renders it.
+- **Switcher:** List and Lanes are tabs, Events too when its host is mounted. Strata and Patches sit behind **More views**. Waiting, Table and By state are retired from the switcher (MS-9); the List carries what they showed. Dwell, Matrix and Airspace were deleted; a Back or Forward entry that names one lands on the List (`currentPlace` in `nav.ts`).
 - **Keys:** arrows select the next or previous row, Enter or Space opens, Escape clears the selection and the inspector, 1 to 9 pick a row, n and N walk the needs-you queue. Right expands a collapsed row; Right again moves to its first worktree; Left on a worktree climbs to the row; Left on an expanded row collapses it (a selection inside it moves to the row).
 
 ### Project views
@@ -479,7 +479,6 @@ The workspace graph consumes the same tokens. `--g-*` and `--muted` no longer ex
 
 Names that TypeScript reads from CSS at runtime. Do not rename:
 
-- `--border` (airspace map)
 - `--map-heat` and `--map-zero` (Activity Map ramp, `ui/activity/model.ts`)
 
 Identity-hue exception: the locally set property `--hue` (set per element in `sessions.ts`) and `hsl(var(--hue) 55% 55%)` in CSS, with `hsl(${sessionHue(id)} 55% 55%)` in `ui/fleet/encodings.ts`. This is identity, not state, and is the only non-token colour allowed in CSS or TS.
@@ -508,7 +507,7 @@ One of three modals, with the keys legend (`--bg` at 72%) and the prune confirma
 - **Don't** reach for the observability "dark blue with neon" skin, glassmorphism or gradient text.
 - **Don't** add chat-app friendliness: no avatars, no rounded bubbles, no emoji status.
 - **Don't** identify a thing by its hash when a human name exists; a UUID is never a label, a heading or a breadcrumb crumb.
-- **Don't** add new `border-left` or `border-right` stripes wider than 1px on rows, bands or warnings; use a full border, a background tint or a leading badge. Existing 3px stripes (the identity hue on band rows, the five airspace band markers, the capture warning, the loops disclosure, and the court, airspace and loom notices) are recorded debt, not a precedent.
+- **Don't** add new `border-left` or `border-right` stripes wider than 1px on rows, bands or warnings; use a full border, a background tint or a leading badge. Existing 3px stripes (the identity hue on band rows, the capture warning, the loops disclosure, and the court and loom notices) are recorded debt, not a precedent.
 - **Don't** write `outline: none` on anything focusable without a replacement focus treatment for `:focus-visible`.
 - **Don't** add a second time control, repository picker or event list to a view; the range control in the toolbar, the scope store and the shared lists already exist.
 - **Don't** introduce colour literals (hex, `rgb()`, `hsl()`, `oklch()` and the rest) outside `:root`, in CSS or TypeScript; the test fails.

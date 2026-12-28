@@ -70,9 +70,6 @@ const ONACTIVATE_CALLERS: Record<string, { descendants: boolean; why: string }> 
   "ui/project/index.ts:g#1": { descendants: true, why: "lane holds focusable beads" },
   "ui/events/view.ts:line#1": { descendants: false, why: "text cells only (self:true kept so a future control cannot double-fire)" },
   "ui/fleet/encodings.ts:g#1": { descendants: false, why: "lane row: shapes and text only" },
-  "ui/fleet/index.ts:n#1": { descendants: false, why: "dwell row: spans and bar only" },
-  "ui/fleet/index.ts:head#1": { descendants: false, why: "matrix th: text only" },
-  "ui/fleet/index.ts:needs#1": { descendants: false, why: "matrix td: text only" },
 };
 
 /** The rows that select on click and open on Enter or a double click (MS-8): the same rule, so the same audit. */
@@ -207,7 +204,7 @@ async function mountAll(): Promise<void> {
   await flush();
   cleanups.push(() => project.deactivate());
 
-  for (const enc of ["map", "dwell", "matrix", "lanes", "airspace"]) {
+  for (const enc of ["map", "lanes"]) {
     const store = createScope();
     const fleet = createFleet({
       store,
@@ -300,11 +297,11 @@ describe("custom focusables are keyboard operable", () => {
   test("everything mounted is exercised", async () => {
     await mountAll();
     const names = mounted.map((m) => m.name);
-    for (const want of ["feed", "sessions", "project", "fleet:map", "fleet:dwell", "fleet:matrix", "fleet:lanes", "fleet:airspace", "graph:timeline", "activity", "score", "transport", "session-id"]) {
+    for (const want of ["feed", "sessions", "project", "fleet:map", "fleet:lanes", "graph:timeline", "activity", "score", "transport", "session-id"]) {
       expect(names).toContain(want);
     }
-    // the airspace band is read-only; the session-id chip is a native button
-    for (const m of mounted) if (m.name !== "session-id" && m.name !== "fleet:airspace") expect(customFocusables(m.root).length, m.name).toBeGreaterThan(0);
+    // the session-id chip is a native button
+    for (const m of mounted) if (m.name !== "session-id") expect(customFocusables(m.root).length, m.name).toBeGreaterThan(0);
   });
 
   test("every non-native [tabindex=0] / [role=button] answers Enter, or is a documented exception", async () => {

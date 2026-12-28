@@ -6,12 +6,12 @@
 import type { AttentionSession, WorktreeLifetimeView, WorktreeState } from "../../api";
 import { displayRepoLabel, idLabel, projectName, sessionName } from "../../format";
 import { FORK_GLYPH, IDLE_MARK } from "../../glyphs";
-import { isFailure, needYouCount } from "../../needs";
+import { isFailure, needYouCount, waitOrder } from "../../needs";
 import { liveSessions, sessionKey } from "../dwell/model";
 import { IDLE_AFTER_MS, isIdleWorker, orderLanes } from "../project/model";
 
-export type Encoding = "map" | "dwell" | "matrix" | "lanes" | "airspace" | "strata" | "ecosystem" | "events" | "board";
-export const ENCODINGS: readonly Encoding[] = ["map", "dwell", "matrix", "lanes", "airspace", "strata", "ecosystem", "events", "board"];
+export type Encoding = "map" | "lanes" | "strata" | "ecosystem" | "events" | "board";
+export const ENCODINGS: readonly Encoding[] = ["map", "lanes", "strata", "ecosystem", "events", "board"];
 /** Encodings whose body is a hosted lens panel rather than a Fleet drawing. */
 export type HostEncoding = "strata" | "ecosystem" | "events" | "board";
 export const isHostEncoding = (e: Encoding): e is HostEncoding => e === "strata" || e === "ecosystem" || e === "events" || e === "board";
@@ -76,6 +76,8 @@ export interface FleetNeed {
   repoId: string;
   worktreeId?: string;
   label: string;
+  /** When the request was captured: the queue order. */
+  since: number;
   dwellMs: number;
   failed: boolean;
   summary: string;
@@ -305,9 +307,7 @@ export function orderIds(prev: readonly string[] | undefined, rows: readonly Ord
   return [...kept, ...fresh.map((r) => r.id), ...tail];
 }
 
-function needOrder(a: FleetNeed, b: FleetNeed): number {
-  return (b.dwellMs - a.dwellMs) || cmp(a.key, b.key);
-}
+const needOrder: (a: FleetNeed, b: FleetNeed) => number = waitOrder;
 
 const parentFolder = (path: string | undefined): string | undefined =>
   path?.replace(/\/+$/, "").replace(/\/\.git$/, "").split("/").slice(-2, -1)[0] || undefined;
@@ -368,7 +368,7 @@ export function buildFleet(input: FleetInput): FleetResult {
       a.needs.push({
         key: sessionKey(s), id: s.id, source: s.source, repoId: rowId,
         ...(s.worktree_id ? { worktreeId: s.worktree_id } : {}),
-        label: input.name?.(s) ?? sessionName(s), dwellMs: Math.max(0, now - since), failed: isFailure(s), summary: s.pending?.summary ?? "",
+        label: input.name?.(s) ?? sessionName(s), since, dwellMs: Math.max(0, now - since), failed: isFailure(s), summary: s.pending?.summary ?? "",
       });
     } else if (s.state === "working") {
       a.working++;

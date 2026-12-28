@@ -228,3 +228,73 @@ test("leaving aborts a scan and an obsolete or wrong-source report cannot replac
   await pending;
   expect(panel.root.textContent).not.toContain("Audio timeout");
 });
+
+const at = (s: number) => new Date(Date.parse(time) + s * 1000).toISOString();
+const spaced = {
+  ...report,
+  turns: [
+    { ...turn, first_time: at(0), last_time: at(60) },
+    { ...report.turns[1], first_time: at(120), last_time: at(180) },
+  ],
+};
+const pending = (event_id: string, when: string) => ({
+  event_id, source: ref.source, kind: "request", summary: "Run: rm -rf build", time: when, observed_at: when,
+});
+
+test("a session opened from a pending request shows that event in its turn, already expanded", async () => {
+  vi.stubGlobal("fetch", vi.fn(async () => Response.json(spaced)));
+  const panel = createSummary();
+  document.body.append(panel.root);
+  panel.focusRequest(ref, undefined, pending("call1", at(30)));
+  await panel.open(ref);
+  expect(panel.root.querySelector("select")?.value).toBe("1");
+  const step = panel.root.querySelector<HTMLDetailsElement>("details[data-event=call1]")!;
+  expect(step.open).toBe(true);
+  expect(panel.root.querySelectorAll("details[data-event=call1]")).toHaveLength(1);
+  expect(document.activeElement).toBe(step.querySelector("summary"));
+});
+
+test("a pending event the report left out is placed by time and stays one click from its evidence", async () => {
+  vi.stubGlobal("fetch", vi.fn(async () => Response.json(spaced)));
+  const panel = createSummary();
+  document.body.append(panel.root);
+  panel.focusRequest(ref, "p2", pending("q9", at(40)));
+  await panel.open(ref);
+  expect(panel.root.querySelector("select")?.value).toBe("1");
+  const receipt = panel.root.querySelector<HTMLDetailsElement>(".summary-turn details[data-event=q9]")!;
+  expect(receipt.open).toBe(true);
+  expect(receipt.textContent).toContain("Request · Run: rm -rf build");
+  panel.root.querySelector<HTMLButtonElement>("[aria-label=\"Next turn\"]")!.click();
+  expect(panel.root.querySelector("details[data-event=q9]")).toBeNull();
+});
+
+test("a pending event outside every captured turn opens the latest turn and says so", async () => {
+  vi.stubGlobal("fetch", vi.fn(async () => Response.json(spaced)));
+  const panel = createSummary();
+  document.body.append(panel.root);
+  panel.focusRequest(ref, undefined, pending("q9", at(900)));
+  await panel.open(ref);
+  expect(panel.root.querySelector("select")?.value).toBe("2");
+  expect(panel.root.textContent).toContain("outside the captured turns");
+  expect(panel.root.querySelector("details[data-event=q9]")).not.toBeNull();
+});
+
+test("refreshing keeps the opened request with its turn, and a failure is not called a request", async () => {
+  vi.stubGlobal("fetch", vi.fn(async () => Response.json(spaced)));
+  const panel = createSummary();
+  document.body.append(panel.root);
+  panel.focusRequest(ref, undefined, { ...pending("f9", at(40)), kind: "failure", summary: "API error" });
+  await panel.open(ref);
+  expect(panel.root.querySelector(".summary-turn")?.textContent).toContain("Failure · API error");
+  expect(panel.root.querySelector(".summary-turn")?.textContent).not.toContain("Request you opened");
+  await panel.refresh();
+  expect(panel.root.querySelector("details[data-event=f9]")).toBeNull();
+  panel.root.querySelector<HTMLButtonElement>("[aria-label=\"Previous turn\"]")!.click();
+  expect(panel.root.querySelector("details[data-event=f9]")).not.toBeNull();
+  const saved = panel.position();
+  panel.deactivate();
+  panel.restore(saved);
+  await panel.open(ref);
+  expect(panel.root.querySelector("select")?.value).toBe("1");
+  expect(panel.root.querySelector("details[data-event=f9]")).not.toBeNull();
+});

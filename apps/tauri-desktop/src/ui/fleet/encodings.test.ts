@@ -1,9 +1,8 @@
 // @vitest-environment happy-dom
 import { describe, expect, test, vi } from "vitest";
-import { ev, att, NOW, iso } from "./model.fixtures";
+import { ev, NOW, iso } from "./model.fixtures";
 import { buildLanes } from "../lanes/model";
-import { deriveAirspace, BANDS } from "../airspace/model";
-import { airspaceBands, lanesStrip, qualifyLaneInput } from "./encodings";
+import { lanesStrip, qualifyLaneInput } from "./encodings";
 
 const W = 300_000;
 const lanesOf = (events: ReturnType<typeof ev>[]) => buildLanes(qualifyLaneInput(events), [], NOW, W);
@@ -88,22 +87,6 @@ describe("lanesStrip", () => {
     const svg = lanesStrip([], NOW, W, 600, () => {});
     expect(svg.querySelector(".lane-empty")!.textContent).toBe("no live sessions");
     expect(svg.querySelectorAll(".fleet-lane-row").length).toBe(0);
-  });
-});
-
-describe("airspaceBands", () => {
-  test("one chip per band in order, zero chips marked, labelled, no running/idle claims", () => {
-    const d = deriveAirspace([att({ id: "a", waitMs: 5_000 }), att({ id: "b", state: "done" })], { now: NOW, windowMs: 900_000 });
-    const el = airspaceBands(d);
-    expect(el.getAttribute("aria-label")).toBe("Needs-you bands");
-    const chips = [...el.querySelectorAll(".fleet-band")];
-    expect(chips.length).toBe(BANDS.length);
-    chips.forEach((c, i) => {
-      expect(c.textContent).toContain(BANDS[i].label);
-      expect(c.classList.contains("zero")).toBe(d.counts[BANDS[i].id] === 0);
-    });
-    expect(chips.some((c) => c.classList.contains("zero"))).toBe(true);
-    expect(el.textContent!.toLowerCase()).not.toMatch(/running|idle/);
   });
 });
 

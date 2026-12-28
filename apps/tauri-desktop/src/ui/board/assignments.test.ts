@@ -439,3 +439,15 @@ test("local assignment edits survive reload and are scoped to the original reque
   expect(next.root.textContent).toContain("Review audio");
   expect(next.root.textContent).toContain("Unrelated");
 });
+
+test("opening a waiting session hands over its pending request, with the assignment prompt when one is known", () => {
+  const { root, click, openRequest, prompt, update } = setup();
+  const waiting = () => expect.objectContaining({ event_id: "e-same-request-30000", kind: "request" });
+  click("Open session");
+  expect(openRequest).toHaveBeenLastCalledWith("same", "codex", undefined, waiting());
+  prompt("anchor", "Fix the backlog");
+  update();
+  expect(root.querySelector("aside h2")?.textContent).toBe("Fix the backlog");
+  click("Open session");
+  expect(openRequest).toHaveBeenLastCalledWith("same", "codex", "anchor", waiting());
+});

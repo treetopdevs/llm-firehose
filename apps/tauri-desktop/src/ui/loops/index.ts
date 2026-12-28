@@ -1,9 +1,9 @@
 import { capturedEvent, errorSignatures, sessionEvents, sessions } from "../../api";
 import type { ErrorSignature, FirehoseEvent, SessionSummary } from "../../api";
 import { clear, el, keepFocus } from "../../dom";
-import { formatDuration, sessionName, sessionRefLabel } from "../../format";
+import { formatDuration, sessionName } from "../../format";
 import type { SessionLike } from "../../format";
-import type { SessionDirectory } from "../../session-directory";
+import { sessionRefName, type SessionDirectory } from "../../session-directory";
 import { createScope, membership, selectSession } from "../../scope";
 import { activeRange, inWindow, sessionKey } from "../session/context";
 import type { Range, SessionTabContext } from "../session/context";
@@ -35,9 +35,9 @@ export function createLoops(store: ScopeStore = createScope(), directory?: Sessi
   let listed: readonly SessionSummary[] = [];
   let loadingLine: HTMLElement | undefined;
   let unsubDirectory: (() => void) | undefined;
-  const nameOfCurrent = () => sessionRefLabel(source ? { id: sessionId, source } : { id: sessionId }, directory?.lookup(source ? { id: sessionId, source } : { id: sessionId })).label;
+  const nameOfCurrent = () => sessionRefName(directory, source ? { id: sessionId, source } : { id: sessionId }).label;
   const optionText = (s: SessionLike) => {
-    const name = sessionName(s), agent = s.agent || s.source;
+    const name = directory?.name(s) ?? sessionName(s), agent = s.agent || s.source;
     return name.startsWith(agent) ? name : `${agent} · ${name}`;
   };
   /** The picker text for the open session when the list does not carry it. */

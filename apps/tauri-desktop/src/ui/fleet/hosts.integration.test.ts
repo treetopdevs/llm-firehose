@@ -29,7 +29,7 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
-test.each(["map", "dwell"])("leaving Patches to %s during playback leaves no timer running", async (dest) => {
+test("leaving Patches to map during playback leaves no timer running", async () => {
   const eco = createEcosystem();
   const refresh = vi.spyOn(eco, "refresh");
   const fleet = createFleet({
@@ -49,8 +49,7 @@ test.each(["map", "dwell"])("leaving Patches to %s during playback leaves no tim
   click(eco.root, "Beginning");
   click(eco.root, "Play");
   const during = vi.getTimerCount();
-  fleet.root.querySelector<HTMLElement>(`.fleet-enc[data-enc='${dest}']`)?.click();
-  if (dest === "dwell") fleet.encoding = "dwell"; // retired from the switcher (MS-9): reached by name
+  fleet.root.querySelector<HTMLElement>(".fleet-enc[data-enc='map']")!.click();
   expect(vi.getTimerCount()).toBeLessThan(during);
   vi.advanceTimersByTime(1000);
   expect(eco.root.isConnected).toBe(false);

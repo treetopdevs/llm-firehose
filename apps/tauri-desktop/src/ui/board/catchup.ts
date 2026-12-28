@@ -12,7 +12,15 @@ type Story = {
   progress?: string;
   omitted: number;
   revision?: string;
+  observed?: string;
+  // The last state change came from time passing, with no new event.
+  quiet?: boolean;
 };
+// A re-emitted request keeps its episode, so it is still the same request.
+const asking = (r: Row) =>
+  r.session.pending && (r.needs || r.state === "snoozed")
+    ? (r.session.pending.episode_id ?? r.session.pending.event_id)
+    : undefined;
 const excerpt = (value: unknown) =>
   typeof value === "string"
     ? value.replace(/\s+/g, " ").trim().slice(0, 300)
@@ -42,6 +50,9 @@ export function createCatchup() {
   let since: number | undefined;
   let incomplete = false;
   let initial = new Set<string>();
+  // The request each session was waiting on at the mark. Kept apart from
+  // `seen`, which is evicted.
+  const waiting = new Map<string, string>();
   function story(key: string) {
     let s = stories.get(key);
     if (!s) {
@@ -82,11 +93,15 @@ export function createCatchup() {
     incomplete = false;
     stories.clear();
     seen.clear();
+    waiting.clear();
     initial = new Set(rows.map((r) => r.key));
     for (const r of rows) {
       const s = story(r.key);
       state(s, r.observedState);
       s.revision = r.revision;
+      s.observed = r.observedState;
+      const request = asking(r);
+      if (request) waiting.set(r.key, request);
       seen.add(r.key + "\0" + r.session.last.event_id);
       if (r.session.pending)
         seen.add(r.key + "\0" + r.session.pending.event_id);
@@ -103,10 +118,17 @@ export function createCatchup() {
     }
     for (const r of rows) {
       const s = story(r.key);
-      if (s.revision === r.revision) continue;
+      if (s.revision === r.revision && s.observed === r.observedState)
+        continue;
+      // Time alone can change the state: a session with no new event goes
+      // stale. Record the state, but there is no new event to cite.
+      const timeOnly = s.revision === r.revision;
       const prior = s.states.at(-1);
       s.revision = r.revision;
+      s.observed = r.observedState;
       state(s, r.observedState);
+      s.quiet = timeOnly;
+      if (timeOnly) continue;
       const evidence = r.request ? r.session.pending! : r.session.last;
       if (
         prior !== r.observedState &&
@@ -150,6 +172,7 @@ export function createCatchup() {
       return;
     }
     const s = story(key);
+    s.quiet = false;
     const reply = replyOf(ev);
     const error = ev.category === "error" || ev.severity === "error";
     const progress = ["file", "shell", "tool", "prompt", "message"].includes(
@@ -210,14 +233,17 @@ export function createCatchup() {
   }
   function sections(rows: Row[], delta: Map<string, string>) {
     const groups = [
-      "Needs you",
+      "Newly waiting on you",
+      "Still waiting on you",
       "Reported finished",
       "Errors observed",
+      "Went quiet",
       "Still working",
       "Other changes",
       "Unchanged",
     ].map((label) => ({ label, rows: [] as Row[] }));
-    let finished = 0,
+    let asked = 0,
+      finished = 0,
       errors = 0,
       working = 0;
     for (const r of rows) {
@@ -228,25 +254,33 @@ export function createCatchup() {
         (s.states.length > 1 || !initial.has(r.key));
       const failed = !!s?.errors;
       const active = r.observedState === "working";
+      const fresh = r.needs && waiting.get(r.key) !== asking(r);
+      const quiet = r.observedState === "unknown" && !!s?.quiet;
+      if (fresh) asked++;
       if (done) finished++;
       if (failed) errors++;
       if (active) working++;
       groups[
-        r.needs
+        fresh
           ? 0
-          : done
+          : r.needs
             ? 1
-            : failed
+            : done
               ? 2
-              : !delta.has(r.key)
-                ? 5
-                : active
-                  ? 3
-                  : 4
+              : failed
+                ? 3
+                : quiet
+                  ? 4
+                  : !delta.has(r.key)
+                    ? 7
+                    : active
+                      ? 5
+                      : 6
       ].rows.push(r);
     }
     return {
       groups: groups.filter((g) => g.rows.length),
+      asked,
       finished,
       errors,
       working,

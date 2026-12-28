@@ -1,11 +1,11 @@
 import { READ_DEADLINE_MS } from "../../deadlines";
 // Fleet altitude: one row per repository, forks as branches off the row, the
-// needs-you queue as units you click. The old fleet panels (dwell, matrix,
-// lanes, airspace) are encodings of this one view. Reads scope for highlight
-// and window; navigates only through deps.go, always with every scope key explicit.
+// needs-you queue as units you click. Lanes and the hosted lens panels are
+// encodings of this one view. Reads scope for highlight and window; navigates
+// only through deps.go, always with every scope key explicit.
 import { ApiError, attention as fetchAttention, sessions as fetchSessions, worktrees as fetchWorktrees } from "../../api";
 import type { AttentionSession, AttentionSnapshot, FirehoseEvent, SessionSummary, WorktreeLifetimeView } from "../../api";
-import { clear, el, keepFocus, onActivate } from "../../dom";
+import { clear, el, keepFocus } from "../../dom";
 import { onSelectOpen } from "../../select-open";
 import { createMoreMenu } from "../more-menu";
 import type { Inspected } from "../inspector";
@@ -20,13 +20,11 @@ import { actionsForRepo, actionsForSession, actionsForWorktree } from "../action
 import type { UnitAction } from "../actions/model";
 import type { Roots } from "../actions/roots";
 import { formatAge } from "../../spark";
-import { deriveAirspace } from "../airspace/model";
-import { buildDwell, liveSessions, sessionKey } from "../dwell/model";
-import type { DwellRow } from "../dwell/model";
+import { liveSessions, sessionKey } from "../dwell/model";
 import { LANE_WINDOWS_MS, SEP, buildLanes, decodeLaneId } from "../lanes/model";
 import type { SessionDirectory } from "../../session-directory";
 import { isFailure, needYouCount } from "../../needs";
-import { airspaceBands, lanesStrip, qualifyLaneInput } from "./encodings";
+import { lanesStrip, qualifyLaneInput } from "./encodings";
 import { ERROR_MARK, FORK_GLYPH, IDLE_MARK, NEEDS_MARK, NO_DATA_MARK, NO_PROJECT_MARK } from "../../glyphs";
 import { ENCODINGS, KIND_WORD, NOREPO_KEY, isHostEncoding, buildFleet, childrenOf, forkAriaLabel, longestWaiting, nextNeed, rangeBuckets, repoBuckets, restOf, rowActiveIn, signature, stripOf, summarize } from "./model";
 import type { Encoding, FleetFork, HostEncoding, FleetNeed, FleetOrder, FleetResult, FleetRow } from "./model";
@@ -106,17 +104,15 @@ const CHANGE_MS = 1600;
 const HOLD_MS = 600;
 const EVENT_REFRESH_MS = 1000;
 const LANES_REDRAW_MS = 250;
-const AIRSPACE_WINDOW_MS = 15 * 60_000;
 const BLOCKS = "▁▂▃▄▅▆▇█";
-/** Visible labels. The retired encodings (dwell, matrix, airspace) have none: the List carries what they showed (MS-9). */
-const ENCODING_LABEL: Partial<Record<Encoding, string>> = { map: "List", lanes: "Lanes", strata: "Recurring errors", ecosystem: "Patches", events: "Events", board: "Board" };
-/** The tabs of the switcher, and the views that sit behind More (MS-9). The rest stay reachable by name, not by tab. */
+/** Visible labels. */
+const ENCODING_LABEL: Record<Encoding, string> = { map: "List", lanes: "Lanes", strata: "Recurring errors", ecosystem: "Patches", events: "Events", board: "Board" };
+/** The tabs of the switcher, and the views that sit behind More (MS-9). */
 const TAB_ENCODINGS: readonly Encoding[] = ["board", "map", "lanes", "events"];
 const MORE_ENCODINGS: readonly Encoding[] = ["strata", "ecosystem"];
 const FALLBACK_W = 800;
 const TOAST_MS = 2500;
 const NO_NEEDS = "no sessions need you";
-const NO_WORKTREE_DATA = "no worktree data";
 
 const setText = (n: Element, v: string): void => { if (n.textContent !== v) n.textContent = v; };
 const setAttr = (n: Element, k: string, v: string | null): void => {
@@ -240,7 +236,6 @@ export function createFleet(deps: FleetDeps): FleetPanel {
   const rowRefs = new WeakMap<Element, RowRefs>();
   const needRefs = new WeakMap<Element, NeedRefs>();
   const forkRefs = new WeakMap<Element, ForkRefs>();
-  const dwellRefs = new WeakMap<Element, Record<"label" | "where" | "status" | "bar" | "age" | "text", HTMLElement>>();
   const prevStates = new Map<string, string>();
   let workingSessions = new Set<string>();
   /** Row id to the sessions seen failing since the last draw. */
@@ -272,7 +267,7 @@ export function createFleet(deps: FleetDeps): FleetPanel {
   const more = moreEncodings.length > 0
     ? createMoreMenu({
         label: "More views",
-        items: moreEncodings.map((id) => ({ id, label: ENCODING_LABEL[id] ?? id })),
+        items: moreEncodings.map((id) => ({ id, label: ENCODING_LABEL[id] })),
         onPick: (id) => setEncoding(id as Encoding),
         itemAttrs: (id) => ({ "data-enc": id }),
       })
@@ -499,12 +494,6 @@ export function createFleet(deps: FleetDeps): FleetPanel {
 
   const lastText = (r: FleetRow, now: number): string => (r.lastMs > 0 ? formatAge(Math.max(0, now - r.lastMs)) : NO_DATA_MARK);
 
-  function encodingKey(now: number): string {
-    if (encoding === "matrix") return JSON.stringify(result.rows.map((r) => [r.id, lastText(r, now)]));
-    if (encoding === "airspace") return JSON.stringify(deriveAirspace(att ?? [], { now, windowMs: AIRSPACE_WINDOW_MS }).counts);
-    return "";
-  }
-
   /** A held redraw can outlast a failure: only a session still live and failing in that row keeps its pulse. */
   function prunePulses(now: number): void {
     if (failurePulses.size === 0) return;
@@ -530,13 +519,13 @@ export function createFleet(deps: FleetDeps): FleetPanel {
     syncFlags();
     syncButtons();
     const selPart = [selRow ?? "", selNeed ?? "", selFork ?? ""].join("\u0001");
-    const key = [encoding, scopeKey(store.get()), selPart, signature(result), expansionKey(), encodingKey(now), windowKey(store.get()), encoding === "map" ? listing().rows.map((r) => r.id).join(SEP) : ""].join("\u0001");
+    const key = [encoding, scopeKey(store.get()), selPart, signature(result), expansionKey(), windowKey(store.get()), encoding === "map" ? listing().rows.map((r) => r.id).join(SEP) : ""].join("\u0001");
     // A press just happened: data that would shift the rows waits until the double-click window has passed. A selection,
     // a toggle or any other act of the user's own is drawn at once.
     const pulse = encoding === "map" && failurePulses.size > 0;
     if (!force && holdTimer !== undefined && encoding === "map" && (key !== lastKey || pulse) && selPart === lastSelPart) {
       redrawHeld = true;
-    } else if (force || key !== lastKey || pulse || encoding === "lanes" || encoding === "dwell") {
+    } else if (force || key !== lastKey || pulse || encoding === "lanes") {
       lastKey = key;
       lastSelPart = selPart;
       draw(now);
@@ -922,105 +911,9 @@ export function createFleet(deps: FleetDeps): FleetPanel {
       setAttr(olderToggle, "aria-expanded", showOlder ? "true" : "false");
       if (olderBar.parentNode !== body || olderBar.previousElementSibling !== list) list.after(olderBar);
     } else olderBar.remove();
-    for (const k of [...nodes.keys()]) {
-      if (!seen.has(k) && !k.startsWith("dwell:")) nodes.delete(k);
-    }
+    for (const k of [...nodes.keys()]) if (!seen.has(k)) nodes.delete(k);
     for (const k of [...prevStates.keys()]) if (!seen.has(k) && !sigSeen.has(k)) prevStates.delete(k);
     for (const k of [...needPlaces.keys()]) if (!prevStates.has("need:" + k)) needPlaces.delete(k);
-    for (const k of [...nodes.keys()]) if (k.startsWith("dwell:")) nodes.delete(k);
-  }
-
-  function renderDwell(now: number): void {
-    const seen = new Set<string>();
-    const { rows, more } = buildDwell(att ?? [], now);
-    let list = body.querySelector<HTMLElement>(":scope > .fleet-dwell-list");
-    if (!list) { clear(body); nodes.clear(); list = el("div", { class: "fleet-dwell-list" }); body.append(list); }
-    const wanted = rows.map((r: DwellRow) => {
-      const k = keyed("dwell:" + r.key, () => el("div", { class: "fleet-dwell-row", tabindex: "0", role: "button" }), seen);
-      const n = k.node;
-      let parts = dwellRefs.get(n);
-      if (!parts) {
-        parts = {
-          label: el("span", { class: "fleet-dwell-label" }), where: el("span", { class: "fleet-dwell-where" }), status: el("span", { class: "fleet-dwell-status" }),
-          bar: el("div", { class: "fleet-dwell-bar" }), age: el("span", { class: "fleet-dwell-age" }), text: el("span", { class: "fleet-dwell-text" }),
-        };
-        n.append(parts.label, parts.where, parts.status, el("div", { class: "fleet-dwell-track" }, parts.bar), parts.age, parts.text);
-        dwellRefs.set(n, parts);
-        onActivate(n, () => openSession(r.id, r.source));
-      }
-      setClass(n, "needs", r.needs);
-      setClass(n, "selected", selNeed === r.key);
-      setAttr(n, "title", `${r.source} · ${r.id}`);
-      setText(parts.label, r.label);
-      setText(parts.where, r.where);
-      setText(parts.status, r.status);
-      setAttr(parts.bar, "style", `width:${Math.round(r.fraction * 1000) / 10}%`);
-      setText(parts.age, formatAge(r.dwellMs));
-      setText(parts.text, r.hasError ? `! ${r.text}` : r.text);
-      return n;
-    });
-    reconcile(list, wanted);
-    for (const k of [...nodes.keys()]) if (!seen.has(k)) nodes.delete(k);
-    let more$ = body.querySelector<HTMLElement>(":scope > .fleet-dwell-more");
-    if (more > 0) {
-      if (!more$) { more$ = el("p", { class: "dim fleet-dwell-more" }); body.append(more$); }
-      setText(more$, `+${more} more`);
-    } else more$?.remove();
-    if (rows.length === 0 && !body.querySelector(".fleet-dwell-none") && att !== undefined) list.append(el("p", { class: "dim fleet-dwell-none" }, "no live sessions"));
-    else if (rows.length > 0) list.querySelector(".fleet-dwell-none")?.remove();
-  }
-
-  function renderMatrix(now: number): void {
-    const restore = keepFocus(body);
-    clear(body);
-    nodes.clear();
-    const table = el("table", { class: "fleet-matrix" });
-    table.append(el("thead", {}, el("tr", {}, ...["project", "open", "idle", "needs you", "gone (7d)", "last activity"].map((h) => el("th", {}, h)))));
-    const tbody = el("tbody");
-    for (const r of result.rows) {
-      const head = el("th", { scope: "row", "data-key": "matrix:" + r.id + "|head" }, r.label);
-      if (r.known && !r.noRepo) {
-        head.setAttribute("role", "button");
-        head.setAttribute("tabindex", "0");
-        head.setAttribute("aria-label", `${r.label}, open project`);
-        onActivate(head, () => { const cur = result.rows.find((x) => x.id === r.id); if (cur) openRow(cur); });
-      }
-      setClass(head, "unregistered", r.digest);
-      if (r.digest) head.setAttribute("title", "unregistered: only a digest was recorded");
-      const count = (n: number): HTMLElement => el("td", { class: n === 0 ? "zero" : "" }, String(n));
-      // Fork counts come from /worktrees only; without a row there they are unknown, not zero.
-      const forkCount = (n: number, title?: string): HTMLElement => {
-        if (!r.known || r.noRepo) return el("td", { class: "zero unknown", title: NO_WORKTREE_DATA }, NO_DATA_MARK);
-        const c = count(n);
-        if (title) c.setAttribute("title", title);
-        return c;
-      };
-      const goneTitle = r.goneUnknown > 0 ? `${r.goneUnknown} gone (age unknown): no last observation recorded, not counted in 7d` : undefined;
-      const needs = count(r.needsCount);
-      if (r.needsCount > 0) {
-        setClass(needs, "needs", true);
-        setClass(needs, "failed", r.failed);
-        needs.setAttribute("role", "button");
-        needs.setAttribute("tabindex", "0");
-        needs.setAttribute("data-key", `matrix:${r.id}|needs`);
-        needs.setAttribute("aria-label", `${r.label}, ${needYouCount(r.needsCount)}, open the longest-waiting`);
-        onActivate(needs, () => { const cur = result.rows.find((x) => x.id === r.id)?.needs[0]; if (cur) openNeed(cur); });
-      }
-      tbody.append(el("tr", { "data-key": "matrix:" + r.id }, head, forkCount(r.openForks), forkCount(r.idleForks), needs, forkCount(r.goneRecent, goneTitle), el("td", { class: "dim" }, lastText(r, now))));
-    }
-    table.append(tbody);
-    body.append(table);
-    restore();
-  }
-
-  function renderAirspace(now: number): void {
-    clear(body);
-    nodes.clear();
-    const d = deriveAirspace(att ?? [], { now, windowMs: AIRSPACE_WINDOW_MS });
-    body.append(
-      airspaceBands(d),
-      el("p", { class: "dim fleet-note" }, "Captured observations from the latest needs-you snapshot, not process monitoring. Recent activity means a working session with an event in the last 15 minutes. No observation is not proof of absence."),
-    );
   }
 
   function renderLanes(now: number): void {
@@ -1068,9 +961,6 @@ export function createFleet(deps: FleetDeps): FleetPanel {
     if (isHostEncoding(encoding)) { drawHost(encoding); return; }
     if (encoding !== "map") { body.querySelector(":scope > .fleet-map")?.remove(); rangeNote.remove(); olderBar.remove(); }
     if (encoding === "map") renderMap(now);
-    else if (encoding === "dwell") renderDwell(now);
-    else if (encoding === "matrix") renderMatrix(now);
-    else if (encoding === "airspace") renderAirspace(now);
     else renderLanes(now);
     setText(foot, result.unattributed.length > 0 ? `${result.unattributed.length} live sessions with no project` : "");
   }
@@ -1218,14 +1108,6 @@ export function createFleet(deps: FleetDeps): FleetPanel {
     seenWindow = windowKey(next);
   }
 
-  /** Needs the active encoding actually draws; Dwell caps its list. */
-  function visibleNeeds(now: number): FleetNeed[] {
-    if (encoding !== "dwell") return result.needs;
-    const shown = new Set(buildDwell(att ?? [], now).rows.map((r) => r.key));
-    return result.needs.filter((n) => shown.has(n.key));
-  }
-  const needNodeKey = (k: string): string => (encoding === "dwell" ? "dwell:" : "need:") + k;
-
   function focusKey(key: string): void {
     const n = nodes.get(key);
     if (!n) return;
@@ -1287,9 +1169,9 @@ export function createFleet(deps: FleetDeps): FleetPanel {
     // control or row that is not an action unit must not borrow the selection.
     const unfocused = t === null || t === document.body || t === document.documentElement;
     if (!unit && unfocused) {
-      if (selNeed !== undefined && (encoding === "map" || encoding === "dwell")) {
+      if (selNeed !== undefined && encoding === "map") {
         const n = result.needs.find((x) => x.key === selNeed);
-        const node = nodes.get(needNodeKey(selNeed)) as HTMLElement | undefined;
+        const node = nodes.get("need:" + selNeed) as HTMLElement | undefined;
         if (n && node) { unit = node; actions = actionsForSession({ source: n.source, id: n.id }); }
       } else if (selRow !== undefined && encoding === "map") {
         const node = nodes.get("row:" + selRow);
@@ -1317,8 +1199,7 @@ export function createFleet(deps: FleetDeps): FleetPanel {
     const t = inScope(e);
     if (t === false) return false;
     if (t?.closest?.('button, a, select, [role="button"]')) return false;
-    const selectable = encoding === "map" || encoding === "dwell";
-    const need = selNeed !== undefined && selectable ? result.needs.find((n) => n.key === selNeed) : undefined;
+    const need = selNeed !== undefined && encoding === "map" ? result.needs.find((n) => n.key === selNeed) : undefined;
     const row = selRow !== undefined && encoding === "map" ? result.rows.find((r) => r.id === selRow) : undefined;
     if (need) { e.preventDefault(); openNeed(need); return true; }
     if (selFork !== undefined && encoding === "map") {
@@ -1344,12 +1225,12 @@ export function createFleet(deps: FleetDeps): FleetPanel {
 
   function onWalk(e: KeyboardEvent): boolean {
     const t = inScope(e);
-    if (t === false || !(encoding === "map" || encoding === "dwell")) return false;
-    const n = nextNeed(visibleNeeds(nowFn()), selNeed, e.key === "n" ? 1 : -1);
+    if (t === false || encoding !== "map") return false;
+    const n = nextNeed(result.needs, selNeed, e.key === "n" ? 1 : -1);
     e.preventDefault();
     if (!n) { notify(NO_NEEDS); return true; }
     selectNeed(n.key);
-    if (t !== document.body) focusKey(needNodeKey(n.key));
+    if (t !== document.body) focusKey("need:" + n.key);
     return true;
   }
 
@@ -1367,12 +1248,11 @@ export function createFleet(deps: FleetDeps): FleetPanel {
     const enabled = (): boolean => active && root.isConnected;
     // Each predicate mirrors its handler's encoding gate, so the legend lists only live commands.
     const notHost = (): boolean => enabled() && !isHostEncoding(encoding);
-    const inMapOrDwell = (): boolean => enabled() && (encoding === "map" || encoding === "dwell");
     const inMap = (): boolean => enabled() && encoding === "map";
     return [
-      { scope: "fleet", ...QUEUE_KEYS.open, label: "open the selected session or lane", handler: onEnter, enabled: inMapOrDwell },
+      { scope: "fleet", ...QUEUE_KEYS.open, label: "open the selected session or lane", handler: onEnter, enabled: inMap },
       { scope: "fleet", ...QUEUE_KEYS.pick, label: "select a project row by number", handler: onPick, enabled: inMap },
-      { scope: "fleet", ...QUEUE_KEYS.walk, label: "next / previous need", handler: onWalk, enabled: inMapOrDwell },
+      { scope: "fleet", ...QUEUE_KEYS.walk, label: "next / previous need", handler: onWalk, enabled: inMap },
       { scope: "fleet", ...QUEUE_KEYS.jump, label: "open the longest-waiting need", handler: onJump, enabled: notHost },
       { scope: "fleet", ...QUEUE_KEYS.actions, label: "open the actions menu for the focused or selected item", handler: onActions, enabled: () => notHost() && !!deps.actions },
     ];

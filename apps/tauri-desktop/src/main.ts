@@ -4,7 +4,7 @@
 // source — this UI never touches spool files.
 
 import { CLIENT_SCHEMA_VERSION, clearResponseCache, getConfig, health, recent, sessions, stream } from "./api";
-import type { FirehoseEvent } from "./api";
+import type { AttentionEvidence, FirehoseEvent } from "./api";
 import { checkCompat } from "./compat";
 import { createConnector } from "./connect";
 import { clear, el } from "./dom";
@@ -57,7 +57,7 @@ import { applyWindowChrome, macOverlayActive } from "./window";
 import { createSidebar, createToolbar, type ProjectRow, type SidebarCurrent, type SidebarTarget } from "./chrome";
 import { projectName } from "./format";
 import { createSessionDirectory } from "./session-directory";
-import { inspectorBelongsTo, isAlias, resolveAlias } from "./nav";
+import { currentPlace, inspectorBelongsTo, isAlias, resolveAlias } from "./nav";
 import { createHistory, markOf, restoreScroll, samePlace, type Place } from "./history";
 import type { CellScope } from "./ui/workspace/model";
 import type { AliasName } from "./nav";
@@ -146,7 +146,12 @@ const showInspected = (ev: FirehoseEvent): void => {
   if (inspectClickGeneration === navGeneration) showDetail(ev);
 };
 const assignments = createAssignments();
-const attentionPanel=createAttention({navigate:pushSelection,run:(...args)=>actions.run(...args),onHistory:()=>show("transcripts"),
+// A row opened from Board or Needs you lands on its prompt and on the request still waiting there.
+const openRequest = (id: string, source: string, eventId: string | undefined, pending?: AttentionEvidence): void => {
+  summaryPanel.focusRequest({ id, source }, eventId, pending);
+  openSessionAltitude(id, source);
+};
+const attentionPanel=createAttention({navigate:pushSelection,openRequest,run:(...args)=>actions.run(...args),onHistory:()=>show("transcripts"),
   assignments, name: s => assignments.currentTitle(s, sessionDirectory.name(s)),
   onSelect:showInspected,onOpenSession:openSessionAltitude,onDoctor:()=>show("doctor"),onOpenInbox:()=>go("attention"),onSessions:(l)=>sessionDirectory.remember(l),labels:{worktree:(id,repoId)=>id?scope.resolver()?.labels({...scope.get(),project:repoId,worktree:id}).worktree:undefined,project:(id)=>id?scope.resolver()?.labels({...scope.get(),project:id,worktree:undefined}).project:undefined}});
 attentionPanel.setConnected(false);
@@ -247,10 +252,7 @@ const feedPanel = createEventList(liveSource(feedState, { renderLimit: 1000 }), 
 });
 const boardPanel = createBoard(openSessionAltitude, {
   assignments,
-  openRequest: (id,source,eventId) => {
-    summaryPanel.focusRequest({id,source},eventId);
-    openSessionAltitude(id,source);
-  },
+  openRequest,
   openRoom: () => roomMode.open(),
   navigate: pushSelection,
   snoozed: attentionPanel.snoozed,
@@ -310,7 +312,11 @@ const makeScore = () => createScore((ev, sessionSiblings, signature, dismiss) =>
 const adapt = (p: { root: HTMLElement; refresh(): unknown; deactivate?(): unknown }) => ({ root: p.root, refresh: p.refresh, deactivate: p.deactivate ?? p.refresh });
 const summaryPanel = createSummary(path => {
   show("files", {fileMode:"sessions", filePosition:{query:path,shared:false,page:0,exact:true}});
-}, report => boardPanel.rememberRequests(report));
+}, report => boardPanel.rememberRequests(report),
+  // The turn being read decides which request titles the head; the report may also have just taught Board its requests.
+  () => queueMicrotask(() => sessionPanel.refreshHead()));
+// The request last read in Summary keeps titling its session on the other tabs.
+let titledBy: { id: string; source: string; event: string } | undefined;
 const sessionPanel = createSession({
   pendingStatus: (ref) => {
     const { snapshot, fresh } = attentionPanel.currentSnapshot();
@@ -325,6 +331,14 @@ const sessionPanel = createSession({
   },
   store: scope,
   directory: sessionDirectory,
+  title: (ref, name) => {
+    const source = ref.source ?? sessionDirectory.lookup(ref)?.source;
+    if (!source) return undefined;
+    const read = summaryPanel.reading();
+    if (read && read.ref.id === ref.id && read.ref.source === source) titledBy = { id: ref.id, source, event: read.event };
+    else if (titledBy && (titledBy.id !== ref.id || titledBy.source !== source)) titledBy = undefined;
+    return assignments.titleFor({ id: ref.id, source }, titledBy?.event, name);
+  },
   lenses: {
     // Factories: each lens is built on first entry (or via sessionPanel.lens), not at boot.
     summary: () => summaryPanel,
@@ -719,7 +733,8 @@ function travel(dir: "back" | "forward"): boolean {
   const entry = dir === "back" ? places.back() : places.forward();
   if (!entry) return false;
   travelling = true;
-  const p = entry.place;
+  // A place recorded under a name that has since been retired lands on its replacement.
+  const p = { ...entry.place, ...currentPlace(entry.place, scope.get(), (n) => n in panels, (id) => projectPanel.registered(id)) };
   scope.replaceContext({ project: p.project, worktree: p.worktree, session: p.session, cell: entry.state.cell });
   if (p.panel === "fleet" && p.view) fleetPanel.encoding = p.view as typeof fleetPanel.encoding;
   const name = p.panel as PanelName;
@@ -1039,6 +1054,8 @@ let renderQueued = false;
 
 function onEvent(ev: FirehoseEvent) {
   boardPanel.observe(ev);
+  // A new prompt in the session on screen can change the title Board gives it.
+  if (ev.category === "prompt" && active === "session" && ev.session_id === scope.get().session?.id) sessionPanel.refreshHead();
   feedState.push(ev);
   received++;
   sidebar.setEventCount(`${received.toLocaleString()} events`);

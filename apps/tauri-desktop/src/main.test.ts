@@ -1019,7 +1019,7 @@ test("Escape: Project ascends to Fleet when there is more than one repository; F
 
 test("Board and Needs you share snoozes and keep duplicate titles distinct", async () => {
   const sessions = [needy("one","repoA",{title:"Audio"}),needy("two","repoA",{title:"Audio"})];
-  const b=await boot({attentionSessions:sessions});
+  const b=await boot({attentionSessions:sessions,sessions:[sessionRow("one",{source:"codex"}),sessionRow("two",{source:"codex"})]});
   await vi.waitFor(()=>expect(document.querySelectorAll(".coord .entry")).toHaveLength(2));
   const titles=[...document.querySelectorAll(".coord .entry strong")].map(n=>n.textContent);
   expect(new Set(titles).size).toBe(2);
@@ -1032,6 +1032,11 @@ test("Board and Needs you share snoozes and keep duplicate titles distinct", asy
   b.nav("fleet").click();
   fleetEnc("map").click();
   await vi.waitFor(()=>expect(document.querySelectorAll(".fleet-need")).toHaveLength(1));
+  b.go("sessions");
+  const states=()=>[...document.querySelectorAll(".session-item .state")].map(n=>n.textContent);
+  await vi.waitFor(()=>expect(states()).toContain("snoozed"));
+  expect(states()[0]).toBe("needs you");
+  expect(states().filter(s=>s==="needs you")).toHaveLength(1);
 });
 
 test("Back and Forward restore individual Board selections, filters and focus through Summary",async()=>{
@@ -1222,6 +1227,57 @@ test("Board opens the selected source-qualified session from the shared snapshot
   expect(document.querySelector(".session-pending")?.textContent).toContain("may I run this?");
   b.scope.narrow({session:{id:"audio",source:"claude-code"}});
   expect(document.querySelector(".session-pending")?.textContent).not.toContain("may I run this?");
+});
+
+test("a waiting session opens at its request from Board and Needs you, and Back and Forward keep it", async () => {
+  const group = (index: number, from: number, to: number) => ({
+    index, state: "ended", first_time: iso(NOW - from), last_time: iso(NOW - to), events: 2,
+    asked: [{ event_id: "p" + index, status: "captured", text: "Ask " + index }], steps: [], tools: [],
+  });
+  const report = {
+    session_id: "audio", sources: ["codex"], first_time: iso(NOW - 300_000), last_time: iso(NOW - 30_000), events: 4, grouping: "turns",
+    turns: [group(1, 300_000, 200_000), group(2, 120_000, 30_000)], files: [], errors: [], unknowns: [],
+    end: { state: "no_end_captured", open_calls: 0 },
+  };
+  const b = await boot({ attentionSessions: [needy("audio", undefined, { title: "Fix echo" })], report });
+  const opened = () => document.querySelector<HTMLDetailsElement>(".summary-turn details[data-event=e-audio-request]");
+  const turn = () => document.querySelector<HTMLSelectElement>(".session-summary select")?.value;
+  await vi.waitFor(() => expect(document.querySelector(".coord aside h2")?.textContent).toBe("Fix echo"));
+  document.querySelector<HTMLButtonElement>(".coord [data-key=\"Open session\"]")!.click();
+  await vi.waitFor(() => expect(opened()?.open).toBe(true));
+  expect(turn()).toBe("2");
+  expect(opened()!.textContent).toContain("may I run this?");
+  // The report taught Board this session\u0027s requests: the head names it as Board now will, beside the session name.
+  const head = () => [...document.querySelectorAll<HTMLElement>(".session-lens-head")].find((x) => !x.closest("[hidden]"))!;
+  // The head names the request of the turn being read, as its Board row does, beside the session name.
+  const name = () => head().querySelector(".session-lens-name")?.textContent;
+  await vi.waitFor(() => expect(name()).toBe("Ask 2"));
+  expect(head().querySelector(".session-lens-session")?.textContent).toContain("Fix echo");
+  document.querySelector<HTMLButtonElement>(".toolbar-back")!.click();
+  await settle();
+  expect(b.active()).toBe("fleet");
+  // Back returns to the row that was left; its title is the one the head showed for the turn it opened.
+  expect(document.querySelector(".coord aside h2")?.textContent).toBe("Ask 2");
+  document.querySelector<HTMLButtonElement>(".toolbar-forward")!.click();
+  await vi.waitFor(() => expect(opened()?.open).toBe(true));
+  expect(turn()).toBe("2");
+  expect(name()).toBe("Ask 2");
+  document.querySelector<HTMLButtonElement>("[aria-label=\"Previous turn\"]")!.click();
+  await vi.waitFor(() => expect(name()).toBe("Ask 1"));
+  // The title follows the reader onto the other tabs.
+  tabBtn("score").click();
+  expect(name()).toBe("Ask 1");
+  tabBtn("summary").click();
+  await vi.waitFor(() => expect(document.querySelector("[aria-label=\"Next turn\"]")).not.toBeNull());
+  if (turn() !== "2") document.querySelector<HTMLButtonElement>("[aria-label=\"Next turn\"]")!.click();
+  await vi.waitFor(() => expect(name()).toBe("Ask 2"));
+  document.querySelector<HTMLButtonElement>(".nav-btn[data-panel=needs]")!.click();
+  const openIn = () => [...document.querySelectorAll<HTMLButtonElement>(".coord aside button")].find((x) => x.textContent === "Open session");
+  await vi.waitFor(() => expect(openIn()).toBeTruthy());
+  expect(opened()).toBeNull();
+  openIn()!.click();
+  await vi.waitFor(() => expect(opened()?.open).toBe(true));
+  expect(turn()).toBe("2");
 });
 
 test("Fleet descents carry the window; row, fork and need open project, sessions (project+worktree) and score", async () => {

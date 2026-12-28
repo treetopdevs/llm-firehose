@@ -52,7 +52,7 @@ export const SESSION_PAGE = 200;
 
 export interface WorktreeOptions {
   /** The Needs you inbox (the strip's source), shown in place of the list while the toggle is on. */
-  inbox?: { root: HTMLElement; refresh(): unknown; count?(): number; onCount?(fn: () => void): void; /** The one shared /attention snapshot; absent, the API is asked directly. */ read?(signal?: AbortSignal): Promise<AttentionSnapshot> };
+  inbox?: { root: HTMLElement; refresh(): unknown; count?(): number; onCount?(fn: () => void): void; snoozed?(s: AttentionSession): boolean; /** The one shared /attention snapshot; absent, the API is asked directly. */ read?(signal?: AbortSignal): Promise<AttentionSnapshot> };
   /** A selection fills the inspector (null clears it). Selecting never navigates. */
   inspect?: (s: Inspected | null) => void;
 }
@@ -78,7 +78,7 @@ function bounded<T>(p: Promise<T> | undefined, signal: AbortSignal): Promise<T |
 
 // Session explorer: a small-multiples band from /sessions (one row per
 // session, same encoding every row), drill-down via /sessions/{id}. Who needs
-// you comes from /attention, so this list agrees with the strip and dwell.
+// you comes from /attention, so this list agrees with the strip.
 
 const UNKNOWN_STATE_REASON = "not in the needs-you snapshot, so no state was captured for it";
 const NO_TIME_REASON = "no readable activity time was captured";
@@ -163,6 +163,8 @@ export function createSessions(
     const changed = on !== needs;
     applyNeeds(on);
     if (changed && on) void refreshInbox();
+    // A request snoozed or answered in the inbox must not still lead the list.
+    if (changed && !on) void refresh();
   }
   needsBtn.addEventListener("click", () => setNeedsOnly(!needs));
   opts.inbox?.onCount?.(drawNeedsCount);
@@ -323,7 +325,7 @@ export function createSessions(
     const named = headingSubject(id, known.get(id), source);
     eventsBox.append(el("p", { class: "dim" }, `loading ${named ? displayName(named) : `session ${shortId(id)}`}…`));
     try {
-      // Arriving from the graph, dwell or lanes, the list may not have loaded yet:
+      // Arriving from the graph or lanes, the list may not have loaded yet:
       // fetch the summary alongside the history so the heading is the name, not the id.
       const [evsAll, s] = await Promise.all([
         sessionEvents(id),
@@ -637,7 +639,7 @@ export function createSessions(
       if (list.status === "rejected") throw list.reason;
       const scope = sc.cell ?? null;
       const members = sc.worktree || sc.project ? membership(store, sc) : undefined;
-      const { scopedAll, all } = deriveSessions(sc, scopedRows, attended, members, now);
+      const { scopedAll, all } = deriveSessions(sc, scopedRows, attended, members, now, opts.inbox?.snoozed);
       willClear(captureFocus());
       clear(listBox);
       pickables = new Map();
