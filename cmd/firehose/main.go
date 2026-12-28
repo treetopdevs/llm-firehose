@@ -43,6 +43,8 @@ Usage:
                                report what one session was asked, did and left unknown
   firehose blame [--json] PATH[:LINE[-LINE]]
                                find the agent session that committed a line
+  firehose who [--json] [--no-titles] [PATH...]
+                               other worktrees that changed these files, and who is working there
   firehose hook-forward        fail-silent adapter hook capture
   firehose install AGENT       wire an adapter (claude-code | claude-otel [--forward|--replace] | codex | opencode | antigravity)
   firehose uninstall claude-otel  remove the OTLP block (restores a forwarded collector)
@@ -117,6 +119,10 @@ func main() {
 		fatalIf(cli.Autopsy(cfg, args, os.Stdout, os.Stderr))
 	case "blame":
 		fatalIf(cli.Blame(cfg, args, os.Stdout, os.Stderr))
+	case "who":
+		dir, err := os.Getwd()
+		fatalIf(err)
+		fatalIf(cli.Who(cfg, os.Getenv, dir, args, os.Stdout))
 	case "install":
 		bin, err := os.Executable()
 		if err != nil {

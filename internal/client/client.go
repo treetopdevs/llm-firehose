@@ -58,6 +58,8 @@ type Session struct {
 	StateReason string    `json:"state_reason,omitempty"`
 	LastTime    time.Time `json:"last_time"`
 	HasError    bool      `json:"has_error,omitempty"`
+	// Title is captured text: the source's own title, or part of a prompt.
+	Title string `json:"title,omitempty"`
 }
 
 // HTTPError reports a daemon response that reached the local HTTP adapter but
@@ -143,7 +145,10 @@ func (c *Client) Recent(ctx context.Context, limit int) ([]event.Event, error) {
 // Sessions returns the daemon's projected session state.
 func (c *Client) Sessions(ctx context.Context) ([]Session, error) {
 	var sessions []Session
-	err := c.getJSON(ctx, "/sessions", &sessions)
+	// Redirects are not followed, so the request stays on BaseURL.
+	direct := *c.http
+	direct.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	err := c.getJSONWith(ctx, &direct, "/sessions", &sessions)
 	return sessions, err
 }
 
