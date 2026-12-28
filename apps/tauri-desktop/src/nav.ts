@@ -32,5 +32,28 @@ export function resolveAlias(name: AliasName, sc: Scope, isRegistered?: (project
   }
 }
 
+export interface RecordedPlace { panel: string; view?: string }
+
+/** Views that were removed, by panel, and the view that now carries what they showed. */
+const RETIRED_VIEWS: Readonly<Record<string, Readonly<Record<string, string>>>> = {
+  fleet: { dwell: "map", matrix: "map", airspace: "map" },
+};
+
+/**
+ * Where a recorded place (a Back or Forward entry) lands now. A live place is returned as it is;
+ * a retired lens name lands where its alias does, a retired view on its replacement, and a panel
+ * that no longer exists on All projects. Retiring a view means adding it here, not at each caller.
+ */
+export function currentPlace(p: RecordedPlace, sc: Scope, hasPanel: (panel: string) => boolean, isRegistered?: (projectId: string) => boolean): RecordedPlace {
+  if (isAlias(p.panel)) {
+    const land = resolveAlias(p.panel, sc, isRegistered);
+    const view = land.fleetEncoding ?? land.encoding ?? land.fileMode ?? (land.needsOnly ? "needs" : undefined);
+    return view === undefined ? { panel: land.panel } : { panel: land.panel, view };
+  }
+  if (!hasPanel(p.panel)) return { panel: "fleet" };
+  const view = p.view === undefined ? undefined : (RETIRED_VIEWS[p.panel]?.[p.view] ?? p.view);
+  return view === undefined ? { panel: p.panel } : { panel: p.panel, view };
+}
+
 /** The shared detail pane's inspector belongs only to the Session panel; every other real panel change closes it. */
 export const inspectorBelongsTo = (panel: string): boolean => panel === "session";

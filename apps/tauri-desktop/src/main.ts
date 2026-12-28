@@ -57,7 +57,7 @@ import { applyWindowChrome, macOverlayActive } from "./window";
 import { createSidebar, createToolbar, type ProjectRow, type SidebarCurrent, type SidebarTarget } from "./chrome";
 import { projectName } from "./format";
 import { createSessionDirectory } from "./session-directory";
-import { inspectorBelongsTo, isAlias, resolveAlias } from "./nav";
+import { currentPlace, inspectorBelongsTo, isAlias, resolveAlias } from "./nav";
 import { createHistory, markOf, restoreScroll, samePlace, type Place } from "./history";
 import type { CellScope } from "./ui/workspace/model";
 import type { AliasName } from "./nav";
@@ -733,7 +733,8 @@ function travel(dir: "back" | "forward"): boolean {
   const entry = dir === "back" ? places.back() : places.forward();
   if (!entry) return false;
   travelling = true;
-  const p = entry.place;
+  // A place recorded under a name that has since been retired lands on its replacement.
+  const p = { ...entry.place, ...currentPlace(entry.place, scope.get(), (n) => n in panels, (id) => projectPanel.registered(id)) };
   scope.replaceContext({ project: p.project, worktree: p.worktree, session: p.session, cell: entry.state.cell });
   if (p.panel === "fleet" && p.view) fleetPanel.encoding = p.view as typeof fleetPanel.encoding;
   const name = p.panel as PanelName;

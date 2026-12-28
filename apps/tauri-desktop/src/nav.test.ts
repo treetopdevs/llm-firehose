@@ -1,5 +1,5 @@
-import { expect, test } from "vitest";
-import { isAlias, resolveAlias } from "./nav";
+import { describe, expect, test } from "vitest";
+import { currentPlace, isAlias, resolveAlias } from "./nav";
 
 const sc = { window: "live" } as const;
 
@@ -46,4 +46,26 @@ import { inspectorBelongsTo } from "./nav";
 test("inspectorBelongsTo is true only for the session panel", () => {
   expect(inspectorBelongsTo("session")).toBe(true);
   for (const n of ["fleet", "project", "sessions", "files", "attention", "live", "doctor"]) expect(inspectorBelongsTo(n), n).toBe(false);
+});
+
+describe("a recorded place lands somewhere that still exists", () => {
+  const has = (panel: string) => ["fleet", "project", "sessions", "session", "files"].includes(panel);
+  test("a live place is returned unchanged", () => {
+    expect(currentPlace({ panel: "fleet", view: "lanes" }, sc, has)).toEqual({ panel: "fleet", view: "lanes" });
+    expect(currentPlace({ panel: "session", view: "summary" }, sc, has)).toEqual({ panel: "session", view: "summary" });
+    expect(currentPlace({ panel: "files" }, sc, has)).toEqual({ panel: "files" });
+  });
+  test.each(["dwell", "matrix", "airspace"])("the retired Fleet view %s lands on the List", (view) => {
+    expect(currentPlace({ panel: "fleet", view }, sc, has)).toEqual({ panel: "fleet", view: "map" });
+  });
+  test("a retired lens name lands where its alias does", () => {
+    expect(currentPlace({ panel: "strata" }, sc, has)).toEqual({ panel: "fleet", view: "strata" });
+    expect(currentPlace({ panel: "ecosystem" }, sc, has)).toEqual({ panel: "files", view: "map" });
+    expect(currentPlace({ panel: "workspace" }, sc, has)).toEqual({ panel: "project", view: "graph" });
+    expect(currentPlace({ panel: "attention" }, sc, has)).toEqual({ panel: "sessions", view: "needs" });
+    expect(currentPlace({ panel: "live" }, { ...sc, project: "p" }, has, () => true)).toEqual({ panel: "project", view: "events" });
+  });
+  test("a panel that no longer exists lands on All projects", () => {
+    expect(currentPlace({ panel: "gone", view: "x" }, sc, has)).toEqual({ panel: "fleet" });
+  });
 });
