@@ -32,7 +32,7 @@ const (
 )
 
 // version is overridden at release time via -ldflags "-X main.version=...".
-var version = "0.11.0"
+var version = "0.11.1"
 
 // configureRuntimeGC applies conservative memory-limit and GC-target defaults
 // for the long-running daemon while honoring explicit GOMEMLIMIT/GOGC overrides.

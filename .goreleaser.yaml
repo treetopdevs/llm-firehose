@@ -43,6 +43,13 @@ checksum:
 
 release:
   header: |
+    {{ if eq .Version "0.11.1" -}}
+    ## Open sessions in T3 Code again
+
+    **Go to agent** can once again open a matching Codex or Claude Code thread in T3 Code. The desktop app was missing permission to look up and open the thread.
+
+    Upgrade the desktop app for this fix. No daemon restart is needed.
+    {{ end }}
     {{ if eq .Version "0.11.0" -}}
     ## See who else is changing a file
 
