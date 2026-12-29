@@ -263,6 +263,15 @@ way. Migration: a client that reached the daemon through another name must
 address it as `localhost`, `127.0.0.1` or `[::1]`. A container that connects
 through `host.docker.internal` can keep that connection address and send
 `Host: localhost`.
+
+On 2026-12-28 the `codex hooks` check in `GET /doctor` began to report `ok: false`
+for hooks that are configured but silent, as the route table describes. Before
+that, `ok` meant only that the hooks were configured. This is a deliberate
+exception, approved by the maintainer, to the version-bump rule above, for the
+same reason as the `Host` rule: the event envelope is unchanged. No field was
+added, removed or renamed. Migration: a client must not read `ok: false` on this
+check as "not installed"; `detail` says which case applies.
+
 The OTLP endpoints reject every browser `Origin`, accept only bounded
 `application/json` bodies, and never retain raw OTLP or resource attributes.
 
