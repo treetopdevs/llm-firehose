@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-find-agent-thread"
+description = "Enables the find_agent_thread command without any pre-configured scope."
+commands.allow = ["find_agent_thread"]
+
+[[permission]]
+identifier = "deny-find-agent-thread"
+description = "Denies the find_agent_thread command without any pre-configured scope."
+commands.deny = ["find_agent_thread"]

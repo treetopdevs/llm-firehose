@@ -1418,6 +1418,8 @@ mod tests {
             "notification:allow-request-permission",
             "notification:allow-notify",
             "allow-open-path",
+            "allow-find-agent-thread",
+            "allow-open-agent-thread",
             "allow-prune-preview",
             "allow-prune-apply",
         ]
