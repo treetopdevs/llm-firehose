@@ -43,6 +43,17 @@ checksum:
 
 release:
   header: |
+    {{ if eq .Version "0.11.0" -}}
+    ## See who else is changing a file
+
+    `firehose who <paths>` names the other worktrees of a repository that have changed a file, and the agent sessions seen in them in the last 24 hours. Agents can run it before they edit; the README has a line to add to your `AGENTS.md`. The answer can include titles of other sessions in the same repository, and an agent that runs it sends them to its model provider. `--no-titles` leaves them out.
+
+    `firehose doctor` now warns when Codex hooks are configured but not running. While they are silent, Codex approval requests do not reach Needs you. If you see the warning, open `/hooks` in Codex and check that the Firehose hooks are trusted.
+
+    In the desktop app, a waiting session opens at its pending request, sessions have the same name in every view, and Catch up separates new requests from ones that were already waiting.
+
+    If you use the Homebrew service, upgrade both the formula and the desktop cask. Run `brew services restart firehose` and check `firehose status` to use the updated daemon.
+    {{ end }}
     {{ if eq .Version "0.10.0" -}}
     ## Follow assignments across agents
 
